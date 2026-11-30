@@ -2,172 +2,341 @@
   <!-- Queue Preview & Up Next -->
   <app-party-queue-preview
     [queuePreview]="queuePreview()"
+    [upNextActive]="upNextActive()"
     [playing]="playing()"
     [currentTime]="currentTime()"
     [duration]="duration()"
+    (upNextMorph)="onUpNextMorph($event)"
+    (trackPromotedOrigin)="announcementOrigin.emit($event)"
+    (trackSelected)="trackSelected.emit($event)"
   />
 
-  <!-- Active Singer(s) Only on Surface -->
-  @if (party.roster().length) {
-    <div class="singer-roster" aria-label="Active singer">
-      @if (mergedDuetSingers(); as duet) {
-        <button
-          class="singer-chip duet-merged current-singer"
-          type="button"
-          [class.is-activating]="activatingSingerId() === 'duet-merged'"
-          [style.--singer-color]="duet.primary.accentColor"
-          [style.--singer-color-2]="duet.secondary.accentColor"
-          [attr.aria-label]="'Duet: ' + duet.primary.name + ' & ' + duet.secondary.name + ' (Click to reassign)'"
-          [title]="duet.primary.name + ' & ' + duet.secondary.name + ' · Click to reassign'"
-          (click)="openAssignPopover($event)"
-        >
-          <span class="duet-avatars" aria-hidden="true">
-            <i class="singer-avatar" [style.background]="duet.primary.accentColor">
-              @if (duet.primary.avatar) { <img [src]="duet.primary.avatar" [alt]="''" /> }
-              @else { {{ singerInitial(duet.primary) }} }
-            </i>
-            <i class="singer-avatar second" [style.background]="duet.secondary.accentColor">
-              @if (duet.secondary.avatar) { <img [src]="duet.secondary.avatar" [alt]="''" /> }
-              @else { {{ singerInitial(duet.secondary) }} }
-            </i>
-          </span>
-          <span class="singer-chip-copy">
-            <strong>{{ duet.primary.name }} &amp; {{ duet.secondary.name }}</strong>
-            <small>Duet · Tap to reassign</small>
-          </span>
-        </button>
-      } @else if (activeSoloSinger(); as singer) {
-        <button
-          class="singer-chip current-singer"
-          type="button"
-          [class.is-guest]="singer.isGuest"
-          [class.is-added]="addedSingerIds().has(singer.id)"
-          [class.is-activating]="activatingSingerId() === singer.id"
-          [style.--singer-color]="singer.accentColor"
-          [attr.aria-label]="singer.name + ' (Click to reassign, right click for options)'"
-          [title]="singer.name + ' · Click to reassign · Right click for options'"
-          (click)="openAssignPopover($event)"
-          (contextmenu)="openSingerContextMenu($event, singer)"
-        >
-          <i class="singer-avatar" [style.background]="singer.accentColor">
-            @if (singer.avatar) {
-              <img [src]="singer.avatar" [alt]="''" />
-            } @else {
-              {{ singerInitial(singer) }}
-            }
-          </i>
-          <span class="singer-chip-copy">
-            <strong>{{ singer.name }}</strong>
-            <small>
-              @if (singer.isGuest) {
-                <span class="guest-tag">Guest</span>
-              }
-              {{ rangeLabel(singer) }}
-            </small>
-          </span>
-        </button>
-      }
-
-      @if (inactiveSingers().length > 0) {
-        <app-popup-panel popupId="party-roster-more" group="player" placement="below" label="Other singers">
+  <!-- Click-to-arm hover-scrubbing group for Party Header popups -->
+  <div #partyPopupGroup class="party-popup-group" data-popup-hover-group="party-header">
+    @if (party.roster().length) {
+      <div class="singer-roster" aria-label="Active singer">
+        @if (mergedDuetSingers(); as duet) {
           <button
-            popup-trigger
-            class="roster-more"
+            #currentSingerButton
+            class="singer-chip duet-merged current-singer"
             type="button"
-            aria-label="Show {{ inactiveSingers().length }} other singers"
+            [class.is-activating]="activatingSingerId() === 'duet-merged'"
+            [class.is-handoff-landed]="handoffLanded()"
+            [class.is-morph-hidden]="hidingCurrentSingerForMorph()"
+            [style.--singer-color]="duet.primary.accentColor"
+            [style.--singer-color-2]="duet.secondary.accentColor"
+            [attr.aria-label]="'Duet: ' + duet.primary.name + ' & ' + duet.secondary.name + '. Click to reassign.'"
+            [attr.title]="hoverGroups.isArmed('party-header') ? null : duet.primary.name + ' & ' + duet.secondary.name + ' · Click to reassign'"
+            (pointerenter)="onCurrentSingerHover($event)"
+            (pointerleave)="onCurrentSingerLeave()"
+            (click)="openAssignPopover($event)"
           >
-            +{{ inactiveSingers().length }}
+            <span #currentSingerBg class="singer-chip-bg" aria-hidden="true"></span>
+            <span class="duet-avatars" aria-hidden="true">
+              <i class="singer-avatar" [style.background]="duet.primary.accentColor">
+                @if (duet.primary.avatar) { <img [src]="duet.primary.avatar" [alt]="''" /> }
+                @else { {{ singerInitial(duet.primary) }} }
+              </i>
+              <i class="singer-avatar second" [style.background]="duet.secondary.accentColor">
+                @if (duet.secondary.avatar) { <img [src]="duet.secondary.avatar" [alt]="''" /> }
+                @else { {{ singerInitial(duet.secondary) }} }
+              </i>
+            </span>
+            <span class="singer-chip-copy">
+              <strong>{{ duet.primary.name }} &amp; {{ duet.secondary.name }}</strong>
+              <small>Duet · Change</small>
+            </span>
           </button>
-          <div popup-content class="roster-more-list">
-            @for (singer of inactiveSingers(); track singer.id) {
-              <button
-                type="button"
-                (click)="openSingerContextMenu($event, singer)"
-                (contextmenu)="openSingerContextMenu($event, singer)"
-              >
-                <i [style.background]="singer.accentColor">{{ singerInitial(singer) }}</i>
-                <span>{{ singer.name }}</span>
-                <small>{{ singer.isGuest ? 'Guest · ' : '' }}{{ rangeLabel(singer) }}</small>
-              </button>
-            }
-          </div>
-        </app-popup-panel>
-      }
-    </div>
-  }
-
-  <!-- Add Singer -->
-  <app-party-add-singer
-    (calibrateRequested)="openCalibration($event, 'guest-draft')"
-  />
-
-  <!-- Unified Song Assignment Popover -->
-  <app-popup-panel #songAssignMenu popupId="party-song-assign" group="player" placement="below" label="Assign singer">
-    <div popup-content>
-      @if (currentSong(); as song) {
-        <app-song-assignment-dialog
-          [song]="song"
-          [isDuet]="song.is_duet === true"
-          [headerMode]="true"
-          [initialAssignment]="currentSongAssignment()"
-          (assignmentChange)="onHeaderAssignmentChange($event)"
-        />
-      }
-    </div>
-  </app-popup-panel>
-
-  <!-- Singer Context Menu -->
-  <app-popup-panel #singerMenu popupId="party-singer-context" group="context-menu" label="Singer Options">
-    <div popup-content class="singer-context-menu" role="menu">
-      @if (selectedSinger(); as singer) {
-        <div class="context-header">
-          <i class="context-avatar" [style.background]="singer.accentColor">
-            @if (singer.avatar) { <img [src]="singer.avatar" alt="" /> }
-            @else { {{ singerInitial(singer) }} }
-          </i>
-          <div class="context-meta">
-            <strong>{{ singer.name }}</strong>
-            <small>{{ singer.isGuest ? 'Guest' : 'Saved' }} · {{ rangeLabel(singer) }}</small>
-          </div>
-        </div>
-
-        <button type="button" role="menuitem" (click)="startEditingProfile(singer, $event)">
-          Edit profile
-        </button>
-
-        @if (singer.isGuest) {
-          <button type="button" role="menuitem" (click)="makeGuestPermanent(singer)">
-            Save profile (Make permanent)
+        } @else if (activeSoloSinger(); as singer) {
+          <button
+            #currentSingerButton
+            class="singer-chip current-singer"
+            type="button"
+            [class.is-guest]="singer.isGuest"
+            [class.is-activating]="activatingSingerId() === singer.id"
+            [class.is-handoff-landed]="handoffLanded()"
+            [class.is-morph-hidden]="hidingCurrentSingerForMorph()"
+            [style.--singer-color]="singer.accentColor"
+            [attr.aria-label]="singer.name + '. Click to reassign, right-click for profile options.'"
+            [attr.title]="hoverGroups.isArmed('party-header') ? null : singer.name + ' · Click to reassign · Right-click for options'"
+            (pointerenter)="onCurrentSingerHover($event)"
+            (pointerleave)="onCurrentSingerLeave()"
+            (click)="openAssignPopover($event)"
+            (contextmenu)="openSingerContextMenu($event, singer)"
+          >
+            <span #currentSingerBg class="singer-chip-bg" aria-hidden="true"></span>
+            <i class="singer-avatar" [style.background]="singer.accentColor">
+              @if (singer.avatar) {
+                <img [src]="singer.avatar" [alt]="''" />
+              } @else {
+                {{ singerInitial(singer) }}
+              }
+            </i>
+            <span class="singer-chip-copy">
+              <strong>{{ singer.name }}</strong>
+              <small>
+                @if (singer.isGuest) {
+                  <span class="guest-tag">Guest</span>
+                }
+                {{ rangeLabel(singer) }}
+              </small>
+            </span>
           </button>
         }
 
-        <hr />
-        <button type="button" role="menuitem" class="danger" (click)="promptRemoveSinger(singer, $event)">
-          Remove from party
-        </button>
-      }
-    </div>
-  </app-popup-panel>
+        @if (inactiveSingers().length > 0) {
+          <app-popup-panel
+            popupId="party-roster-more"
+            group="player"
+            hoverGroup="party-header"
+            placement="below"
+            align="end"
+            label="Other singers"
+          >
+            <button
+              #rosterMoreButton
+              popup-trigger
+              class="roster-more-group"
+              type="button"
+              [attr.aria-label]="'Show ' + inactiveSingers().length + ' other singers'"
+            >
+              <span #rosterMoreBg class="roster-more-bg" aria-hidden="true"></span>
+              @for (ghost of exitingAvatars(); track ghost.key) {
+                <i
+                  class="group-avatar exiting-avatar-ghost"
+                  [style.left.px]="ghost.left"
+                  [style.top.px]="ghost.top"
+                  [style.background]="ghost.singer.accentColor"
+                  [style.--avatar-color]="ghost.singer.accentColor"
+                  aria-hidden="true"
+                >
+                  @if (ghost.singer.avatar) {
+                    <img [src]="ghost.singer.avatar" alt="" />
+                  } @else {
+                    {{ singerInitial(ghost.singer) }}
+                  }
+                </i>
+              }
+              <span class="group-avatars">
+                @for (singer of visibleInactiveSingers(); track singer.id) {
+                  <i
+                    class="group-avatar"
+                    [attr.data-avatar-id]="singer.id"
+                    [style.background]="singer.accentColor"
+                    [style.--avatar-color]="singer.accentColor"
+                    [attr.title]="hoverGroups.isArmed('party-header') ? null : singer.name"
+                  >
+                    @if (singer.avatar) {
+                      <img [src]="singer.avatar" alt="" />
+                    } @else {
+                      {{ singerInitial(singer) }}
+                    }
+                  </i>
+                }
+              </span>
+              @if (inactiveSingers().length > 3) {
+                <span class="group-overflow" data-avatar-id="__overflow__">+{{ inactiveSingers().length - 3 }}</span>
+              }
+            </button>
 
-  <!-- Edit Singer Popover -->
-  <app-party-edit-singer
-    [profile]="editingProfile()"
-    (close)="editingProfile.set(null)"
-    (calibrateRequested)="openCalibration($event, 'edit-profile')"
-  />
+            <div popup-content class="roster-more-list">
+              <div class="roster-list-header">In this session</div>
+              @for (singer of inactiveSingers(); track singer.id) {
+                <button
+                  type="button"
+                  (click)="openSingerContextMenu($event, singer)"
+                  (contextmenu)="openSingerContextMenu($event, singer)"
+                >
+                  <i [style.background]="singer.accentColor">{{ singerInitial(singer) }}</i>
+                  <span class="roster-row-copy">
+                    <strong>{{ singer.name }}</strong>
+                    <small>{{ singer.isGuest ? 'Guest · ' : '' }}{{ rangeLabel(singer) }}</small>
+                  </span>
+                </button>
+              }
+            </div>
+          </app-popup-panel>
+        }
+      </div>
+    }
 
-  <!-- Remove Singer Popover -->
-  <app-party-remove-singer
-    (confirmed)="confirmRemoveSinger($event)"
-  />
-
-  <!-- Calibration Portal -->
-  <ng-template #calibrationModalTemplate>
-    <app-vocal-range-modal
-      [microphoneDeviceId]="selectedMicrophoneId()"
-      [existingProfile]="calibratingProfile()"
-      (saved)="onRangeCalibrated($event)"
-      (closed)="closeCalibration()"
+    <!-- Add Singer (true rightmost flex item) -->
+    <app-party-add-singer
+      (calibrateRequested)="openCalibration($event, 'guest-draft')"
     />
-  </ng-template>
+  </div>
+
+  <!-- Exiting ghost when the last inactive singer leaves the roster pill -->
+  @if (exitingRosterPill(); as pill) {
+    <div
+      class="roster-more-exiting-ghost"
+      [style.left.px]="pill.rect.left"
+      [style.top.px]="pill.rect.top"
+      [style.width.px]="pill.rect.width"
+      [style.height.px]="pill.rect.height"
+      aria-hidden="true"
+    >
+      <span class="group-avatars">
+        @for (singer of pill.singers; track singer.id) {
+          <i
+            class="group-avatar"
+            [style.background]="singer.accentColor"
+            [style.--avatar-color]="singer.accentColor"
+          >
+            @if (singer.avatar) { <img [src]="singer.avatar" alt="" /> }
+            @else { {{ singerInitial(singer) }} }
+          </i>
+        }
+      </span>
+    </div>
+  }
+
+  <!-- Shared-Element Up Next -> Current Singer(s) Morph Flight Layer -->
+  @if (morphGhost(); as ghost) {
+    <div
+      #morphGhostEl
+      class="morph-flight-ghost"
+      [class.is-duet]="ghost.targetIsDuet"
+      [style.left.px]="ghost.sourceRect.left"
+      [style.top.px]="ghost.sourceRect.top"
+      [style.width.px]="ghost.sourceRect.width"
+      [style.height.px]="ghost.sourceRect.height"
+      [style.--singer-color]="ghost.targetPrimary.accentColor"
+      [style.--singer-color-2]="ghost.targetSecondary?.accentColor ?? ghost.targetPrimary.accentColor"
+      aria-hidden="true"
+    >
+      <span #morphBgFromEl class="morph-bg morph-bg-from" [class.is-duet]="ghost.isDuet"></span>
+      <span #morphBgToEl class="morph-bg morph-bg-to" [class.is-duet]="ghost.targetIsDuet"></span>
+
+      <div class="morph-clip">
+        <div #morphFromEl class="morph-layer morph-from">
+          <span class="morph-source-badge" [class.is-duet]="ghost.isDuet">
+            <span class="morph-prefix">Up next</span>
+            <span class="morph-sep">·</span>
+            @if (ghost.secondary) {
+              <strong>{{ ghost.primary.name }} &amp; {{ ghost.secondary.name }}</strong>
+            } @else {
+              <strong>{{ ghost.primary.name }}</strong>
+            }
+          </span>
+          <span class="morph-source-text">
+            <strong>{{ ghost.title }}</strong>
+            <small>{{ ghost.artist }}</small>
+          </span>
+        </div>
+
+        <div #morphToEl class="morph-layer morph-to">
+          @if (ghost.targetIsDuet && ghost.targetSecondary) {
+            <span class="duet-avatars">
+              <i class="singer-avatar" [style.background]="ghost.targetPrimary.accentColor">
+                @if (ghost.targetPrimary.avatar) { <img [src]="ghost.targetPrimary.avatar" [alt]="''" /> }
+                @else { {{ singerInitial(ghost.targetPrimary) }} }
+              </i>
+              <i class="singer-avatar second" [style.background]="ghost.targetSecondary.accentColor">
+                @if (ghost.targetSecondary.avatar) { <img [src]="ghost.targetSecondary.avatar" [alt]="''" /> }
+                @else { {{ singerInitial(ghost.targetSecondary) }} }
+              </i>
+            </span>
+            <span class="singer-chip-copy">
+              <strong>{{ ghost.targetPrimary.name }} &amp; {{ ghost.targetSecondary.name }}</strong>
+              <small>Duet · Change</small>
+            </span>
+          } @else {
+            <i class="singer-avatar" [style.background]="ghost.targetPrimary.accentColor">
+              @if (ghost.targetPrimary.avatar) { <img [src]="ghost.targetPrimary.avatar" [alt]="''" /> }
+              @else { {{ singerInitial(ghost.targetPrimary) }} }
+            </i>
+            <span class="singer-chip-copy">
+              <strong>{{ ghost.targetPrimary.name }}</strong>
+              <small>
+                @if (ghost.targetPrimary.isGuest) {
+                  <span class="guest-tag">Guest</span>
+                }
+                {{ rangeLabel(ghost.targetPrimary) }}
+              </small>
+            </span>
+          }
+        </div>
+      </div>
+    </div>
+  }
+
+  <!-- Out-of-flow container for headless popups & portals (prevents phantom flex gaps) -->
+  <div class="party-overlays">
+    <app-popup-panel
+      #songAssignMenu
+      popupId="party-song-assign"
+      group="player"
+      hoverGroup="party-header"
+      placement="below"
+      align="end"
+      label="Assign singer"
+    >
+      <div popup-content>
+        @if (currentSong(); as song) {
+          <app-song-assignment-dialog
+            [song]="song"
+            [isDuet]="song.is_duet === true"
+            [headerMode]="true"
+            [initialAssignment]="currentSongAssignment()"
+            (assignmentChange)="onHeaderAssignmentChange($event)"
+          />
+        }
+      </div>
+    </app-popup-panel>
+
+    <app-popup-panel #singerMenu popupId="party-singer-context" group="context-menu" label="Singer options">
+      <div popup-content class="singer-context-menu" role="menu">
+        @if (selectedSinger(); as singer) {
+          <div class="context-header">
+            <i class="context-avatar" [style.background]="singer.accentColor">
+              @if (singer.avatar) { <img [src]="singer.avatar" alt="" /> }
+              @else { {{ singerInitial(singer) }} }
+            </i>
+            <div class="context-meta">
+              <strong>{{ singer.name }}</strong>
+              <small>{{ singer.isGuest ? 'Guest' : 'Saved' }} · {{ rangeLabel(singer) }}</small>
+            </div>
+          </div>
+
+          <button type="button" role="menuitem" (click)="startEditingProfile(singer, $event)">
+            <svg lucidePencil [size]="16"></svg>
+            <span>Edit profile</span>
+          </button>
+
+          @if (singer.isGuest) {
+            <button type="button" role="menuitem" (click)="makeGuestPermanent(singer)">
+              <svg lucideBookmark [size]="16"></svg>
+              <span>Save profile permanently</span>
+            </button>
+          }
+
+          <hr />
+          <button type="button" role="menuitem" class="danger" (click)="promptRemoveSinger(singer, $event)">
+            <svg lucideUserMinus [size]="16"></svg>
+            <span>Remove from session</span>
+          </button>
+        }
+      </div>
+    </app-popup-panel>
+
+    <app-party-edit-singer
+      [profile]="editingProfile()"
+      (close)="clearEditingProfile()"
+      (calibrateRequested)="openCalibration($event, 'edit-profile')"
+    />
+
+    <app-party-remove-singer
+      (confirmed)="confirmRemoveSinger($event)"
+    />
+
+    <ng-template #calibrationModalTemplate>
+      <app-vocal-range-modal
+        [microphoneDeviceId]="selectedMicrophoneId()"
+        [existingProfile]="calibratingProfile()"
+        (saved)="onRangeCalibrated($event)"
+        (closed)="closeCalibration()"
+      />
+    </ng-template>
+  </div>
 </div>

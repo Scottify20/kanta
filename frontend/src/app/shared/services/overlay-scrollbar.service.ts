@@ -1,15 +1,19 @@
 import { DOCUMENT } from '@angular/common';
-import { Injectable, inject } from '@angular/core';
+import { Injectable, inject, signal } from '@angular/core';
 
-const MIN_THUMB = 32;
-const IDLE_HIDE_MS = 900;
+const MIN_THUMB = 30;
+const TRACK_INSET = 8;
+const GUTTER_PROXIMITY_PX = 26;
+const IDLE_HIDE_MS = 680;
 
-// Native scrollbars are hidden globally (see styles/_scrollbars.scss); this draws a floating thumb above the
-// content so scrollbars never take layout space and grow when hovered.
 @Injectable({ providedIn: 'root' })
 export class OverlayScrollbarService {
   private readonly doc = inject(DOCUMENT);
+
+  readonly dragging = signal(false);
+
   private layer: HTMLElement | null = null;
+  private trackEl: HTMLElement | null = null;
   private thumb: HTMLElement | null = null;
   private target: HTMLElement | null = null;
   private hideTimer: ReturnType<typeof setTimeout> | null = null;
@@ -17,42 +21,70 @@ export class OverlayScrollbarService {
   private dragPointerId: number | null = null;
   private dragStartY = 0;
   private dragStartScroll = 0;
+  private thumbHovered = false;
 
   constructor() {
     const win = this.doc.defaultView;
     if (!win || typeof win.requestAnimationFrame !== 'function') return;
+
     this.layer = this.doc.createElement('div');
     this.layer.className = 'kanta-overlay-scrollbar';
+
+    this.trackEl = this.doc.createElement('div');
+    this.trackEl.className = 'kanta-overlay-scrollbar-track';
+
     this.thumb = this.doc.createElement('div');
     this.thumb.className = 'kanta-overlay-scrollbar-thumb';
+
+    this.layer.appendChild(this.trackEl);
     this.layer.appendChild(this.thumb);
     this.doc.body.appendChild(this.layer);
 
-    this.doc.addEventListener('pointerover', (event) => this.onPointerOver(event), true);
+    this.doc.addEventListener('pointermove', (event) => this.onPointerMove(event), {
+      capture: true,
+      passive: true,
+    });
     this.doc.addEventListener('scroll', (event) => this.onScroll(event), true);
     win.addEventListener('resize', () => this.update());
+
     this.thumb.addEventListener('pointerdown', (event) => this.startDrag(event));
     this.thumb.addEventListener('pointermove', (event) => this.moveDrag(event));
     this.thumb.addEventListener('pointerup', (event) => this.endDrag(event));
     this.thumb.addEventListener('pointercancel', (event) => this.endDrag(event));
     this.thumb.addEventListener('lostpointercapture', (event) => this.endDrag(event));
-    this.thumb.addEventListener('pointerenter', () => this.cancelHide());
-    this.thumb.addEventListener('pointerleave', () => this.scheduleHide());
+    this.thumb.addEventListener('pointerenter', () => {
+      this.thumbHovered = true;
+      this.trackEl?.classList.add('active');
+      this.cancelHide();
+    });
+    this.thumb.addEventListener('pointerleave', () => {
+      this.thumbHovered = false;
+      if (this.dragPointerId === null) {
+        this.trackEl?.classList.remove('active');
+        this.scheduleHide();
+      }
+    });
   }
 
   isScrollbarInside(node: Element, selector: string): boolean {
     return !!this.layer?.contains(node) && !!this.target?.closest(selector);
   }
 
-  private onPointerOver(event: PointerEvent): void {
+  private onPointerMove(event: PointerEvent): void {
+    if (this.dragPointerId !== null || this.thumbHovered) return;
     const node = event.target as Node | null;
-    if (!node || (this.layer && this.layer.contains(node)) || this.dragPointerId !== null) return;
+    if (!node || (this.layer && this.layer.contains(node))) return;
+
     const scroller = this.findScrollable(node instanceof HTMLElement ? node : node.parentElement);
-    if (scroller !== this.target) {
+    if (!scroller) return;
+
+    const rect = scroller.getBoundingClientRect();
+    const distFromRight = rect.right - event.clientX;
+    if (distFromRight >= 0 && distFromRight <= GUTTER_PROXIMITY_PX) {
       this.target = scroller;
       this.update();
+      this.scheduleHide();
     }
-    if (scroller) this.scheduleHide(); else this.hide();
   }
 
   private onScroll(event: Event): void {
@@ -68,52 +100,80 @@ export class OverlayScrollbarService {
   }
 
   private findScrollable(start: HTMLElement | null): HTMLElement | null {
-    for (let el = start; el && el !== this.doc.body && el !== this.doc.documentElement; el = el.parentElement) {
+    for (
+      let el = start;
+      el && el !== this.doc.body && el !== this.doc.documentElement;
+      el = el.parentElement
+    ) {
       if (this.isScrollable(el)) return el;
     }
     return null;
   }
 
   private isScrollable(el: HTMLElement): boolean {
-    if (el.scrollHeight <= el.clientHeight + 1) return false;
+    if (el.scrollHeight <= el.clientHeight + 2) return false;
     const style = getComputedStyle(el);
     if (style.getPropertyValue('--no-overlay-scrollbar').trim()) return false;
+    if (style.pointerEvents === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
+      return false;
+    }
     const overflow = style.overflowY;
     return overflow === 'auto' || overflow === 'scroll';
   }
 
   private update(): void {
-    const { target, thumb } = this;
-    if (!thumb) return;
-    if (!target || !target.isConnected || target.scrollHeight <= target.clientHeight + 1) {
+    const { target, thumb, trackEl } = this;
+    if (!thumb || !trackEl) return;
+    if (!target || !target.isConnected || target.scrollHeight <= target.clientHeight + 2) {
       this.cancelDrag();
       this.hide();
       return;
     }
+
     const rect = target.getBoundingClientRect();
     const view = this.doc.defaultView;
-    // Hidden, collapsed or off-screen targets (e.g. a closing panel) must not leave a stray thumb behind.
     if (
-      rect.width < 40 || rect.height < 40 || target.closest('[inert]') ||
-      (view && (rect.right <= 0 || rect.left >= view.innerWidth || rect.bottom <= 0 || rect.top >= view.innerHeight))
+      rect.width < 48 ||
+      rect.height < 48 ||
+      target.closest('[inert]') ||
+      (view &&
+        (rect.right <= 0 ||
+          rect.left >= view.innerWidth ||
+          rect.bottom <= 0 ||
+          rect.top >= view.innerHeight))
     ) {
       this.cancelDrag();
       this.target = null;
       this.hide();
       return;
     }
+
+    const trackTop = rect.top + target.clientTop;
     const trackHeight = target.clientHeight;
+    const usableHeight = Math.max(MIN_THUMB, trackHeight - TRACK_INSET * 2);
     const ratio = target.clientHeight / target.scrollHeight;
-    const thumbHeight = Math.min(trackHeight, Math.max(MIN_THUMB, trackHeight * ratio));
+    const thumbHeight = Math.min(usableHeight, Math.max(MIN_THUMB, usableHeight * ratio));
     const maxScroll = target.scrollHeight - target.clientHeight;
-    const top = rect.top + target.clientTop + (maxScroll ? (target.scrollTop / maxScroll) * (trackHeight - thumbHeight) : 0);
-    thumb.style.height = `${thumbHeight}px`;
-    thumb.style.transform = `translate(${rect.left + target.clientLeft + target.clientWidth - 14}px, ${top}px)`;
+    const top =
+      trackTop +
+      TRACK_INSET +
+      (maxScroll ? (target.scrollTop / maxScroll) * (usableHeight - thumbHeight) : 0);
+    const x = Math.round(rect.left + target.clientLeft + target.clientWidth - 14);
+
+    trackEl.style.height = `${Math.round(trackHeight)}px`;
+    trackEl.style.transform = `translate3d(${x}px, ${Math.round(trackTop)}px, 0)`;
+
+    thumb.style.height = `${Math.round(thumbHeight)}px`;
+    thumb.style.transform = `translate3d(${x}px, ${Math.round(top)}px, 0)`;
     thumb.classList.add('visible');
+
+    if (this.thumbHovered || this.dragPointerId !== null) {
+      trackEl.classList.add('active');
+    }
+
     this.track();
   }
 
-  // Follow the target while visible so layout animations never strand the thumb.
   private track(): void {
     if (this.frame) return;
     this.frame = requestAnimationFrame(() => {
@@ -124,14 +184,20 @@ export class OverlayScrollbarService {
 
   private hide(): void {
     this.cancelHide();
-    if (this.dragPointerId === null) this.thumb?.classList.remove('visible');
-    if (this.frame) { cancelAnimationFrame(this.frame); this.frame = 0; }
+    if (this.dragPointerId === null) {
+      this.thumb?.classList.remove('visible');
+      this.trackEl?.classList.remove('active');
+    }
+    if (this.frame) {
+      cancelAnimationFrame(this.frame);
+      this.frame = 0;
+    }
   }
 
   private scheduleHide(): void {
     this.cancelHide();
     this.hideTimer = setTimeout(() => {
-      if (this.dragPointerId === null && !this.thumb?.matches(':hover')) this.hide();
+      if (this.dragPointerId === null && !this.thumbHovered) this.hide();
     }, IDLE_HIDE_MS);
   }
 
@@ -143,22 +209,26 @@ export class OverlayScrollbarService {
   private startDrag(event: PointerEvent): void {
     if (!this.target || !this.thumb || this.dragPointerId !== null || event.button !== 0) return;
     event.preventDefault();
+    event.stopPropagation();
     this.dragPointerId = event.pointerId;
     this.dragStartY = event.clientY;
     this.dragStartScroll = this.target.scrollTop;
+    this.dragging.set(true);
     this.thumb.classList.add('dragging');
+    this.trackEl?.classList.add('active');
     this.thumb.setPointerCapture(event.pointerId);
   }
 
   private moveDrag(event: PointerEvent): void {
     const { target, thumb } = this;
     if (this.dragPointerId !== event.pointerId || !target || !thumb) return;
-    const trackHeight = target.clientHeight;
+    const usableHeight = Math.max(MIN_THUMB, target.clientHeight - TRACK_INSET * 2);
     const thumbHeight = thumb.offsetHeight;
     const scrollable = target.scrollHeight - target.clientHeight;
-    const travel = trackHeight - thumbHeight;
+    const travel = usableHeight - thumbHeight;
     if (travel <= 0) return;
-    target.scrollTop = this.dragStartScroll + ((event.clientY - this.dragStartY) / travel) * scrollable;
+    target.scrollTop =
+      this.dragStartScroll + ((event.clientY - this.dragStartY) / travel) * scrollable;
   }
 
   private endDrag(event: PointerEvent): void {
@@ -171,7 +241,13 @@ export class OverlayScrollbarService {
     const pointerId = this.dragPointerId;
     if (pointerId === null) return;
     this.dragPointerId = null;
+    this.dragging.set(false);
     this.thumb?.classList.remove('dragging');
-    if (this.thumb?.hasPointerCapture(pointerId)) this.thumb.releasePointerCapture(pointerId);
+    if (!this.thumbHovered) {
+      this.trackEl?.classList.remove('active');
+    }
+    if (this.thumb?.hasPointerCapture(pointerId)) {
+      this.thumb.releasePointerCapture(pointerId);
+    }
   }
 }

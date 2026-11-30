@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import json
+import shutil
 import threading
 import time
 from enum import IntEnum
@@ -10,6 +11,7 @@ from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.services import library
+from app.services.lyrics import lyrics_file_quality_score
 from app.services.paths import DATA_DIR
 from app.services.fsutil import atomic_write_json
 from app.services.settings import get_output_mode
@@ -106,6 +108,33 @@ class QueueManager:
         self._worker_task = None
         self._flush_state()
 
+    @staticmethod
+    def _upgrade_queued_lyrics_sidecar(existing: QueueItem, incoming: QueueItem) -> None:
+        """If a duplicate upload brings higher-quality lyrics than the queued copy, keep the better one."""
+        existing_input = Path(existing.file_path)
+        incoming_input = Path(incoming.file_path)
+        incoming_sidecars = [
+            incoming_input.with_suffix(ext)
+            for ext in (".ttml", ".lrc")
+            if incoming_input.with_suffix(ext).is_file()
+        ]
+        if not incoming_sidecars:
+            return
+        existing_sidecars = [
+            existing_input.with_suffix(ext)
+            for ext in (".ttml", ".lrc")
+            if existing_input.with_suffix(ext).is_file()
+        ]
+        best_existing = max(
+            (lyrics_file_quality_score(p) for p in existing_sidecars),
+            default=(0, 0, 0, 0),
+        )
+        best_incoming_path = max(incoming_sidecars, key=lyrics_file_quality_score)
+        if lyrics_file_quality_score(best_incoming_path) > best_existing:
+            for old in existing_sidecars:
+                old.unlink(missing_ok=True)
+            shutil.copy2(best_incoming_path, existing_input.with_suffix(best_incoming_path.suffix))
+
     async def add_item(self, item: QueueItem) -> Optional[QueueItem]:
         async with self._lock:
             existing = self._find_item(item.task_id)
@@ -121,6 +150,8 @@ class QueueManager:
                 None,
             )
             if duplicate is not None:
+                if duplicate.status in {"pending", "paused"}:
+                    self._upgrade_queued_lyrics_sidecar(duplicate, item)
                 self._delete_input(item)
                 return duplicate
             item.position = self._next_position(item.priority)

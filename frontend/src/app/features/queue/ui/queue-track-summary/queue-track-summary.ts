@@ -1,4 +1,4 @@
-import { Component, computed, inject, input, output } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, input, output } from '@angular/core';
 import { LibraryService, songKey } from '../../../../shared/services/library.service';
 import { LyricsService } from '../../../../shared/services/lyrics';
 import { SongsService, LyricsLevel } from '../../../../shared/services/songs.service';
@@ -8,6 +8,7 @@ import { QueuePartyControls } from './queue-party-controls';
 
 @Component({
   selector: 'app-queue-track-summary',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [QueuePartyControls],
   templateUrl: './queue-track-summary.html',
   styleUrl: './queue-track-summary.scss',
@@ -52,19 +53,21 @@ export class QueueTrackSummary {
       case 'line':
         return 'Line';
       default:
-        return 'None';
+        return null;
     }
   });
 
   readonly subtitle = computed(() => {
     const item = this.item();
     if (this.variant() === 'processing') {
-      return `${item.raw_artist} · ${item.priority === 1 ? 'Karaoke stems' : 'Processing only'}`;
+      const pct = item.status === 'processing' && item.progress > 0 ? ` · ${Math.round(item.progress)}%` : '';
+      const mode = item.status === 'paused' ? 'Paused' : item.step || (item.priority === 1 ? 'Karaoke stems' : 'Stem separation');
+      return `${item.raw_artist} · ${mode}${pct}`;
     }
 
     const statusLabel = {
-      pending: 'Waiting',
-      processing: 'Processing',
+      pending: 'Queued',
+      processing: item.progress > 0 ? `Processing ${Math.round(item.progress)}%` : 'Processing',
       paused: 'Paused',
     }[item.status as 'pending' | 'processing' | 'paused'];
     return statusLabel ? `${item.raw_artist} · ${statusLabel}` : item.raw_artist;

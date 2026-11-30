@@ -1,28 +1,60 @@
-<aside class="sidebar" aria-label="Main navigation">
-  <header class="sidebar-header">
-    <strong>Kanta</strong>
-  </header>
+<div
+  class="nav-rail-shell"
+  [class.is-open]="open()"
+  [class.is-approaching]="approaching()"
+  (pointerleave)="onPointerLeave()"
+  (focusin)="onFocusIn()"
+  (focusout)="onFocusOut($event)"
+>
+  <!-- Distinct frosted drawer peek tab (never confused with a scrollbar) -->
+  <button
+    #edgeTab
+    type="button"
+    class="edge-tab"
+    aria-label="Open navigation"
+    (click)="openFromEdge()"
+  >
+    <svg lucideChevronRight [size]="14" aria-hidden="true"></svg>
+  </button>
 
-  <app-search-bar class="sidebar-search" />
+  <aside class="nav-rail" aria-label="Main navigation" (pointerenter)="onRailEnter()">
+    <nav class="nav-list" aria-label="Primary">
+      <a
+        class="nav-item"
+        routerLink="/"
+        routerLinkActive="is-active"
+        [routerLinkActiveOptions]="{ exact: true }"
+        (click)="dismiss()"
+      >
+        <span class="nav-indicator" aria-hidden="true">
+          <svg lucideHome [size]="23"></svg>
+        </span>
+        <span class="nav-label">Home</span>
+      </a>
 
-  <nav class="sidebar-nav" aria-label="Primary">
-    <a
-      class="sidebar-link"
-      routerLink="/"
-      routerLinkActive="is-active"
-      [routerLinkActiveOptions]="{ exact: true }"
-      (click)="layout.closeSidebar()"
-    >
-      <svg lucidePlay [size]="18"></svg>
-      <span>Now Playing</span>
-    </a>
-    <a class="sidebar-link" routerLink="/library" routerLinkActive="is-active" (click)="layout.closeSidebar()">
-      <svg lucideLibrary [size]="18"></svg>
-      <span>Library</span>
-    </a>
-    <a class="sidebar-link" routerLink="/settings" routerLinkActive="is-active" (click)="layout.closeSidebar()">
-      <svg lucideSettings2 [size]="18"></svg>
-      <span>Settings</span>
-    </a>
-  </nav>
-</aside>
+      <a
+        class="nav-item"
+        routerLink="/library"
+        routerLinkActive="is-active"
+        (click)="dismiss()"
+      >
+        <span class="nav-indicator" aria-hidden="true">
+          <svg lucideLayoutGrid [size]="23"></svg>
+        </span>
+        <span class="nav-label">Catalog</span>
+      </a>
+
+      <a
+        class="nav-item"
+        routerLink="/settings"
+        routerLinkActive="is-active"
+        (click)="dismiss()"
+      >
+        <span class="nav-indicator" aria-hidden="true">
+          <svg lucideSettings [size]="23"></svg>
+        </span>
+        <span class="nav-label">Settings</span>
+      </a>
+    </nav>
+  </aside>
+</div>

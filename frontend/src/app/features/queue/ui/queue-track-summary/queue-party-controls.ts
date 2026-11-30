@@ -1,16 +1,32 @@
-import { Component, computed, effect, inject, input, output, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  effect,
+  inject,
+  input,
+  output,
+  signal,
+} from '@angular/core';
+import { LucideCircleAlert, LucideUserPlus } from '@lucide/angular';
 import { firstValueFrom } from 'rxjs';
 
+import { Tooltip } from '../../../../shared/directives/tooltip';
 import { LibraryService, songKey } from '../../../../shared/services/library.service';
 import { PartySessionService, UserProfile } from '../../../../shared/services/party-session.service';
-import { SongManifest, SongsService, hasVocalRange, hasVocalStem } from '../../../../shared/services/songs.service';
-import { QueueItem } from '../../interfaces/queue.models';
-import { recommendSoloKey } from '../../../../shared/services/vocal-fit';
 import { SongAssignmentService } from '../../../../shared/services/song-assignment.service';
+import {
+  SongManifest,
+  SongsService,
+  hasVocalRange,
+  hasVocalStem,
+} from '../../../../shared/services/songs.service';
+import { QueueItem } from '../../interfaces/queue.models';
 
 @Component({
   selector: 'app-queue-party-controls',
-  imports: [],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [Tooltip, LucideCircleAlert, LucideUserPlus],
   templateUrl: './queue-party-controls.html',
   styleUrl: './queue-party-controls.scss',
 })
@@ -32,20 +48,20 @@ export class QueuePartyControls {
   readonly song = computed(() => {
     const item = this.item();
     return (
-      this.library.songs().find((candidate) => songKey(candidate) === songKey(item)) ??
+      this.library.songByKey().get(songKey(item)) ??
       (this.fetchedSong()?.taskId === item.task_id ? this.fetchedSong()?.song ?? null : null)
     );
   });
 
   readonly assignment = computed(() => this.party.queueAssignment(this.item().task_id));
-  readonly primarySinger = computed(() =>
-    this.party.queueSinger(this.item().task_id, 'primary'),
-  );
+  readonly primarySinger = computed(() => this.party.queueSinger(this.item().task_id, 'primary'));
   readonly secondarySinger = computed(() =>
     this.party.queueSinger(this.item().task_id, 'secondary'),
   );
 
-  readonly isDuetMode = computed(() => this.isDuet() || this.assignment().secondarySingerId !== null);
+  readonly isDuetMode = computed(
+    () => this.isDuet() || this.assignment().secondarySingerId !== null,
+  );
 
   readonly recommendation = computed(() => {
     const song = this.song();
@@ -57,7 +73,13 @@ export class QueuePartyControls {
 
   readonly hasVocalConflict = computed(() => {
     const rec = this.recommendation();
-    return !!(rec && rec.kind === 'duet' && rec.conflict && this.primarySinger() && this.secondarySinger());
+    return !!(
+      rec &&
+      rec.kind === 'duet' &&
+      rec.conflict &&
+      this.primarySinger() &&
+      this.secondarySinger()
+    );
   });
 
   readonly rangeFit = computed(() => {
@@ -81,7 +103,16 @@ export class QueuePartyControls {
       ('uncalibrated' in fit ? fit.uncalibrated : fit.status === 'uncalibrated')
     )
       return null;
-    return `${fit.semitones > 0 ? '+' : ''}${fit.semitones} ST`;
+    return `${fit.semitones > 0 ? '+' : ''}${fit.semitones}`;
+  });
+
+  readonly tooltipText = computed(() => {
+    const s1 = this.primarySinger();
+    const s2 = this.secondarySinger();
+    const singers = s1 && s2 ? `${s1.name} & ${s2.name}` : (s1?.name ?? 'Assign singer');
+    if (this.hasVocalConflict()) return `${singers} · Range gap — click to adjust`;
+    const shift = this.keyShiftLabel();
+    return shift ? `${singers} · ${shift} st` : singers;
   });
 
   constructor() {
@@ -115,7 +146,7 @@ export class QueuePartyControls {
         .then((updated) => {
           if (
             updated &&
-            !this.library.songs().some((candidate) => songKey(candidate) === songKey(updated)) &&
+            !this.library.songByKey().has(songKey(updated)) &&
             this.item().task_id === item.task_id
           )
             this.fetchedSong.set({ taskId: item.task_id, song: updated });
@@ -125,7 +156,7 @@ export class QueuePartyControls {
   }
 
   singerInitial(singer: UserProfile | null): string {
-    return singer?.initials || singer?.name.slice(0, 1).toUpperCase() || '+';
+    return singer?.initials || singer?.name.slice(0, 1).toUpperCase() || '?';
   }
 
   async openAssignment(event: MouseEvent): Promise<void> {

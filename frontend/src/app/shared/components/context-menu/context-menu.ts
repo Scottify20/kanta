@@ -1,7 +1,11 @@
 import {
+  ChangeDetectionStrategy,
   Component,
+  ElementRef,
   ViewEncapsulation,
   computed,
+  effect,
+  inject,
   input,
   output,
   signal,
@@ -13,8 +17,11 @@ export interface SubmenuNav {
   title: string;
 }
 
+const VIEWPORT_MARGIN = 12;
+
 @Component({
   selector: 'app-context-menu',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [LucideChevronLeft],
   templateUrl: './context-menu.html',
   styleUrl: './context-menu.scss',
@@ -24,12 +31,14 @@ export interface SubmenuNav {
 export class ContextMenu {
   readonly x = input<number | null>(null);
   readonly y = input<number | null>(null);
-  readonly minWidth = input('11rem');
+  readonly minWidth = input('13.5rem');
   readonly maxWidth = input<string | null>(null);
   readonly ariaLabel = input('Context options');
   readonly background = input<string | null>(null);
 
   readonly viewChange = output<string>();
+
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
 
   readonly isFloating = computed(() => this.x() !== null && this.y() !== null);
 
@@ -43,6 +52,37 @@ export class ContextMenu {
     return stack.length > 0 ? stack[stack.length - 1].title : '';
   });
   readonly isSubmenu = computed(() => this.navStack().length > 0);
+
+  constructor() {
+    effect(() => {
+      const px = this.x();
+      const py = this.y();
+      if (px === null || py === null) return;
+      requestAnimationFrame(() => this.clampFloatingPosition(px, py));
+    });
+  }
+
+  private clampFloatingPosition(clientX: number, clientY: number): void {
+    const el = this.host.nativeElement.querySelector<HTMLElement>('.context-menu-list.is-floating');
+    if (!el || !el.isConnected) return;
+    const rect = el.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+
+    const flipX = clientX + rect.width + VIEWPORT_MARGIN > vw;
+    const flipY = clientY + rect.height + VIEWPORT_MARGIN > vh;
+
+    const left = flipX
+      ? Math.max(VIEWPORT_MARGIN, clientX - rect.width)
+      : Math.min(vw - rect.width - VIEWPORT_MARGIN, Math.max(VIEWPORT_MARGIN, clientX));
+    const top = flipY
+      ? Math.max(VIEWPORT_MARGIN, clientY - rect.height)
+      : Math.min(vh - rect.height - VIEWPORT_MARGIN, Math.max(VIEWPORT_MARGIN, clientY));
+
+    el.style.left = `${Math.round(left)}px`;
+    el.style.top = `${Math.round(top)}px`;
+    el.style.transformOrigin = `${flipY ? 'bottom' : 'top'} ${flipX ? 'right' : 'left'}`;
+  }
 
   openSubmenu(viewId: string, title = 'Back'): void {
     this.navStack.update((stack) => [...stack, { id: viewId, title }]);

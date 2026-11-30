@@ -1,0 +1,30 @@
+@mixin liquid-glass-panel(
+  $bg: var(--liquid-glass-menu, rgba(26, 31, 39, 0.66)),
+  $radius: var(--radius-lg, 1.35rem),
+  $blur: var(--glass-blur, blur(32px) saturate(180%))
+) {
+  border: 0;
+  border-radius: $radius;
+  background: $bg;
+  backdrop-filter: $blur;
+  -webkit-backdrop-filter: $blur;
+  box-shadow:
+    var(--liquid-glass-sheen, inset 0 1px 0 rgba(255, 255, 255, 0.26), inset 0 -1px 0 rgba(255, 255, 255, 0.06)),
+    var(--liquid-glass-shadow, 0 22px 54px rgba(0, 0, 0, 0.46));
+  color: #fff;
+}
+
+@mixin liquid-glass-pill(
+  $bg: var(--liquid-glass-surface, rgba(255, 255, 255, 0.11)),
+  $blur: blur(26px) saturate(165%),
+  $shadow: 0 10px 28px rgba(0, 0, 0, 0.2)
+) {
+  border: 0;
+  border-radius: 99rem;
+  background: $bg;
+  backdrop-filter: $blur;
+  -webkit-backdrop-filter: $blur;
+  box-shadow:
+    var(--liquid-glass-sheen, inset 0 1px 0 rgba(255, 255, 255, 0.24), inset 0 -1px 0 rgba(255, 255, 255, 0.05)),
+    $shadow;
+}

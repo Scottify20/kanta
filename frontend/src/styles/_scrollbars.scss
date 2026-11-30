@@ -1,11 +1,15 @@
-// Native scrollbars never take layout space: they are hidden and replaced by the floating thumb
-// drawn by OverlayScrollbarService.
-* {
-  scrollbar-width: none;
+// Native scrollbars never take layout space anywhere in the app; OverlayScrollbarService draws
+// a single floating hairline thumb above scrolling containers.
+*,
+*::before,
+*::after {
+  scrollbar-width: none !important;
 }
 
 *::-webkit-scrollbar {
-  display: none;
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
 }
 
 .kanta-overlay-scrollbar {
@@ -15,8 +19,34 @@
   pointer-events: none;
 }
 
+.kanta-overlay-scrollbar-track {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 14px;
+  border-radius: 999px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 200ms var(--ease-out, ease-out);
+
+  &::before {
+    content: '';
+    position: absolute;
+    top: 8px;
+    bottom: 8px;
+    right: 5px;
+    width: 2px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.08);
+  }
+
+  &.active {
+    opacity: 1;
+  }
+}
+
 .kanta-overlay-scrollbar-thumb {
-  position: absolute;
+  position: fixed;
   top: 0;
   left: 0;
   width: 14px;
@@ -24,20 +54,23 @@
   pointer-events: none;
   touch-action: none;
   user-select: none;
-  transition: opacity var(--dur-base, 260ms) var(--ease-out, ease-out);
+  will-change: transform, opacity;
+  transition: opacity 220ms var(--ease-out, ease-out);
 
   &::after {
     content: '';
     position: absolute;
     top: 0;
-    right: 3px;
+    right: 4px;
     bottom: 0;
-    width: 5px;
+    width: 3.5px;
     border-radius: 999px;
-    background: rgba(255, 255, 255, 0.3);
+    background: rgba(255, 255, 255, 0.34);
+    box-shadow: 0 1px 6px rgba(0, 0, 0, 0.35);
     transition:
-      width var(--dur-fast, 160ms) var(--ease-out, ease-out),
-      background-color var(--dur-fast, 160ms) var(--ease-out, ease-out);
+      width 160ms var(--ease-out, ease-out),
+      right 160ms var(--ease-out, ease-out),
+      background-color 160ms var(--ease-out, ease-out);
   }
 
   &.visible {
@@ -47,7 +80,8 @@
 
   &:hover::after,
   &.dragging::after {
-    width: 10px;
-    background: rgba(255, 255, 255, 0.55);
+    right: 3px;
+    width: 6.5px;
+    background: rgba(255, 255, 255, 0.62);
   }
 }

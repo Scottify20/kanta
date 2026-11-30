@@ -8,21 +8,20 @@
   [class.sidebar-open]="layout.sidebarOpen()"
   [class.queue-open]="layout.queueOpen()"
 >
-  <aside class="panel panel-left" [attr.inert]="layout.sidebarOpen() ? null : ''">
+  <aside class="panel panel-left">
     <app-sidebar />
   </aside>
 
-  <div class="content" #content (scroll)="onContentScroll($event)">
+  <div class="content" #content>
     <app-now-playing [active]="playerVisible()" [style.display]="playerVisible() ? 'block' : 'none'" />
     <router-outlet></router-outlet>
   </div>
 
-  <aside class="panel panel-right" [attr.inert]="layout.queueOpen() ? null : ''">
+  <aside class="panel panel-right">
     <app-queue-sheet
-      [processedItemDrag]="layout.dragActive()"
+      [dragKind]="layout.dragKind()"
       [activeTaskId]="songs.currentQueueTaskId()"
       [playbackActive]="audioPlayer.isPlaying()"
-      (close)="layout.closeQueue()"
       (trackSelected)="selectQueueTrack($event)"
     />
   </aside>
@@ -45,32 +44,64 @@
     ariaLabel="Context options"
   >
     @if (menu.selection) {
-      <button type="button" role="menuitem" (click)="clipboardAction('copy')">Copy</button>
+      <button type="button" role="menuitem" (click)="clipboardAction('copy')">
+        <svg lucideCopy [size]="16" aria-hidden="true"></svg>
+        <span>Copy</span>
+      </button>
       @if (menu.input && !menu.input.readOnly && !menu.input.disabled) {
-        <button type="button" role="menuitem" (click)="clipboardAction('cut')">Cut</button>
+        <button type="button" role="menuitem" (click)="clipboardAction('cut')">
+          <svg lucideScissors [size]="16" aria-hidden="true"></svg>
+          <span>Cut</span>
+        </button>
       }
     }
     @if (menu.input) {
       @if (!menu.input.readOnly && !menu.input.disabled) {
-        <button type="button" role="menuitem" (click)="clipboardAction('paste')">Paste</button>
+        <button type="button" role="menuitem" (click)="clipboardAction('paste')">
+          <svg lucideClipboardPaste [size]="16" aria-hidden="true"></svg>
+          <span>Paste</span>
+        </button>
       }
-      <button type="button" role="menuitem" (click)="selectContextInput()">Select all</button>
+      <button type="button" role="menuitem" (click)="selectContextInput()">
+        <svg lucideCheckCheck [size]="16" aria-hidden="true"></svg>
+        <span>Select all</span>
+      </button>
     }
     @if (!logsWindow) {
       @if (menu.selection || menu.input) {
         <hr />
       }
       @if (menu.page === 'library' || menu.page === 'settings') {
-        <button type="button" role="menuitem" (click)="openContextPlayer()">Open player</button>
+        <button type="button" role="menuitem" (click)="openContextPlayer()">
+          <svg lucideDisc3 [size]="16" aria-hidden="true"></svg>
+          <span>Open player</span>
+        </button>
       }
       @if (menu.page !== 'library') {
-        <button type="button" role="menuitem" (click)="openContextLibrary()">Go to library</button>
+        <button type="button" role="menuitem" (click)="openContextLibrary()">
+          <svg lucideLayoutGrid [size]="16" aria-hidden="true"></svg>
+          <span>Go to catalog</span>
+        </button>
       }
       @if (menu.page !== 'settings') {
-        <button type="button" role="menuitem" (click)="openContextSettings()">Go to settings</button>
+        <button type="button" role="menuitem" (click)="openContextSettings()">
+          <svg lucideSettings [size]="16" aria-hidden="true"></svg>
+          <span>Go to settings</span>
+        </button>
       }
-      <button type="button" role="menuitem" (click)="refreshContextLibrary()">Refresh library</button>
-      <button type="button" role="menuitem" (click)="openContextQueue()">Toggle Queue</button>
+      <button type="button" role="menuitem" (click)="refreshContextLibrary()">
+        <svg lucideRefreshCw [size]="16" aria-hidden="true"></svg>
+        <span>Refresh catalog</span>
+      </button>
+      <button type="button" role="menuitem" (click)="openContextQueue()">
+        @if (layout.queuePinned()) {
+          <svg lucidePinOff [size]="16" aria-hidden="true"></svg>
+          <span>Unpin queue</span>
+        } @else {
+          <svg lucidePin [size]="16" aria-hidden="true"></svg>
+          <span>Pin queue</span>
+        }
+      </button>
     } @else if (!menu.selection && !menu.input) {
       <span class="menu-empty">No actions available</span>
     }

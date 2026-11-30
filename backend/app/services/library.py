@@ -588,34 +588,40 @@ def warm_up() -> None:
     threading.Thread(target=_boot, name="library-warmup", daemon=True).start()
 
 
-def stream_songs(base_url: str, batch_size: int = 80, cancel: Optional[threading.Event] = None):
+def stream_songs(
+    base_url: str,
+    batch_size: int = 40,
+    cancel: Optional[threading.Event] = None,
+    force_refresh: bool = False,
+):
     """Yield lists of absolutized records without holding _scan_lock across yields."""
     base = base_url.rstrip("/")
     version = _current_version()
 
-    with _lock:
-        cached: Optional[list[dict[str, Any]]] = _state["records"]
-        stale = (
-            cached is None
-            or _state["settings_version"] != version
-            or (time.monotonic() - _state["built_at"]) >= LIST_TTL_SECONDS
-        )
+    if not force_refresh:
+        with _lock:
+            cached: Optional[list[dict[str, Any]]] = _state["records"]
+            stale = (
+                cached is None
+                or _state["settings_version"] != version
+                or (time.monotonic() - _state["built_at"]) >= LIST_TTL_SECONDS
+            )
 
-    if cached is None:
-        cached = _hydrate_from_sqlite_if_empty()
-        stale = True
+        if cached is None:
+            cached = _hydrate_from_sqlite_if_empty()
+            stale = True
 
-    if cached is not None:
-        if stale:
-            _schedule_background_refresh()
-        chunk = batch_size * 4
-        for start in range(0, len(cached), chunk):
-            if cancel and cancel.is_set():
-                return
-            yield [absolutize(r, base) for r in cached[start : start + chunk]]
-        return
+        if cached is not None:
+            if stale:
+                _schedule_background_refresh()
+            chunk = batch_size * 4
+            for start in range(0, len(cached), chunk):
+                if cancel and cancel.is_set():
+                    return
+                yield [absolutize(r, base) for r in cached[start : start + chunk]]
+            return
 
-    # True cold scan: producer thread feeds a bounded queue with non-deadlocking cancellation.
+    # True cold scan or forced disk refresh: producer thread feeds a bounded queue with cancellation.
     q: thread_queue.Queue[Optional[list[dict[str, Any]]]] = thread_queue.Queue(maxsize=4)
     stop_event = cancel or threading.Event()
 
@@ -636,7 +642,7 @@ def stream_songs(base_url: str, batch_size: int = 80, cancel: Optional[threading
                 # Re-check in case warm_up finished while waiting for _scan_lock.
                 with _lock:
                     ready: Optional[list[dict[str, Any]]] = _state["records"]
-                if ready is not None:
+                if not force_refresh and ready is not None:
                     chunk = batch_size * 4
                     for start in range(0, len(ready), chunk):
                         if not _enqueue([absolutize(r, base) for r in ready[start : start + chunk]]):
@@ -718,6 +724,7 @@ def refresh_now() -> list[dict[str, Any]]:
         _store_records(records, version)
         return records
 
+
 def list_songs(base_url: str) -> list[dict[str, Any]]:
     base = base_url.rstrip("/")
     records = _ensure_records()
@@ -737,6 +744,7 @@ def get_song(artist: str, album: str, title: str, base_url: str) -> Optional[dic
     record = build_song_record(song_dir, root, root_index, artist, album, title)
     _upsert_state_record(record)
     return absolutize(record, base_url)
+
 
 def lookup(artist: str, album: str, title: str) -> Optional[dict[str, Any]]:
     _ensure_records()

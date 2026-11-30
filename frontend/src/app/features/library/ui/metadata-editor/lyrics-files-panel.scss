@@ -22,8 +22,13 @@ h3 { margin:0; font-size:1rem; font-weight:600; }
 .choose-button input { display:none; }
 .panel-error { margin:0; color:#ffb8a5; font-size:.75rem; }
 
-.refetch { display:flex; align-items:center; flex-wrap:wrap; gap:.7rem; }
+.refetch { display:grid; gap:.5rem; }
+.refetch-controls { display:flex; align-items:center; flex-wrap:wrap; gap:.55rem; }
 .refetch span { color:rgba(255,255,255,.46); font-size:.68rem; }
+.mode-toggle { display:inline-flex; padding:.2rem; gap:.15rem; border:1px solid rgba(255,255,255,.12); border-radius:var(--radius-md); background:rgba(255,255,255,.04); }
+.mode-toggle button { padding:.35rem .6rem; border:0; border-radius:.45rem; background:transparent; color:rgba(255,255,255,.62); font:inherit; font-size:.7rem; font-weight:600; cursor:pointer; transition:background var(--motion-fast),color var(--motion-fast); }
+.mode-toggle button:hover { color:#fff; }
+.mode-toggle button.active { background:rgba(255,255,255,.16); color:#fff; }
 .refetch-button, .candidate button { display:inline-flex; align-items:center; gap:.4rem; padding:.5rem .75rem; border:1px solid rgba(255,255,255,.13); border-radius:var(--radius-md); color:#fff; background:var(--surface-hover); font:inherit; font-size:.72rem; cursor:pointer; }
 .refetch-button:disabled, .candidate button:disabled { opacity:.5; cursor:wait; }
 .spinning { animation:lyrics-spin 1s linear infinite; }

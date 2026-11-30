@@ -1,41 +1,126 @@
-<app-popup-panel popupId="stem-volume" label="Stem volumes">
+<app-popup-panel popupId="stem-volume" group="player" hoverGroup="dock-actions" placement="above" align="end" label="Audio mix">
   <button
     popup-trigger
     class="volume-toggle"
     type="button"
-    aria-label="Stem volumes"
-    appTooltip="Stem volumes"
-    [style.--vol-v]="audioPlayer.vocalsVolume()"
-    [style.--vol-i]="audioPlayer.instrumentalVolume()"
+    aria-label="Audio mix"
+    appTooltip="Audio mix"
   >
-    <svg lucideMicVocal [size]="18"></svg>
-    <svg lucideGuitar [size]="18"></svg>
+    <span class="meter-split" aria-hidden="true">
+      <span class="meter-col">
+        <span
+          class="meter-fill"
+          [style.transform]="'scaleY(' + audioPlayer.vocalsVolume() + ')'"
+        ></span>
+      </span>
+      <span class="meter-col">
+        <span
+          class="meter-fill"
+          [style.transform]="'scaleY(' + audioPlayer.instrumentalVolume() + ')'"
+        ></span>
+      </span>
+    </span>
+    <span class="volume-icons" aria-hidden="true">
+      <svg lucideMicVocal [size]="15"></svg>
+      <svg lucideGuitar [size]="15"></svg>
+    </span>
   </button>
-  <div popup-content class="volume-popover">
-    <label class="volume-slider">
-      <span>Vocals</span>
-      <input
-        type="range"
-        min="0"
-        max="1"
-        step="0.01"
-        [value]="audioPlayer.vocalsVolume()"
-        (input)="setVocalsVolume($event)"
-      />
-    </label>
-    <label class="volume-slider">
-      <span>Instrumental</span>
-      <input
-        type="range"
-        min="0"
-        max="1"
-        step="0.01"
-        [value]="audioPlayer.instrumentalVolume()"
-        (input)="setInstrumentalVolume($event)"
-      />
-    </label>
-    <label class="volume-slider boost-slider">
-      <span>Volume boost <output>+{{ audioPlayer.volumeBoostDb() }} dB</output></span>
+
+  <section popup-content class="volume-popover">
+    <div class="popover-section">
+      <header class="section-header">
+        <strong>Audio mix</strong>
+      </header>
+      <div class="preset-segment" role="group" aria-label="Quick mix presets">
+        <button
+          type="button"
+          [class.active]="activePreset() === 'karaoke'"
+          (click)="applyPreset('karaoke')"
+        >
+          Karaoke
+        </button>
+        <button
+          type="button"
+          [class.active]="activePreset() === 'guide'"
+          (click)="applyPreset('guide')"
+        >
+          Guide
+        </button>
+        <button
+          type="button"
+          [class.active]="activePreset() === 'original'"
+          (click)="applyPreset('original')"
+        >
+          Original
+        </button>
+      </div>
+    </div>
+
+    <div class="sliders-stack">
+      <div class="volume-slider">
+        <div class="slider-header">
+          <button
+            type="button"
+            class="mute-btn"
+            [class.is-muted]="vocalsPercent() === 0"
+            [attr.aria-label]="vocalsPercent() === 0 ? 'Unmute vocals' : 'Mute vocals'"
+            (click)="toggleVocalsMute()"
+          >
+            @if (vocalsPercent() === 0) {
+              <svg lucideVolumeX [size]="14"></svg>
+            } @else {
+              <svg lucideMicVocal [size]="14"></svg>
+            }
+            <span>Vocals</span>
+          </button>
+          <output>{{ vocalsPercent() }}%</output>
+        </div>
+        <input
+          type="range"
+          min="0"
+          max="1"
+          step="0.01"
+          [value]="audioPlayer.vocalsVolume()"
+          (input)="setVocalsVolume($event)"
+          aria-label="Vocals volume"
+        />
+      </div>
+
+      <div class="volume-slider">
+        <div class="slider-header">
+          <button
+            type="button"
+            class="mute-btn"
+            [class.is-muted]="instrumentalPercent() === 0"
+            [attr.aria-label]="instrumentalPercent() === 0 ? 'Unmute instrumental' : 'Mute instrumental'"
+            (click)="toggleInstrumentalMute()"
+          >
+            @if (instrumentalPercent() === 0) {
+              <svg lucideVolumeX [size]="14"></svg>
+            } @else {
+              <svg lucideGuitar [size]="14"></svg>
+            }
+            <span>Instrumental</span>
+          </button>
+          <output>{{ instrumentalPercent() }}%</output>
+        </div>
+        <input
+          type="range"
+          min="0"
+          max="1"
+          step="0.01"
+          [value]="audioPlayer.instrumentalVolume()"
+          (input)="setInstrumentalVolume($event)"
+          aria-label="Instrumental volume"
+        />
+      </div>
+    </div>
+
+    <div class="volume-slider boost-slider">
+      <div class="slider-header">
+        <span class="boost-label">Output boost</span>
+        <output>+{{ audioPlayer.volumeBoostDb() }} dB</output>
+      </div>
       <input
         type="range"
         min="0"
@@ -43,9 +128,8 @@
         step="0.5"
         [value]="audioPlayer.volumeBoostDb()"
         (input)="setVolumeBoost($event)"
-        aria-label="Volume boost"
+        aria-label="Output volume boost"
       />
-      <!-- <small>Up to +6 dB to prevent clipping.</small> -->
-    </label>
-  </div>
+    </div>
+  </section>
 </app-popup-panel>

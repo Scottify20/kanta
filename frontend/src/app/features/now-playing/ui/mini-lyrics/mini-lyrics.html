@@ -1,180 +1,315 @@
 @if (visible()) {
-  <section
-    class="mini-lyrics"
-    [class.minimized]="minimized()"
-    [class.is-resizing]="resizing()"
-    aria-label="Mini lyrics"
-    [style.left.px]="minimized() ? pillStyle().left : bounds().x"
-    [style.top.px]="minimized() ? pillStyle().top : bounds().y"
-    [style.right.px]="minimized() ? pillStyle().right : null"
-    [style.bottom.px]="minimized() ? pillStyle().bottom : null"
-    [style.max-width.px]="minimized() ? pillStyle().maxWidth : null"
-    [style.width.px]="minimized() ? null : bounds().width"
-    [style.height.px]="minimized() ? 48 : bounds().height"
+  <div
+    class="mini-lyrics-positioner"
+    [class.is-minimized]="minimized()"
+    [class.is-interacting]="window.interacting() || instantPosition()"
+    [style.transform]="transformStyle()"
+    [style.width.px]="minimized() ? null : displayFrame().width"
+    [style.height.px]="displayFrame().height"
   >
-    <header class="mini-header">
-      <div
-        class="drag-handle"
-        role="button"
-        tabindex="0"
-        aria-label="Move mini lyrics. Use arrow keys to move."
-        (pointerdown)="startGesture($event, 'move')"
-        (pointermove)="moveGesture($event)"
-        (pointerup)="finishGesture($event)"
-        (pointercancel)="cancelGesture($event)"
-        (keydown)="onKeyboard($event, 'move')"
-      >
-        <span class="cover-disc" [class.is-spinning]="audio.isPlaying()" aria-hidden="true">
-          @if (cover(); as src) {
-            <img [src]="src" alt="" draggable="false" decoding="async" />
-          } @else {
-            <span class="cover-disc-fallback"></span>
-          }
-          <span class="cover-disc-hub"></span>
-        </span>
-        <span class="title" [attr.title]="title()">{{ title() }}</span>
-      </div>
-      <div class="header-actions">
-        @if (audio.isPlaying()) {
-          <button
-            class="header-button"
-            type="button"
-            aria-label="Pause playback"
-            appTooltip="Pause"
-            (click)="audio.pause()"
-          >
-            <svg lucidePause [size]="17"></svg>
-          </button>
-        } @else {
-          <button
-            class="header-button"
-            type="button"
-            aria-label="Resume playback"
-            appTooltip="Resume"
-            [disabled]="!canResume()"
-            (click)="resume()"
-          >
-            <svg lucidePlay [size]="17"></svg>
-          </button>
-        }
-        <button
-          class="header-button"
-          type="button"
-          aria-label="Next track"
-          appTooltip="Next track"
-          [disabled]="!hasNext()"
-          (click)="playNext()"
-        >
-          <svg lucideSkipForward [size]="16"></svg>
-        </button>
-        @if (!minimized()) {
-          <app-popup-panel popupId="mini-lyrics-size" group="mini-lyrics" label="Mini lyrics size">
-            <button popup-trigger class="header-button" type="button" aria-label="Adjust mini lyrics size" appTooltip="Lyrics size">
-              <svg lucideALargeSmall [size]="17"></svg>
-            </button>
-            <section popup-content class="mini-size-popover">
-              <header>
-                <strong>Lyrics size</strong>
-                <output>{{ size.miniScale() * 100 | number: '1.0-0' }}%</output>
-              </header>
-              <input
-                type="range"
-                [min]="size.min"
-                [max]="size.max"
-                [step]="size.step"
-                [value]="size.miniScale()"
-                (input)="updateSize($event)"
-                aria-label="Mini lyrics size slider"
-              />
-              <button type="button" [disabled]="size.miniScale() === 1" (click)="size.setMini(1)">
-                <svg lucideRotateCcw [size]="14"></svg> Reset size
-              </button>
-            </section>
-          </app-popup-panel>
-          <a class="header-button" routerLink="/" aria-label="Open now playing" appTooltip="Open player">
-            <svg lucideExternalLink [size]="16"></svg>
-          </a>
-        }
-        <button
-          class="header-button"
-          type="button"
-          [attr.aria-label]="minimized() ? 'Expand mini lyrics' : 'Minimize mini lyrics'"
-          [appTooltip]="minimized() ? 'Expand lyrics' : 'Minimize lyrics'"
-          [attr.aria-expanded]="!minimized()"
-          (click)="toggleMinimized()"
-        >
-          @if (minimized()) { <svg lucideChevronUp [size]="18"></svg> }
-          @else { <svg lucideChevronDown [size]="18"></svg> }
-        </button>
-      </div>
-    </header>
-
-    @if (!minimized()) {
-      <div class="mini-content">
+    <section
+      #cardEl
+      class="mini-lyrics"
+      [class.minimized]="minimized()"
+      [class.is-interacting]="window.interacting()"
+      [class.is-resizing]="window.resizing()"
+      [class.is-paused]="!audio.isPlaying() && !audio.transitioning()"
+      aria-label="Mini lyrics player"
+    >
+      <header class="mini-header">
         <div
-          class="mini-stage-wrap"
-          [style.width.px]="frozenStageSize()?.width ?? null"
-          [style.height.px]="frozenStageSize()?.height ?? null"
+          class="drag-handle"
+          role="button"
+          tabindex="0"
+          aria-label="Move mini lyrics. Use arrow keys to move, double-click to collapse or expand."
+          (pointerdown)="startGesture($event, 'move')"
+          (dblclick)="toggleMinimized()"
+          (keydown)="onKeyboard($event, 'move')"
         >
-          @if (lyrics.lyrics()?.length) {
-            <app-lyrics-stage
-              [compact]="true"
-              [coverUrl]="cover()"
-              [songKey]="key()"
-              [lyrics]="lyrics.lyrics()"
-              [currentTime]="time()"
-              [playing]="audio.isPlaying() && !resizing()"
-            />
+          <span class="cover-thumb" [class.is-round]="minimized()" aria-hidden="true">
+            @if (cover(); as src) {
+              <img [src]="src" alt="" draggable="false" decoding="async" />
+            } @else {
+              <span class="cover-fallback">
+                <svg lucideMusic [size]="15"></svg>
+              </span>
+            }
+          </span>
+
+          <div class="track-meta">
+            <div class="title-row">
+              <strong class="title" [attr.title]="title()">{{ title() }}</strong>
+              @if (keyShiftLabel(); as keyLabel) {
+                <span class="key-pill">{{ keyLabel }}</span>
+              }
+            </div>
+            @if (artist()) {
+              <span class="artist">{{ artist() }}</span>
+            }
+          </div>
+
+          <span class="actions-divider" aria-hidden="true"></span>
+
+          <div
+            class="playback-actions"
+            (pointerdown)="$event.stopPropagation()"
+            (dblclick)="$event.stopPropagation()"
+            (keydown)="$event.stopPropagation()"
+          >
+            @if (audio.isPlaying()) {
+              <button
+                class="header-button play-toggle"
+                type="button"
+                aria-label="Pause playback"
+                appTooltip="Pause"
+                (click)="audio.pause()"
+              >
+                <svg lucidePause [size]="15"></svg>
+              </button>
+            } @else {
+              <button
+                class="header-button play-toggle"
+                type="button"
+                [attr.aria-label]="audio.transitioning() ? 'Play now' : 'Resume playback'"
+                [appTooltip]="audio.transitioning() ? 'Play now' : 'Resume'"
+                [disabled]="!canResume()"
+                (click)="resume()"
+              >
+                <svg class="play-icon" lucidePlay [size]="15"></svg>
+              </button>
+            }
+
+            <button
+              class="header-button"
+              type="button"
+              aria-label="Next track"
+              appTooltip="Next"
+              [disabled]="!hasNext()"
+              (click)="playNext()"
+            >
+              <svg lucideSkipForward [size]="16"></svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="header-actions">
+          @if (!minimized()) {
+            <div class="utility-actions">
+              <app-popup-panel
+                popupId="mini-lyrics-display"
+                group="mini-lyrics"
+                placement="above"
+                align="end"
+                label="Mini lyrics display"
+              >
+                <button
+                  popup-trigger
+                  class="header-button"
+                  type="button"
+                  aria-label="Display and lyrics size"
+                  appTooltip="Display & size"
+                >
+                  <svg lucideALargeSmall [size]="17"></svg>
+                </button>
+
+                <section popup-content class="mini-display-popover">
+                  <div class="popover-section">
+                    <header>
+                      <strong>Window size</strong>
+                      <button type="button" class="text-reset" (click)="resetPosition()">Reset</button>
+                    </header>
+                    <div class="preset-row" role="group" aria-label="Window size presets">
+                      @for (preset of presets; track preset.id) {
+                        <button
+                          type="button"
+                          class="preset-chip"
+                          [class.active]="window.activePreset() === preset.id"
+                          (click)="applyPreset(preset.id)"
+                        >
+                          {{ preset.label }}
+                        </button>
+                      }
+                    </div>
+                  </div>
+
+                  <div class="popover-section">
+                    <header>
+                      <strong>Lyrics scale</strong>
+                      <output>{{ size.miniScale() * 100 | number: '1.0-0' }}%</output>
+                    </header>
+                    <div class="scale-row">
+                      <button
+                        type="button"
+                        class="step-btn"
+                        aria-label="Decrease lyrics size"
+                        [disabled]="size.miniScale() <= size.miniMin"
+                        (click)="nudgeTextScale(-size.step)"
+                      >
+                        <svg lucideMinus [size]="14"></svg>
+                      </button>
+                      <input
+                        type="range"
+                        [min]="size.miniMin"
+                        [max]="size.miniMax"
+                        [step]="size.step"
+                        [value]="size.miniScale()"
+                        (input)="updateSize($event)"
+                        aria-label="Mini lyrics text scale"
+                      />
+                      <button
+                        type="button"
+                        class="step-btn"
+                        aria-label="Increase lyrics size"
+                        [disabled]="size.miniScale() >= size.miniMax"
+                        (click)="nudgeTextScale(size.step)"
+                      >
+                        <svg lucidePlus [size]="14"></svg>
+                      </button>
+                    </div>
+                    @if (size.miniScale() !== size.miniDefault) {
+                      <button type="button" class="reset-scale-btn" (click)="size.setMini(size.miniDefault)">
+                        <svg lucideRotateCcw [size]="13"></svg>
+                        <span>Reset to {{ size.miniDefault * 100 | number: '1.0-0' }}%</span>
+                      </button>
+                    }
+                  </div>
+                </section>
+              </app-popup-panel>
+
+              <a
+                class="header-button"
+                routerLink="/"
+                draggable="false"
+                aria-label="Open full player"
+                appTooltip="Open player"
+              >
+                <svg lucideExternalLink [size]="16"></svg>
+              </a>
+            </div>
+
+            <span class="actions-divider" aria-hidden="true"></span>
+
+            <button
+              class="header-button"
+              type="button"
+              aria-label="Minimize to pill"
+              appTooltip="Minimize"
+              aria-expanded="true"
+              (click)="toggleMinimized()"
+            >
+              <svg lucideChevronDown [size]="18"></svg>
+            </button>
           } @else {
-            <p>{{ lyrics.isLoading() ? 'Loading lyrics…' : 'No synchronized lyrics available.' }}</p>
+            <span class="actions-divider" aria-hidden="true"></span>
+
+            <div class="pill-trailing-actions">
+              <a
+                class="header-button"
+                routerLink="/"
+                draggable="false"
+                aria-label="Open full player"
+                appTooltip="Open player"
+              >
+                <svg lucideExternalLink [size]="16"></svg>
+              </a>
+
+              <button
+                class="header-button"
+                type="button"
+                aria-label="Expand mini lyrics"
+                appTooltip="Expand"
+                aria-expanded="false"
+                (click)="toggleMinimized()"
+              >
+                <svg lucideChevronUp [size]="18"></svg>
+              </button>
+            </div>
           }
         </div>
-        @if (!audio.isPlaying()) {
-          <div class="paused-overlay" role="status">Paused</div>
-        }
-      </div>
+      </header>
 
-      <!-- All 4 Corner Resize Handles -->
-      <button
-        class="resize-handle resize-nw"
-        type="button"
-        aria-label="Resize from top-left corner"
-        (pointerdown)="startGesture($event, 'nw')"
-        (pointermove)="moveGesture($event)"
-        (pointerup)="finishGesture($event)"
-        (pointercancel)="cancelGesture($event)"
-        (keydown)="onKeyboard($event, 'nw')"
-      ><span aria-hidden="true"></span></button>
-      <button
-        class="resize-handle resize-ne"
-        type="button"
-        aria-label="Resize from top-right corner"
-        (pointerdown)="startGesture($event, 'ne')"
-        (pointermove)="moveGesture($event)"
-        (pointerup)="finishGesture($event)"
-        (pointercancel)="cancelGesture($event)"
-        (keydown)="onKeyboard($event, 'ne')"
-      ><span aria-hidden="true"></span></button>
-      <button
-        class="resize-handle resize-sw"
-        type="button"
-        aria-label="Resize from bottom-left corner"
-        (pointerdown)="startGesture($event, 'sw')"
-        (pointermove)="moveGesture($event)"
-        (pointerup)="finishGesture($event)"
-        (pointercancel)="cancelGesture($event)"
-        (keydown)="onKeyboard($event, 'sw')"
-      ><span aria-hidden="true"></span></button>
-      <button
-        class="resize-handle resize-se"
-        type="button"
-        aria-label="Resize from bottom-right corner"
-        (pointerdown)="startGesture($event, 'se')"
-        (pointermove)="moveGesture($event)"
-        (pointerup)="finishGesture($event)"
-        (pointercancel)="cancelGesture($event)"
-        (keydown)="onKeyboard($event, 'se')"
-      ><span aria-hidden="true"></span></button>
-    }
-  </section>
+      @if (!minimized()) {
+        <div class="mini-content">
+          <div
+            class="mini-stage-wrap"
+            [style.width.px]="window.frozenStageSize()?.width ?? null"
+            [style.height.px]="window.frozenStageSize()?.height ?? null"
+          >
+            @if (lyrics.lyrics()?.length) {
+              <app-lyrics-stage
+                [compact]="true"
+                [coverUrl]="cover()"
+                [songKey]="key()"
+                [lyrics]="lyrics.lyrics()"
+                [currentTime]="time()"
+                [playing]="audio.isPlaying() && !window.resizing()"
+                [effectiveSemitones]="audio.effectiveSemitones()"
+              />
+            } @else {
+              <p class="empty-lyrics">
+                {{ lyrics.isLoading() || audio.transitioning() ? 'Loading lyrics…' : 'Instrumental · No synced lyrics' }}
+              </p>
+            }
+          </div>
+
+          @if (!audio.isPlaying() && !audio.transitioning() && canResume() && !window.resizing()) {
+            <button
+              type="button"
+              class="paused-pill"
+              aria-label="Resume playback"
+              (click)="resume()"
+            >
+              <svg lucidePlay [size]="13"></svg>
+              <span>Paused · Resume</span>
+            </button>
+          }
+
+          @if (window.resizing()) {
+            <span class="resize-readout" aria-hidden="true">
+              {{ displayFrame().width | number: '1.0-0' }} × {{ displayFrame().height | number: '1.0-0' }}
+            </span>
+          }
+        </div>
+      }
+
+      <!-- Lightweight GPU hairline progress rail (inset cleanly inside pill when minimized) -->
+      <span class="mini-progress-rail" [class.is-pill]="minimized()" aria-hidden="true">
+        <span
+          class="mini-progress-fill"
+          [style.transform]="'scaleX(' + progressRatio() + ')'"
+        ></span>
+      </span>
+
+      @if (!minimized()) {
+        <button
+          class="resize-handle resize-nw"
+          type="button"
+          aria-label="Resize from top-left corner"
+          (pointerdown)="startGesture($event, 'nw')"
+          (keydown)="onKeyboard($event, 'nw')"
+        ><span aria-hidden="true"></span></button>
+        <button
+          class="resize-handle resize-ne"
+          type="button"
+          aria-label="Resize from top-right corner"
+          (pointerdown)="startGesture($event, 'ne')"
+          (keydown)="onKeyboard($event, 'ne')"
+        ><span aria-hidden="true"></span></button>
+        <button
+          class="resize-handle resize-sw"
+          type="button"
+          aria-label="Resize from bottom-left corner"
+          (pointerdown)="startGesture($event, 'sw')"
+          (keydown)="onKeyboard($event, 'sw')"
+        ><span aria-hidden="true"></span></button>
+        <button
+          class="resize-handle resize-se"
+          type="button"
+          aria-label="Resize from bottom-right corner"
+          (pointerdown)="startGesture($event, 'se')"
+          (keydown)="onKeyboard($event, 'se')"
+        ><span aria-hidden="true"></span></button>
+      }
+    </section>
+  </div>
 }

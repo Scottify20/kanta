@@ -38,6 +38,7 @@ export function readDragPayload(event: DragEvent): SongRef[] {
   }
 }
 
+/** Builds a liquid-glass drag image matching the exact look of queue drag stacks */
 export function setQueueItemDragImage(event: DragEvent, options: DragPreviewOptions): void {
   const transfer = event.dataTransfer;
   if (!transfer || !options.songs.length) return;
@@ -48,8 +49,8 @@ export function setQueueItemDragImage(event: DragEvent, options: DragPreviewOpti
     const depth = visible.length - 1 - reversedIndex;
     const card = document.createElement('div');
     card.className = 'kanta-drag-card';
-    card.style.transform = `translate(${depth * 6}px, ${depth * 6}px) scale(${1 - depth * 0.03})`;
-    card.style.opacity = String(1 - depth * 0.15);
+    card.style.transform = `translate3d(${depth * 6}px, ${depth * 6}px, 0) scale(${1 - depth * 0.03})`;
+    card.style.opacity = String(1 - depth * 0.16);
     card.style.zIndex = String(10 - depth);
     const cover = document.createElement('div');
     cover.className = 'kanta-drag-cover';
@@ -69,7 +70,7 @@ export function setQueueItemDragImage(event: DragEvent, options: DragPreviewOpti
   if (total > 1) {
     const badge = document.createElement('span');
     badge.className = 'kanta-drag-badge';
-    badge.textContent = String(total);
+    badge.textContent = `${total} songs`;
     root.append(badge);
   }
   document.body.append(root);

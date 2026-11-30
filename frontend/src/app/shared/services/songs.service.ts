@@ -7,6 +7,7 @@ import { Observable, firstValueFrom, map } from 'rxjs';
 import { API_URL } from '../../app.config';
 
 export type LyricsLevel = 'word' | 'line' | 'none';
+export type LyricsFetchMode = 'auto' | 'ttml' | 'lrc';
 
 export interface LyricsCandidate {
   found: boolean;
@@ -141,7 +142,7 @@ export const hasVocalRange = (
 ): boolean =>
   Number.isFinite(song.vocal_min_hz) && Number.isFinite(song.vocal_max_hz);
 export const hasVocalStem = (song: Pick<SongManifest, 'stems'>): boolean =>
-  song.stems.some((stem) => /\(Vocals\)\.[a-z0-9]+$/i.test(stem.name));
+  song.stems.some((stem) => /\((?:lead\s+)?vocals\)\.[a-z0-9]+$/i.test(stem.name));
 
 @Injectable({ providedIn: 'root' })
 export class SongsService {
@@ -266,8 +267,10 @@ export class SongsService {
     onBatch: (songs: SongManifest[]) => void,
     onStart?: () => void,
     signal?: AbortSignal,
+    refresh = false,
   ): Promise<void> {
-    const response = await fetch(`${API_URL}/api/songs/stream`, { signal });
+    const url = refresh ? `${API_URL}/api/songs/stream?refresh=true` : `${API_URL}/api/songs/stream`;
+    const response = await fetch(url, { signal });
     if (!response.ok || !response.body) throw new Error(`Could not load songs (${response.status})`);
     onStart?.();
     const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
@@ -326,8 +329,11 @@ export class SongsService {
     return this.http.post<{ name: string; lyrics_level: LyricsLevel }>(`${this.songUrl(song)}/lyrics`, body);
   }
 
-  refetchSongLyrics(song: Pick<SongManifest, 'artist' | 'album' | 'title'>): Observable<LyricsCandidate> {
-    return this.http.post<LyricsCandidate>(`${this.songUrl(song)}/lyrics/refetch`, {});
+  refetchSongLyrics(
+    song: Pick<SongManifest, 'artist' | 'album' | 'title'>,
+    mode: LyricsFetchMode = 'auto',
+  ): Observable<LyricsCandidate> {
+    return this.http.post<LyricsCandidate>(`${this.songUrl(song)}/lyrics/refetch`, { mode });
   }
 
   applySongLyrics(

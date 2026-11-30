@@ -1,4 +1,5 @@
 import {
+  ChangeDetectionStrategy,
   Component,
   HostListener,
   computed,
@@ -9,15 +10,26 @@ import {
   signal,
 } from '@angular/core';
 import {
+  LucideCheck,
+  LucideChevronDown,
+  LucideChevronRight,
+  LucideCircleAlert,
+  LucideMusic,
+} from '@lucide/angular';
+import { songCover } from '../../services/library.service';
+import {
   PartySessionService,
   QueueSingerAssignment,
   UserProfile,
   recommendDuetKey,
 } from '../../services/party-session.service';
 import { SongManifest } from '../../services/songs.service';
+import { sizedImageUrl } from '../../util/image-url';
 
 @Component({
   selector: 'app-song-assignment-dialog',
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [LucideCheck, LucideChevronDown, LucideChevronRight, LucideCircleAlert, LucideMusic],
   templateUrl: './song-assignment-dialog.html',
   styleUrl: './song-assignment-dialog.scss',
 })
@@ -41,6 +53,7 @@ export class SongAssignmentDialog {
   readonly prioritySingerId = signal<string | null>(null);
   readonly conflictExpanded = signal(false);
   readonly isClosing = signal(false);
+  readonly swapSpinning = signal(false);
 
   constructor() {
     effect(() => {
@@ -53,17 +66,19 @@ export class SongAssignmentDialog {
     });
   }
 
+  readonly coverUrl = computed(() => sizedImageUrl(songCover(this.song()), 160));
+
   readonly currentAssignment = computed<QueueSingerAssignment>(() => ({
     primarySingerId: this.primarySingerId(),
     secondarySingerId: this.secondarySingerId(),
     prioritySingerId: this.prioritySingerId(),
   }));
 
-  readonly primarySinger = computed(() =>
-    this.party.roster().find((s) => s.id === this.primarySingerId()) ?? null,
+  readonly primarySinger = computed(
+    () => this.party.roster().find((s) => s.id === this.primarySingerId()) ?? null,
   );
-  readonly secondarySinger = computed(() =>
-    this.party.roster().find((s) => s.id === this.secondarySingerId()) ?? null,
+  readonly secondarySinger = computed(
+    () => this.party.roster().find((s) => s.id === this.secondarySingerId()) ?? null,
   );
 
   readonly batchRemaining = computed(() =>
@@ -94,11 +109,13 @@ export class SongAssignmentDialog {
 
   readonly s1ShiftLabel = computed(() => this.formatShift(this.duetAnalysis()?.shift1 ?? 0));
   readonly s2ShiftLabel = computed(() => this.formatShift(this.duetAnalysis()?.shift2 ?? 0));
-  readonly compromiseShiftLabel = computed(() => this.formatShift(this.duetAnalysis()?.compromise ?? 0));
+  readonly compromiseShiftLabel = computed(() =>
+    this.formatShift(this.duetAnalysis()?.compromise ?? 0),
+  );
 
   readonly activeConflictSummary = computed(() => {
     const prio = this.prioritySingerId();
-    if (prio === 'original') return 'Original · 0 ST';
+    if (prio === 'original') return 'Original · 0 st';
     if (prio && prio === this.primarySinger()?.id) {
       return `${this.primarySinger()!.name} · ${this.s1ShiftLabel()}`;
     }
@@ -109,16 +126,21 @@ export class SongAssignmentDialog {
   });
 
   private formatShift(st: number): string {
-    if (st === 0) return '0 ST';
-    return `${st > 0 ? '+' : ''}${st} ST`;
+    if (st === 0) return '0 st';
+    return `${st > 0 ? '+' : ''}${st} st`;
   }
 
   singerInitial(singer: UserProfile | null): string {
-    return singer?.initials || singer?.name.slice(0, 1).toUpperCase() || '?';
+    if (!singer) return '?';
+    const parts = singer.name.trim().split(/\s+/).filter(Boolean);
+    const pick = (s: string) => (s.match(/[\p{L}\p{N}]/u)?.[0] ?? s[0] ?? '').toUpperCase();
+    if (parts.length >= 2) return `${pick(parts[0])}${pick(parts[1])}` || singer.initials || '?';
+    if (parts.length === 1) return pick(parts[0]) || singer.initials || '?';
+    return singer.initials || '?';
   }
 
   rangeLabel(singer: UserProfile | null): string {
-    if (!singer || !singer.minNote || !singer.maxNote) return 'Uncalibrated';
+    if (!singer || !singer.minNote || !singer.maxNote) return 'Not calibrated';
     return `${singer.minNote}–${singer.maxNote}`;
   }
 
@@ -153,6 +175,8 @@ export class SongAssignmentDialog {
     this.primarySingerId.set(s);
     this.secondarySingerId.set(p);
     this.prioritySingerId.set(null);
+    this.swapSpinning.set(true);
+    setTimeout(() => this.swapSpinning.set(false), 260);
     this.assignmentChange.emit(this.currentAssignment());
   }
 
@@ -166,7 +190,7 @@ export class SongAssignmentDialog {
     this.isClosing.set(true);
     setTimeout(() => {
       this.confirmed.emit(this.currentAssignment());
-    }, 160);
+    }, 150);
   }
 
   dismiss(): void {
@@ -174,7 +198,7 @@ export class SongAssignmentDialog {
     this.isClosing.set(true);
     setTimeout(() => {
       this.dismissed.emit(this.currentAssignment());
-    }, 160);
+    }, 150);
   }
 
   @HostListener('document:keydown.escape', ['$event'])

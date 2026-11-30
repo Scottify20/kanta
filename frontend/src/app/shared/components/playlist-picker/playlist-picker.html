@@ -1,25 +1,35 @@
-<form class="playlist-picker-new" (submit)="submit($event)">
+<div class="playlist-picker-header">Playlists</div>
+
+<form class="playlist-picker-new" data-keep-open (submit)="submit($event)">
   <input
     type="text"
-    placeholder="New playlist name"
+    placeholder="Create new playlist…"
     aria-label="New playlist name"
     maxlength="80"
     autocomplete="off"
+    data-keep-open
     [value]="name()"
     (input)="name.set($any($event.target).value)"
     (keydown)="$event.stopPropagation()"
   />
-  <button type="submit" aria-label="Create playlist and add" [disabled]="!name().trim()">
+  <button
+    type="submit"
+    class="create-btn"
+    aria-label="Create playlist and add"
+    [disabled]="!name().trim()"
+  >
     <svg lucidePlus [size]="16"></svg>
   </button>
 </form>
+
 <div class="playlist-picker-list" role="group" aria-label="Existing playlists">
   @for (playlist of playlists(); track playlist.id) {
     <button type="button" role="menuitem" (click)="pick.emit(playlist.id)">
-      <span>{{ playlist.name }}</span>
-      <small>{{ playlist.song_count }}</small>
+      <svg lucideListMusic [size]="16"></svg>
+      <span class="playlist-name">{{ playlist.name }}</span>
+      <small class="playlist-count">{{ playlist.song_count }}</small>
     </button>
   } @empty {
-    <p>No playlists yet</p>
+    <p class="playlist-empty">No playlists yet — name one above to create it.</p>
   }
 </div>

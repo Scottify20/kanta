@@ -1,11 +1,29 @@
 import { CdkConnectedOverlay, CdkOverlayOrigin } from '@angular/cdk/overlay';
-import { Component, ElementRef, HostListener, computed, effect, inject, input, signal } from '@angular/core';
-import { LucideSearch, LucideX } from '@lucide/angular';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  ElementRef,
+  HostListener,
+  computed,
+  effect,
+  inject,
+  input,
+  signal,
+  viewChild,
+} from '@angular/core';
+import {
+  LucideListPlus,
+  LucideMoreHorizontal,
+  LucideSearch,
+  LucideSkipForward,
+  LucideX,
+} from '@lucide/angular';
 
 import { LibraryService, SearchHit } from '../../services/library.service';
 import { EntryActionsService } from '../../services/entry-actions.service';
 import { PlaylistsService } from '../../services/playlists.service';
 import { EntryAction, EntryMenu } from '../entry-menu/entry-menu';
+import { Tooltip } from '../../directives/tooltip';
 import { songArtist, songTitle } from '../../services/songs.service';
 import { PlaybackActions, isPlayable } from '../../services/playback-actions.service';
 import { setQueueItemDragImage, writeDragPayload } from '../../util/drag-payload';
@@ -15,11 +33,24 @@ import { ArtistInfoService } from '../../services/artist-info.service';
 
 @Component({
   selector: 'app-search-bar',
-  imports: [CdkConnectedOverlay, CdkOverlayOrigin, LucideSearch, LucideX, EntryMenu],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [
+    CdkConnectedOverlay,
+    CdkOverlayOrigin,
+    LucideSearch,
+    LucideX,
+    LucideSkipForward,
+    LucideListPlus,
+    LucideMoreHorizontal,
+    EntryMenu,
+    Tooltip,
+  ],
   templateUrl: './search-bar.html',
   styleUrl: './search-bar.scss',
 })
 export class SearchBar {
+  private static nextInstanceId = 0;
+
   private readonly library = inject(LibraryService);
   private readonly actions = inject(PlaybackActions);
   private readonly layout = inject(LayoutService);
@@ -28,15 +59,24 @@ export class SearchBar {
   private readonly artistInfo = inject(ArtistInfoService);
   readonly playlists = this.playlistsService.playlists;
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly field = viewChild<ElementRef<HTMLInputElement>>('field');
+  private readonly sharedMenu = viewChild<EntryMenu>('sharedMenu');
 
-  readonly placeholder = input('Search songs, albums, artists');
+  readonly menuPopupId = `search-entry-menu:${++SearchBar.nextInstanceId}`;
+  readonly placeholder = input('Search catalog…');
   readonly query = signal('');
   readonly focused = signal(false);
   readonly activeIndex = signal(0);
+  readonly menuHit = signal<SearchHit | null>(null);
+
   readonly hits = computed<SearchHit[]>(() =>
     this.library.search(this.query()).map((hit) => this.withArtistPhoto(hit)),
   );
   readonly open = computed(() => this.focused() && this.query().trim().length > 0);
+  readonly menuPlayable = computed(() => {
+    const hit = this.menuHit();
+    return hit ? hit.songs.some(isPlayable) : false;
+  });
 
   constructor() {
     effect(() => {
@@ -45,6 +85,19 @@ export class SearchBar {
         if (hit.kind === 'artist') this.artistInfo.request(hit.title, hit.songs[0]?.artist);
       }
     });
+  }
+
+kindLabel(kind: SearchHit['kind']): string | null {
+    switch (kind) {
+      case 'album': return 'Album';
+      case 'artist': return 'Artist';
+      case 'playlist': return 'Playlist';
+      default: return null;
+    }
+  }
+
+  hitPlayable(hit: SearchHit): boolean {
+    return hit.songs.some(isPlayable);
   }
 
   onFocus(): void {
@@ -68,9 +121,11 @@ export class SearchBar {
     if (event.key === 'ArrowDown' && count) {
       event.preventDefault();
       this.activeIndex.update((i) => (i + 1) % count);
+      this.scrollActiveHitIntoView();
     } else if (event.key === 'ArrowUp' && count) {
       event.preventDefault();
       this.activeIndex.update((i) => (i - 1 + count) % count);
+      this.scrollActiveHitIntoView();
     } else if (event.key === 'Enter' && count) {
       event.preventDefault();
       this.activate(this.hits()[this.activeIndex()]);
@@ -80,12 +135,41 @@ export class SearchBar {
     }
   }
 
+  private scrollActiveHitIntoView(): void {
+    requestAnimationFrame(() => {
+      document
+        .querySelector('.kanta-search-pane .results li.active')
+        ?.scrollIntoView({ block: 'nearest' });
+    });
+  }
+
+  @HostListener('document:keydown', ['$event'])
+  onGlobalSearchShortcut(event: KeyboardEvent): void {
+    if (
+      event.defaultPrevented
+      || !(event.ctrlKey || event.metaKey)
+      || event.altKey
+      || event.shiftKey
+      || event.key.toLowerCase() !== 'f'
+    ) {
+      return;
+    }
+    // Ignore hidden SearchBar instances (e.g., NowPlaying while Catalog is active).
+    if (this.host.nativeElement.getClientRects().length === 0) return;
+    const input = this.field()?.nativeElement;
+    if (!input) return;
+    event.preventDefault();
+    input.focus();
+    input.select();
+  }
+
   @HostListener('document:pointerdown', ['$event'])
   onOutside(event: PointerEvent): void {
     const target = event.target as Node;
     const overlayPane = document.querySelector('.kanta-search-pane');
-    const menuPane = (target as Element).closest?.('.kanta-popup-pane');
-    if (!this.host.nativeElement.contains(target) && !overlayPane?.contains(target) && !menuPane) {
+    const el = target instanceof Element ? target : null;
+    const inPopup = !!el?.closest('.kanta-popup-pane, .kanta-submenu-pane');
+    if (!this.host.nativeElement.contains(target) && !overlayPane?.contains(target) && !inPopup) {
       this.focused.set(false);
     }
   }
@@ -97,6 +181,27 @@ export class SearchBar {
     } else {
       this.entryActions.open(hit.key);
     }
+  }
+
+  openHitMenu(hit: SearchHit, event: MouseEvent): void {
+    event.preventDefault();
+    event.stopPropagation();
+    this.menuHit.set(hit);
+    setTimeout(() => {
+      this.sharedMenu()?.openAt(event);
+    }, 0);
+  }
+
+  quickAction(hit: SearchHit, action: 'play-next' | 'queue', event: MouseEvent): void {
+    event.stopPropagation();
+    if (!this.hitPlayable(hit)) return;
+    this.entryActions.setAnchor(event.currentTarget as HTMLElement);
+    this.onAction(hit, action);
+  }
+
+  onSharedMenuAction(action: EntryAction): void {
+    const hit = this.menuHit();
+    if (hit) this.onAction(hit, action);
   }
 
   private withArtistPhoto(hit: SearchHit): SearchHit {

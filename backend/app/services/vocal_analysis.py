@@ -78,6 +78,11 @@ def _parse_ttml_time(value: Optional[str]) -> Optional[float]:
     if not value:
         return None
     raw = value.strip()
+    if raw.endswith("ms"):
+        try:
+            return float(raw[:-2]) / 1000.0
+        except ValueError:
+            return None
     if raw.endswith("s"):
         try:
             return float(raw[:-1])
@@ -299,11 +304,40 @@ def analyze_and_save_track_metadata(
     return analysis
 
 
-def analyze_and_save_vocal_range(song_dir: Path, audio_path: Path) -> Optional[dict[str, Any]]:
-    """Analyze a vocal stem (plus per-singer v1/v2 duet ranges when TTML agents exist)."""
+def analyze_and_save_vocal_range(
+    song_dir: Path,
+    audio_path: Path,
+    fallback_audio_path: Optional[Path] = None,
+) -> Optional[dict[str, Any]]:
+    """Analyze Lead Vocals first, falling back to full Vocals if lead frames or duet parts are missing."""
     pitches_arr, voiced_mask, times = _analyze_pitches(audio_path)
     vocal_range = _summarize_pitches(pitches_arr[voiced_mask], MIN_VOICED_FRAMES)
     duet_ranges = _compute_duet_part_ranges(song_dir, pitches_arr, voiced_mask, times)
+
+    missing_duet_part = (
+        duet_ranges is None
+        or duet_ranges.get("v1") is None
+        or duet_ranges.get("v2") is None
+    ) and _extract_duet_intervals(song_dir) is not None
+
+    if (
+        fallback_audio_path is not None
+        and fallback_audio_path.is_file()
+        and fallback_audio_path.resolve() != audio_path.resolve()
+        and (vocal_range is None or missing_duet_part)
+    ):
+        fb_pitches, fb_mask, fb_times = _analyze_pitches(fallback_audio_path)
+        if vocal_range is None:
+            vocal_range = _summarize_pitches(fb_pitches[fb_mask], MIN_VOICED_FRAMES)
+        if missing_duet_part:
+            fb_duet = _compute_duet_part_ranges(song_dir, fb_pitches, fb_mask, fb_times)
+            if fb_duet:
+                if duet_ranges is None:
+                    duet_ranges = fb_duet
+                else:
+                    for part in ("v1", "v2"):
+                        if duet_ranges.get(part) is None and fb_duet.get(part) is not None:
+                            duet_ranges[part] = fb_duet[part]
 
     sidecar = song_dir / ".kanta.json"
     data = _read_sidecar(song_dir)

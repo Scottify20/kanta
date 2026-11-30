@@ -1,37 +1,41 @@
-<div class="note-selector" role="group" [attr.aria-label]="label()">
+<div class="note-selector" role="group" [attr.aria-label]="label()" data-keep-open>
+  <div class="note-header">
+    <span class="note-role">{{ label() }}</span>
+    <span class="note-octave-hint">Octave {{ currentOctave() }}</span>
+  </div>
+
   <div class="stepper-row">
     <button
       type="button"
       class="btn-step"
+      data-keep-open
       [disabled]="currentMidi() <= minMidi()"
       (click)="stepSemitone(-1)"
       aria-label="Lower one semitone"
     >
-      −
+      <svg lucideMinus [size]="15"></svg>
     </button>
 
-    <div class="current-note-display">
-      <strong class="note-name">{{ currentNote() }}</strong>
-      <span class="note-octave-hint">Octave {{ currentOctave() }}</span>
-    </div>
+    <strong class="note-name">{{ currentNote() }}</strong>
 
     <button
       type="button"
       class="btn-step"
+      data-keep-open
       [disabled]="currentMidi() >= maxMidi()"
       (click)="stepSemitone(1)"
       aria-label="Raise one semitone"
     >
-      +
+      <svg lucidePlus [size]="15"></svg>
     </button>
   </div>
 
-  <!-- Interactive Octave Strip -->
   <div class="octaves-strip" role="radiogroup" aria-label="Octave selection">
     @for (oct of octaves; track oct) {
       <button
         type="button"
         class="octave-btn"
+        data-keep-open
         [class.selected]="currentOctave() === oct"
         (click)="setOctave(oct)"
       >
@@ -40,12 +44,12 @@
     }
   </div>
 
-  <!-- Interactive Pitch Matrix -->
   <div class="pitches-grid" role="radiogroup" aria-label="Pitch class selection">
     @for (pitch of pitchNames; track pitch) {
       <button
         type="button"
         class="pitch-btn"
+        data-keep-open
         [class.accidental]="pitch.includes('#')"
         [class.selected]="currentPitch() === pitch"
         (click)="setPitch(pitch)"

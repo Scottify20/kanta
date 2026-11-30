@@ -1,6 +1,29 @@
-import { Component, ElementRef, HostListener, NgZone, OnDestroy, computed, effect, inject, signal, viewChild, DOCUMENT } from '@angular/core';
-import { toSignal } from '@angular/core/rxjs-interop';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  DOCUMENT,
+  ElementRef,
+  HostListener,
+  OnDestroy,
+  computed,
+  inject,
+  signal,
+  viewChild,
+} from '@angular/core';
+import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { NavigationEnd, Router, RouterOutlet } from '@angular/router';
+import {
+  LucideCheckCheck,
+  LucideClipboardPaste,
+  LucideCopy,
+  LucideDisc3,
+  LucideLayoutGrid,
+  LucidePin,
+  LucidePinOff,
+  LucideRefreshCw,
+  LucideScissors,
+  LucideSettings,
+} from '@lucide/angular';
 import { filter, map, startWith } from 'rxjs';
 
 import { MetadataEditor } from './features/library/ui/metadata-editor/metadata-editor';
@@ -19,7 +42,6 @@ import { OverlayScrollbarService } from './shared/services/overlay-scrollbar.ser
 import { autoScrollDuringDrag } from './shared/util/drag-autoscroll';
 import { EntryActionsService } from './shared/services/entry-actions.service';
 import { LibraryService } from './shared/services/library.service';
-import type { LibraryTab } from './features/library/data/library-entries';
 import { SetupService } from './shared/services/setup.service';
 import { SongManifest, SongsService } from './shared/services/songs.service';
 import { QueueItem } from './features/queue/interfaces/queue.models';
@@ -28,6 +50,7 @@ import { ToastService } from './shared/services/toast.service';
 
 @Component({
   selector: 'app-root',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     RouterOutlet,
     Backdrop,
@@ -39,6 +62,16 @@ import { ToastService } from './shared/services/toast.service';
     MiniLyrics,
     NowPlaying,
     ContextMenu,
+    LucideCheckCheck,
+    LucideClipboardPaste,
+    LucideCopy,
+    LucideDisc3,
+    LucideLayoutGrid,
+    LucidePin,
+    LucidePinOff,
+    LucideRefreshCw,
+    LucideScissors,
+    LucideSettings,
   ],
   templateUrl: './app.html',
   styleUrl: './app.scss',
@@ -59,16 +92,17 @@ export class App implements OnDestroy {
     ),
     { initialValue: this.router.url },
   );
-  readonly playerVisible = computed(() =>
-    (this.router.parseUrl(this.route()).root.children['primary']?.segments.length ?? 0) === 0,
+  readonly playerVisible = computed(
+    () => (this.router.parseUrl(this.route()).root.children['primary']?.segments.length ?? 0) === 0,
   );
   private readonly contentElement = viewChild<ElementRef<HTMLElement>>('content');
-  private libraryScrollTop = 0;
   private readonly fullscreen = inject(FullscreenService);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly document = inject(DOCUMENT);
-  private readonly zone = inject(NgZone);
   private cursorHideTimer: ReturnType<typeof setTimeout> | null = null;
+  private dragScrollRaf: number | null = null;
+  private lastDragEvent: DragEvent | null = null;
+
   private readonly onCursorPointerMove = (event: PointerEvent): void => {
     if (event.pointerType === 'mouse' || event.pointerType === 'pen') this.resetIdleCursorTimer();
   };
@@ -81,6 +115,40 @@ export class App implements OnDestroy {
       this.resetIdleCursorTimer();
     }
   };
+  private readonly onDocumentDragOver = (event: DragEvent): void => {
+    const types = event.dataTransfer?.types ?? [];
+    const isSongs = types.includes(KANTA_DRAG_TYPE);
+    const isFiles = types.includes('Files');
+    if (!isSongs && !isFiles) return;
+    event.preventDefault();
+    if (!this.layout.dragActive()) {
+      this.layout.beginDrag([], isSongs ? 'songs' : 'files');
+    }
+    this.lastDragEvent = event;
+    if (this.dragScrollRaf === null) {
+      this.dragScrollRaf = requestAnimationFrame(() => {
+        this.dragScrollRaf = null;
+        if (!this.lastDragEvent) return;
+        autoScrollDuringDrag(
+          this.lastDragEvent,
+          this.host.nativeElement.querySelectorAll<HTMLElement>('.content, .queue-section'),
+        );
+      });
+    }
+  };
+  private readonly onDocumentDragLeave = (event: DragEvent): void => {
+    if (this.layout.dragKind() !== 'files') return;
+    const leftWindow =
+      event.relatedTarget === null &&
+      (event.clientX <= 0 ||
+        event.clientY <= 0 ||
+        event.clientX >= window.innerWidth ||
+        event.clientY >= window.innerHeight);
+    if (leftWindow) {
+      this.onDragFinished();
+    }
+  };
+
   private readonly overlayScrollbar = inject(OverlayScrollbarService);
   private readonly popups = inject(PopupStateService);
   private readonly toast = inject(ToastService);
@@ -97,47 +165,36 @@ export class App implements OnDestroy {
   readonly logsWindow = typeof location !== 'undefined' && location.pathname.startsWith('/logs');
 
   constructor() {
-    this.zone.runOutsideAngular(() => {
-      this.document.addEventListener('pointermove', this.onCursorPointerMove, { passive: true });
-      this.document.addEventListener('pointerdown', this.onCursorInput, { passive: true });
-      this.document.addEventListener('keydown', this.onCursorInput);
-      this.document.addEventListener('visibilitychange', this.onCursorVisibilityChange);
-    });
+    this.document.addEventListener('pointermove', this.onCursorPointerMove, { passive: true });
+    this.document.addEventListener('pointerdown', this.onCursorInput, { passive: true });
+    this.document.addEventListener('keydown', this.onCursorInput);
+    this.document.addEventListener('visibilitychange', this.onCursorVisibilityChange);
+    this.document.addEventListener('dragover', this.onDocumentDragOver);
+    this.document.addEventListener('dragleave', this.onDocumentDragLeave);
     this.resetIdleCursorTimer();
-    effect(() => {
-      this.syncLibraryScroll(this.route(), this.library.activeTab());
-    });
-  }
 
-  private syncLibraryScroll(url: string, tab: LibraryTab): void {
-    const content = this.contentElement()?.nativeElement;
-    if (!content || !this.isLibraryRoute(url)) return;
-    if (tab !== 'songs') {
-      this.libraryScrollTop = 0;
-      content.scrollTop = 0;
-      return;
-    }
-    requestAnimationFrame(() => {
-      if (
-        content.isConnected &&
-        this.isLibraryRoute(this.route()) &&
-        this.library.activeTab() === 'songs'
-      ) {
-        content.scrollTop = this.libraryScrollTop;
-      }
-    });
+    // Reset shared .content scroll only when navigating to non-library routes; Library owns its own scroll.
+    this.router.events
+      .pipe(
+        filter((event): event is NavigationEnd => event instanceof NavigationEnd),
+        takeUntilDestroyed(),
+      )
+      .subscribe((event) => {
+        if (!this.isLibraryRoute(event.urlAfterRedirects)) {
+          const content = this.contentElement()?.nativeElement;
+          if (content) content.scrollTop = 0;
+        }
+      });
   }
 
   private resetIdleCursorTimer(): void {
-    this.zone.runOutsideAngular(() => {
-      this.clearIdleCursorTimer();
-      this.document.documentElement.classList.remove('cursor-idle');
-      if (this.document.visibilityState === 'hidden') return;
-      this.cursorHideTimer = setTimeout(() => {
-        this.document.documentElement.classList.add('cursor-idle');
-        this.cursorHideTimer = null;
-      }, 5000);
-    });
+    this.clearIdleCursorTimer();
+    this.document.documentElement.classList.remove('cursor-idle');
+    if (this.document.visibilityState === 'hidden') return;
+    this.cursorHideTimer = setTimeout(() => {
+      this.document.documentElement.classList.add('cursor-idle');
+      this.cursorHideTimer = null;
+    }, 5000);
   }
 
   private clearIdleCursorTimer(): void {
@@ -149,17 +206,18 @@ export class App implements OnDestroy {
 
   ngOnDestroy(): void {
     this.clearIdleCursorTimer();
+    if (this.dragScrollRaf !== null) {
+      cancelAnimationFrame(this.dragScrollRaf);
+      this.dragScrollRaf = null;
+    }
+    this.lastDragEvent = null;
     this.document.documentElement.classList.remove('cursor-idle');
     this.document.removeEventListener('pointermove', this.onCursorPointerMove);
     this.document.removeEventListener('pointerdown', this.onCursorInput);
     this.document.removeEventListener('keydown', this.onCursorInput);
     this.document.removeEventListener('visibilitychange', this.onCursorVisibilityChange);
-  }
-
-  onContentScroll(event: Event): void {
-    if (this.isLibraryRoute(this.route()) && this.library.activeTab() === 'songs') {
-      this.libraryScrollTop = (event.currentTarget as HTMLElement).scrollTop;
-    }
+    this.document.removeEventListener('dragover', this.onDocumentDragOver);
+    this.document.removeEventListener('dragleave', this.onDocumentDragLeave);
   }
 
   private isLibraryRoute(url: string): boolean {
@@ -187,8 +245,8 @@ export class App implements OnDestroy {
       : window.getSelection()?.toString() ?? '';
     const url = this.route();
     this.contextMenu.set({
-      x: Math.max(8, Math.min(event.clientX, window.innerWidth - 200)),
-      y: Math.max(8, Math.min(event.clientY, window.innerHeight - 200)),
+      x: event.clientX,
+      y: event.clientY,
       page: this.isLibraryRoute(url) ? 'library' : this.isSettingsRoute(url) ? 'settings' : 'other',
       input,
       selection,
@@ -266,14 +324,9 @@ export class App implements OnDestroy {
 
   refreshContextLibrary(): void {
     this.contextMenu.set(null);
-    this.toast.show('Refreshing library…');
-    void this.library
-      .refreshFromDisk()
-      .then(() => this.toast.success(`Library refreshed (${this.library.songs().length} songs).`))
-      .catch((error: unknown) => {
-        console.error('Could not refresh library:', error);
-        this.toast.error('Could not refresh the library.');
-      });
+    void this.library.refreshFromDisk().catch((error: unknown) => {
+      console.error('Could not refresh library:', error);
+    });
   }
 
   @HostListener('document:keydown', ['$event'])
@@ -299,32 +352,28 @@ export class App implements OnDestroy {
     }
   }
 
-  @HostListener('document:dragover', ['$event'])
-  onDragOver(event: DragEvent): void {
-    const types = event.dataTransfer?.types ?? [];
-    if (types.includes(KANTA_DRAG_TYPE) || types.includes('Files')) {
-      if (!this.layout.dragActive()) this.layout.beginDrag();
-      event.preventDefault();
-      autoScrollDuringDrag(event, this.host.nativeElement.querySelectorAll<HTMLElement>('.content, .queue-section'));
-    }
-  }
-
   @HostListener('document:pointerdown', ['$event'])
   onOutsidePointer(event: PointerEvent): void {
-    if (!this.layout.sidebarOpen() && !this.layout.queueOpen()) return;
+    if (!this.layout.sidebarOpen() && !this.layout.queueHovered()) return;
     if (this.layout.dragActive() || event.button !== 0) return;
     const target = event.target as Element | null;
     if (!target?.isConnected) return;
     if (target.closest('.panel, .cdk-overlay-container, [aria-expanded], [role="dialog"], dialog')) return;
     if (this.overlayScrollbar.isScrollbarInside(target, '.panel')) return;
     this.layout.closeSidebar();
-    if (target.closest('[draggable="true"]')) return;
-    this.layout.closeQueue();
+    if (!this.layout.queuePinned() && !target.closest('[draggable="true"]')) {
+      this.layout.setQueueHovered(false);
+    }
   }
 
   @HostListener('document:dragend')
   @HostListener('document:drop')
   onDragFinished(): void {
+    if (this.dragScrollRaf !== null) {
+      cancelAnimationFrame(this.dragScrollRaf);
+      this.dragScrollRaf = null;
+    }
+    this.lastDragEvent = null;
     if (this.layout.dragActive()) this.layout.endDrag();
   }
 

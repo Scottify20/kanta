@@ -23,14 +23,11 @@
 <div class="track-info">
   <div class="track-title-row">
     <strong>{{ item().raw_title }}</strong>
-    <span
-      class="lyrics-chip"
-      [class.level-word]="lyricsLevel() === 'word'"
-      [class.level-line]="lyricsLevel() === 'line'"
-      [class.level-none]="lyricsLevel() === 'none'"
-    >
-      {{ lyricsLevelLabel() }}
-    </span>
+    @if (lyricsLevelLabel(); as label) {
+      <span class="lyrics-chip" [class]="'level-' + lyricsLevel()">
+        {{ label }}
+      </span>
+    }
     @if (isDuet()) {
       <span class="lyrics-chip duet">Duet</span>
     }

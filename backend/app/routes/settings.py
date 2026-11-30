@@ -12,6 +12,7 @@ from app.services.settings import (
     get_artist_delimiters,
     device_availability,
     get_default_output_dir,
+    get_default_settings,
     get_developer_mode,
     get_inference_device,
     get_keep_original,
@@ -25,6 +26,8 @@ from app.services.settings import (
     get_output_dirs,
     get_output_mode,
     get_output_quality,
+    get_ui_defaults,
+    reset_to_defaults,
     suggested_output_dir,
     update_lyrics_settings,
     update_google_translate_api_key,
@@ -48,6 +51,11 @@ class SettingsUpdate(BaseModel):
     genre_delimiters: Optional[list[str]] = Field(default=None, max_length=32)
 
 
+class ResetSettingsRequest(BaseModel):
+    keep_folders: bool = True
+    keep_keys: bool = True
+
+
 def _settings_payload(
     default_dir: Any, output_dirs: Any, model_dir: Any
 ) -> dict[str, Any]:
@@ -65,6 +73,7 @@ def _settings_payload(
         "genre_delimiters": get_genre_delimiters(),
         "lyrics_providers": get_lyrics_providers(),
         "lyrics_auto_fetch": get_lyrics_auto_fetch(),
+        "ui_defaults": get_ui_defaults(),
         "output_dirs_status": storage.output_dirs_status(list(output_dirs)),
         "suggested_output_dir": str(suggested_output_dir()),
     }
@@ -72,6 +81,18 @@ def _settings_payload(
 
 @router.get("")
 def get_settings() -> dict[str, Any]:
+    return _settings_payload(get_default_output_dir(), get_output_dirs(), get_model_dir())
+
+
+@router.get("/defaults")
+def get_defaults() -> dict[str, Any]:
+    return get_default_settings()
+
+
+@router.post("/reset")
+def reset_settings(options: ResetSettingsRequest | None = None) -> dict[str, Any]:
+    opts = options or ResetSettingsRequest()
+    reset_to_defaults(keep_folders=opts.keep_folders, keep_keys=opts.keep_keys)
     return _settings_payload(get_default_output_dir(), get_output_dirs(), get_model_dir())
 
 

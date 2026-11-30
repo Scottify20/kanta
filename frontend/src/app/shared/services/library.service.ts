@@ -14,7 +14,12 @@ import {
   songTitle,
 } from './songs.service';
 import type { LibraryTab, LyricsFilter, SortMode } from '../../features/library/data/library-entries';
-import { DEFAULT_ARTIST_DELIMITER_LIST, DEFAULT_GENRE_DELIMITER_LIST, metadataValueKey, splitMetadataValues } from '../util/metadata-delimiters';
+import {
+  DEFAULT_ARTIST_DELIMITER_LIST,
+  DEFAULT_GENRE_DELIMITER_LIST,
+  metadataValueKey,
+  splitMetadataValues,
+} from '../util/metadata-delimiters';
 import { readCachedSongs, writeCachedSongs } from '../util/library-cache';
 
 export interface SongRef {
@@ -43,6 +48,13 @@ export interface ArtistEntry {
   songs: SongManifest[];
 }
 
+export interface GenreEntry {
+  key: string;
+  displayGenre: string;
+  coverUrls: string[];
+  songs: SongManifest[];
+}
+
 export interface SearchHit {
   kind: 'song' | 'album' | 'artist' | 'playlist';
   key: string;
@@ -65,6 +77,10 @@ export const songCover = (song: SongManifest): string | null =>
   ?? (song.covers.find((cover) => /\.(?:jpe?g|png|webp|gif|bmp|avif|svg)$/i.test(cover.name)) ?? song.covers[0])?.url
   ?? null;
 
+const hasCompleteStems = (song: SongManifest): boolean =>
+  song.stems.some((f) => /\(vocals\)\.[a-z0-9]+$/i.test(f.name)) &&
+  song.stems.some((f) => /\(instrumental\)\.[a-z0-9]+$/i.test(f.name));
+
 @Injectable({ providedIn: 'root' })
 export class LibraryService {
   private readonly songsService = inject(SongsService);
@@ -83,14 +99,17 @@ export class LibraryService {
   });
   readonly activeTab = signal<LibraryTab>('songs');
   readonly lyricsFilter = signal<LyricsFilter>('all');
+  readonly pendingOpen = signal<string | null>(null);
+  readonly refreshSeq = signal(0);
+
   private inflight: Promise<void> | null = null;
   private pendingForceReload = false;
-  private hydratedFromCache = false;
+  private readonly cacheHydration: Promise<void>;
   private vocalRangeAnalysisQueue: Promise<void> = Promise.resolve();
   private readonly vocalRangeRequests = new Map<string, Promise<SongManifest | null>>();
-  readonly pendingOpen = signal<string | null>(null);
 
   constructor() {
+    this.cacheHydration = this.hydrateFromCache();
     this.settingsService.getSettings().subscribe({
       next: (settings) => {
         this.settingsService.artistDelimiters.set(settings.artist_delimiters ?? DEFAULT_ARTIST_DELIMITER_LIST);
@@ -98,6 +117,17 @@ export class LibraryService {
       },
       error: (error: unknown) => console.error('Could not load metadata delimiters:', error),
     });
+  }
+
+  private async hydrateFromCache(): Promise<void> {
+    try {
+      const cached = await readCachedSongs();
+      if (cached?.length && this.songs().length === 0) {
+        this.songs.set(cached);
+      }
+    } catch (error) {
+      console.error('Could not read cached library:', error);
+    }
   }
 
   readonly albums = computed<AlbumEntry[]>(() => {
@@ -143,6 +173,26 @@ export class LibraryService {
     return [...groups.values()];
   });
 
+  readonly genres = computed<GenreEntry[]>(() => {
+    const grouped = new Map<string, { displayGenre: string; songs: SongManifest[] }>();
+    const delimiters = this.settingsService.genreDelimiters();
+    for (const song of this.songs()) {
+      const labels = splitMetadataValues(song.genre, delimiters);
+      for (const label of labels.length ? labels : ['Unknown genre']) {
+        const key = metadataValueKey(label);
+        const group = grouped.get(key);
+        if (group) group.songs.push(song);
+        else grouped.set(key, { displayGenre: label, songs: [song] });
+      }
+    }
+    return [...grouped.entries()].map(([key, { displayGenre, songs }]) => ({
+      key,
+      displayGenre,
+      coverUrls: [...new Set(songs.map(songCover).filter((cover): cover is string => !!cover))].slice(0, 4),
+      songs,
+    }));
+  });
+
   private readonly index = computed(() => ({
     songs: this.songs().map((song) => ({
       song,
@@ -170,13 +220,128 @@ export class LibraryService {
     return this.inflight;
   }
 
-  /** Forces a full disk rescan on the backend and updates both memory and IndexedDB. */
+  /**
+   * Fetches fresh manifests for newly processed songs directly (bypassing any stale catalog list cache),
+   * merges them into the catalog, and reloads the full list so newly completed songs clear .unavailable immediately.
+   */
+  async syncProcessedSongs(targets: readonly SongRef[]): Promise<void> {
+    await this.cacheHydration;
+
+    const freshManifests = new Map<string, SongManifest>();
+    const retryTargets: SongRef[] = [];
+
+    await Promise.all(
+      targets.map(async (ref) => {
+        if (!ref.artist || !ref.album || !ref.title) return;
+        try {
+          const manifest = await firstValueFrom(
+            this.songsService.getManifest(ref.artist, ref.album, ref.title),
+          );
+          freshManifests.set(songKey(manifest), manifest);
+          if (!hasCompleteStems(manifest)) {
+            retryTargets.push(ref);
+          }
+        } catch {
+          retryTargets.push(ref);
+        }
+      }),
+    );
+
+    if (freshManifests.size > 0) {
+      this.upsertManifests([...freshManifests.values()]);
+    }
+
+    // Refresh the catalog list (e.g. if metadata/folder paths changed) while preserving fresh complete stems.
+    await this.load(true);
+    if (freshManifests.size > 0) {
+      this.upsertManifests([...freshManifests.values()], true);
+    }
+
+    // One delayed retry in case stems were still flushing to disk when SSE emitted completion.
+    if (retryTargets.length > 0) {
+      setTimeout(() => {
+        void Promise.all(
+          retryTargets.map(async (ref) => {
+            try {
+              return await firstValueFrom(
+                this.songsService.getManifest(ref.artist, ref.album, ref.title),
+              );
+            } catch {
+              return null;
+            }
+          }),
+        ).then((manifests) => {
+          const resolved = manifests.filter((m): m is SongManifest => !!m);
+          if (resolved.length > 0) {
+            this.upsertManifests(resolved, true);
+          }
+        });
+      }, 900);
+    }
+  }
+
+  /** Forces a streaming disk rescan with a persistent progress toast that auto-dismisses on finish. */
   async refreshFromDisk(): Promise<void> {
-    const fresh = await firstValueFrom(this.songsService.listSongs(true));
-    this.songs.set(fresh);
-    this.loaded.set(true);
-    void writeCachedSongs(fresh);
-    this.playlistsService.refresh();
+    this.refreshSeq.update((v) => v + 1);
+    const previousKeys = new Set(this.songs().map(songKey));
+    const toastId = this.toast.show('Scanning library…', 'info', null, {
+      detail: 'Checking folders on disk…',
+      loading: true,
+    });
+
+    const collected: SongManifest[] = [];
+    let added = 0;
+    let incomplete = 0;
+
+    try {
+      await this.songsService.streamSongs(
+        (batch) => {
+          collected.push(...batch);
+          for (const song of batch) {
+            if (!previousKeys.has(songKey(song))) added++;
+            if (!hasCompleteStems(song)) incomplete++;
+          }
+          this.songs.set([...collected]);
+          this.toast.update(toastId, {
+            detail: this.formatScanDetail(collected.length, added, incomplete),
+          });
+        },
+        undefined,
+        undefined,
+        true,
+      );
+
+      this.songs.set(collected);
+      this.loaded.set(true);
+      void writeCachedSongs(collected);
+      this.playlistsService.refresh();
+
+      const heading = added > 0
+        ? `Library updated (+${added} ${added === 1 ? 'song' : 'songs'} added)`
+        : 'Library scan complete';
+      this.toast.update(
+        toastId,
+        {
+          kind: incomplete > 0 ? 'info' : 'success',
+          message: heading,
+          detail: this.formatScanDetail(collected.length, added, incomplete),
+          loading: false,
+        },
+        incomplete > 0 ? 7000 : 4500,
+      );
+    } catch (error) {
+      this.toast.update(
+        toastId,
+        {
+          kind: 'error',
+          message: 'Could not refresh the library',
+          detail: 'Check that your music folder is accessible.',
+          loading: false,
+        },
+        8000,
+      );
+      throw error;
+    }
   }
 
   /** Immediately removes deleted songs from the UI signal and IndexedDB cache. */
@@ -187,36 +352,109 @@ export class LibraryService {
     void writeCachedSongs(this.songs());
   }
 
-  private async runLoad(): Promise<void> {
-    if (!this.hydratedFromCache && this.songs().length === 0) {
-      this.hydratedFromCache = true;
-      const cached = await readCachedSongs();
-      if (cached?.length) {
-        this.songs.set(cached);
-        this.loaded.set(true);
-      }
-    }
+  private upsertManifests(manifests: readonly SongManifest[], preferCompleteOnly = false): void {
+    if (!manifests.length) return;
+    const incoming = new Map(manifests.map((m) => [songKey(m), m]));
+    let changed = false;
 
+    this.songs.update((current) => {
+      const next = current.map((existing) => {
+        const key = songKey(existing);
+        const replacement = incoming.get(key);
+        if (!replacement) return existing;
+        incoming.delete(key);
+        if (preferCompleteOnly && hasCompleteStems(existing) && !hasCompleteStems(replacement)) {
+          return existing;
+        }
+        changed = true;
+        return replacement;
+      });
+      for (const added of incoming.values()) {
+        changed = true;
+        next.push(added);
+      }
+      return changed ? next : current;
+    });
+
+    if (changed) {
+      void writeCachedSongs(this.songs());
+    }
+  }
+
+  private formatScanDetail(total: number, added: number, incomplete: number): string {
+    const parts = [`${total} ${total === 1 ? 'song' : 'songs'} scanned`];
+    if (added > 0) parts.push(`+${added} new`);
+    if (incomplete > 0) parts.push(`${incomplete} incomplete`);
+    return parts.join(' · ');
+  }
+
+  private async runLoad(): Promise<void> {
+    await this.cacheHydration;
+
+    const previousByKey = new Map(this.songs().map((song) => [songKey(song), song]));
     const showSpinner = this.songs().length === 0;
     if (showSpinner) this.loading.set(true);
 
     try {
       if (!showSpinner) {
         const fresh = await firstValueFrom(this.songsService.listSongs());
-        this.songs.set(fresh);
+        // Never regress a song whose stems were already confirmed complete via getManifest().
+        const merged = fresh.map((song) => {
+          const prev = previousByKey.get(songKey(song));
+          return prev && hasCompleteStems(prev) && !hasCompleteStems(song) ? prev : song;
+        });
+        const added = merged.filter((s) => !previousByKey.has(songKey(s))).length;
+        const incomplete = merged.filter((s) => !hasCompleteStems(s)).length;
+        this.songs.set(merged);
         this.loaded.set(true);
-        void writeCachedSongs(fresh);
+        void writeCachedSongs(merged);
+        if (added > 0) {
+          this.toast.success(
+            `Added ${added} new ${added === 1 ? 'song' : 'songs'} to library`,
+            this.formatScanDetail(merged.length, 0, incomplete),
+          );
+        }
         return;
       }
 
-      const collected: SongManifest[] = [];
-      await this.songsService.streamSongs((batch) => {
-        collected.push(...batch);
-        this.songs.set([...collected]);
+      const toastId = this.toast.show('Scanning library…', 'info', null, {
+        detail: 'Reading songs…',
+        loading: true,
       });
-      this.songs.set(collected);
-      this.loaded.set(true);
-      void writeCachedSongs(collected);
+      const collected: SongManifest[] = [];
+      let incomplete = 0;
+      try {
+        await this.songsService.streamSongs((batch) => {
+          collected.push(...batch);
+          for (const song of batch) {
+            if (!hasCompleteStems(song)) incomplete++;
+          }
+          this.songs.set([...collected]);
+          this.toast.update(toastId, {
+            detail: this.formatScanDetail(collected.length, 0, incomplete),
+          });
+        });
+        this.songs.set(collected);
+        this.loaded.set(true);
+        void writeCachedSongs(collected);
+        this.toast.update(
+          toastId,
+          {
+            kind: incomplete > 0 ? 'info' : 'success',
+            message: 'Library scan complete',
+            detail: this.formatScanDetail(collected.length, 0, incomplete),
+            loading: false,
+          },
+          incomplete > 0 ? 7000 : 4500,
+        );
+      } catch (error) {
+        this.toast.update(
+          toastId,
+          { kind: 'error', message: 'Library scan failed', loading: false },
+          8000,
+        );
+        throw error;
+      }
     } finally {
       this.loading.set(false);
     }

@@ -1,8 +1,41 @@
-    <div class="confirm-card" role="alertdialog" aria-modal="true" [attr.aria-label]="title()">
-      <h3>{{ title() }}</h3>
-      <p>{{ message() }}</p>
-      <div class="confirm-actions">
-        <button type="button" class="btn-cancel" (click)="cancelled.emit()">Cancel</button>
-        <button type="button" class="btn-danger" (click)="confirmed.emit()">{{ confirmLabel() }}</button>
-      </div>
+<section
+  class="confirm-card"
+  [class.is-closing]="closing()"
+  [class.is-danger]="danger()"
+  role="alertdialog"
+  aria-modal="true"
+  [attr.aria-label]="title()"
+>
+  <header class="confirm-header">
+    <span class="confirm-emblem" aria-hidden="true">
+      <svg lucideTriangleAlert [size]="20"></svg>
+    </span>
+
+    <div class="confirm-titles">
+      <h2>{{ title() }}</h2>
+      @if (message()) {
+        <p class="confirm-message">{{ message() }}</p>
+      }
     </div>
+
+    <button type="button" class="close-btn" aria-label="Close" (click)="cancel()">
+      <svg lucideX [size]="17"></svg>
+    </button>
+  </header>
+
+  @if (detail()) {
+    <p class="confirm-detail">{{ detail() }}</p>
+  }
+
+  <footer class="confirm-actions">
+    <button type="button" class="btn-cancel" autofocus (click)="cancel()">
+      {{ cancelLabel() }}
+    </button>
+    <button type="button" class="btn-confirm" [class.is-danger]="danger()" (click)="confirm()">
+      @if (danger()) {
+        <svg lucideTrash2 [size]="16" aria-hidden="true"></svg>
+      }
+      <span>{{ confirmLabel() }}</span>
+    </button>
+  </footer>
+</section>

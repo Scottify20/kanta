@@ -2,13 +2,14 @@
   popupId="party-singer-remove"
   group="player"
   placement="below"
+  align="end"
   [closeOnContentClick]="false"
-  label="Remove Singer"
+  label="Remove singer"
 >
   <section popup-content class="party-remove-popover">
     @if (singer(); as s) {
       <header class="popover-header">
-        <strong>Remove Singer</strong>
+        <strong>Remove {{ s.name }}?</strong>
         <button
           type="button"
           class="close-icon-btn"
@@ -16,19 +17,20 @@
           aria-label="Close"
           (click)="cancel()"
         >
-          ×
+          <svg lucideX [size]="17"></svg>
         </button>
       </header>
 
       <div class="popover-body">
-        <p>Remove <strong>{{ s.name }}</strong> from this session?</p>
+        <p>
+          <strong>{{ s.name }}</strong> is lined up for
+          <strong>{{ assignedSongs().length }} {{ assignedSongs().length === 1 ? 'song' : 'songs' }}</strong>
+          in the queue. What would you like to do with {{ assignedSongs().length === 1 ? 'it' : 'them' }}?
+        </p>
 
         @if (assignedSongs().length > 0) {
-          <div class="warning-callout">
-            <span class="warning-callout-title">
-              The following <strong>{{ assignedSongs().length }} assigned song{{ assignedSongs().length === 1 ? '' : 's' }}</strong> will be removed from the Karaoke Queue:
-            </span>
-            <ul class="warning-song-list">
+          <div class="assigned-songs-box">
+            <ul class="assigned-song-list">
               @for (song of assignedSongs(); track song.task_id) {
                 <li>
                   <span class="song-title">{{ song.raw_title || song.title }}</span>
@@ -43,19 +45,27 @@
       <footer class="popover-footer">
         <button
           type="button"
-          class="btn-action-secondary"
+          class="btn-primary"
+          popup-close
+          (click)="confirm('keep-songs')"
+        >
+          Keep songs &amp; unassign
+        </button>
+        <button
+          type="button"
+          class="btn-danger"
+          popup-close
+          (click)="confirm('remove-songs')"
+        >
+          Remove songs from queue
+        </button>
+        <button
+          type="button"
+          class="btn-secondary"
           popup-close
           (click)="cancel()"
         >
           Cancel
-        </button>
-        <button
-          type="button"
-          class="btn-action-danger"
-          popup-close
-          (click)="confirm()"
-        >
-          Remove
         </button>
       </footer>
     }

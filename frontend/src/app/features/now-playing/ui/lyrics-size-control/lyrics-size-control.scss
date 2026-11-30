@@ -1,176 +1,129 @@
-.circle-button {
-  display: inline-grid;
-  place-items: center;
-  flex: 0 0 auto;
-  width: 2.85rem;
-  height: 2.85rem;
-  border: 0;
-  border-radius: 50%;
-  color: rgba(255, 255, 255, 0.8);
-  background: rgba(255, 255, 255, 0.12);
-  cursor: pointer;
+@use '../player-controls' as controls;
+
+.dock-btn {
+  @include controls.dock-icon-button(2.95rem);
 }
 
 .lyrics-size-popover {
-  display: grid;
-  width: min(16rem, calc(100vw - 3rem));
-  padding: 1.5rem;
-  gap: 1rem;
-
-  header {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    font-size: 0.85rem;
-    font-weight: 600;
-  }
-
-  output {
-    color: var(--color-accent, #fff);
-    font-size: 0.75rem;
-    font-variant-numeric: tabular-nums;
-    font-weight: 400;
-  }
-
-  input[type='range'] {
-    width: 100%;
-    accent-color: var(--color-accent, #fff);
-  }
+  @include controls.popover-shell(20.5rem);
+  gap: 0.95rem;
+  max-height: min(78vh, 36rem);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.25) transparent;
 }
 
-.lyrics-size-reset {
-  display: inline-flex;
-  align-items: center;
-  justify-self: start;
-  gap: 0.5rem;
-  padding: 0.5rem 0.7rem;
-  border: 0;
-  border-radius: 0.4rem;
-  color: rgba(255, 255, 255, 0.9);
-  background: rgba(255, 255, 255, 0.08);
-  font-size: 0.75rem;
-  cursor: pointer;
-
-  &:hover:not(:disabled) {
-    background: rgba(255, 255, 255, 0.15);
-  }
-
-  &:disabled {
-    opacity: 0.4;
-    cursor: not-allowed;
-  }
-}
-
-.lyrics-display-settings {
+.popover-section {
   display: grid;
   gap: 0.7rem;
-  padding-top: 1rem;
-  border-top: 1px solid rgba(255, 255, 255, 0.1);
-  font-size: 0.85rem;
 
-  [role='group'] {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 0.25rem;
-    padding: 0.25rem;
-    border-radius: 0.5rem;
-    background: rgba(255, 255, 255, 0.06);
-  }
-
-  button {
-    padding: 0.5rem 0.2rem;
-    border: 0;
-    border-radius: 0.35rem;
-    color: rgba(255, 255, 255, 0.7);
-    background: transparent;
-    font: inherit;
-    font-size: 0.75rem;
-    cursor: pointer;
-
-    &:hover { background: rgba(255, 255, 255, 0.1); }
-    &.active { color: #fff; background: rgba(255, 255, 255, 0.16); }
-    &:focus-visible { outline: 1px solid var(--color-accent, #fff); }
+  &.divided {
+    padding-top: 0.85rem;
+    border-top: 1px solid rgba(255, 255, 255, 0.09);
   }
 }
 
-.google-transliteration-toggle {
+.section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+
+  strong {
+    @include controls.popover-section-title;
+  }
+
+  output,
+  .status-tag {
+    color: rgba(255, 255, 255, 0.78);
+    font-size: 0.8rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.scale-row {
   display: flex;
   align-items: center;
   gap: 0.6rem;
-  color: rgba(255, 255, 255, 0.75);
-  font-size: 0.75rem;
+
+  input[type='range'] {
+    @include controls.slider;
+    flex: 1;
+    min-width: 0;
+  }
 }
 
-.transliteration-status,
-.transliteration-warning {
-  margin: 0;
-  color: rgba(255, 255, 255, 0.62);
-  font-size: 0.75rem;
-}
-
-.transliteration-warning {
-  color: #ffd37a;
-}
-
-.color-settings {
+.step-btn {
   display: grid;
-  gap: 0.7rem;
-  padding-top: 1rem;
-  border-top: 1px solid rgba(255, 255, 255, 0.1);
-  font-size: 0.85rem;
+  place-items: center;
+  flex: none;
+  width: 2rem;
+  height: 2rem;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  color: rgba(255, 255, 255, 0.88);
+  background: rgba(255, 255, 255, 0.1);
+  cursor: pointer;
+  transition: background-color 150ms ease, transform 140ms ease;
 
-  p {
-    margin: 0;
-    color: rgba(255, 255, 255, 0.7);
-    font-size: 0.75rem;
+  &:hover:not(:disabled) {
+    color: #fff;
+    background: rgba(255, 255, 255, 0.2);
   }
 
-  .color-modes {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 0.25rem;
-    padding: 0.25rem;
-    border-radius: 0.5rem;
-    background: rgba(255, 255, 255, 0.06);
-
-    button {
-      padding: 0.5rem 0.2rem;
-      border: 0;
-      border-radius: 0.35rem;
-      color: rgba(255, 255, 255, 0.7);
-      background: transparent;
-      font: inherit;
-      font-size: 0.75rem;
-      cursor: pointer;
-      &:hover { background: rgba(255, 255, 255, 0.1); }
-      &.active { color: #fff; background: rgba(255, 255, 255, 0.16); }
-      &:focus-visible { outline: 1px solid var(--color-accent, #fff); }
-    }
+  &:active:not(:disabled) {
+    transform: scale(0.92);
   }
 
-  .color-pickers {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 0.5rem;
-
-    label {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 0.4rem;
-      padding: 0.45rem 0.55rem;
-      border-radius: 0.4rem;
-      background: rgba(255, 255, 255, 0.08);
-      font-size: 0.75rem;
-    }
-    input {
-      width: 1.6rem;
-      height: 1.6rem;
-      padding: 0;
-      border: 0;
-      border-radius: 50%;
-      background: transparent;
-      cursor: pointer;
-    }
+  &:disabled {
+    opacity: 0.34;
+    cursor: default;
   }
+}
+
+.reset-btn {
+  @include controls.reset-pill-button;
+}
+
+.segment-2 {
+  @include controls.segmented-control(2);
+}
+
+.segment-4 {
+  @include controls.segmented-control(4);
+}
+
+.toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.6rem 0.8rem;
+  border-radius: 0.85rem;
+  background: rgba(255, 255, 255, 0.055);
+  color: rgba(255, 255, 255, 0.84);
+  font-size: 0.82rem;
+  cursor: pointer;
+}
+
+.hint-copy,
+.status-warning {
+  margin: 0;
+  font-size: 0.78rem;
+  line-height: 1.4;
+}
+
+.hint-copy {
+  color: rgba(255, 255, 255, 0.58);
+}
+
+.status-warning {
+  color: #fde68a;
+}
+
+.custom-color-stack {
+  display: grid;
+  gap: 0.6rem;
 }

@@ -30,7 +30,6 @@ export class SongAssignmentService {
     }
 
     if ('clientX' in anchor) {
-      // For drag-and-drop, anchor directly to the drop coordinates rather than an underlying button.
       const isDrop = anchor.type === 'drop' || (typeof DragEvent !== 'undefined' && anchor instanceof DragEvent);
       if (!isDrop) {
         const target =
@@ -74,17 +73,15 @@ export class SongAssignmentService {
       if (roster.length === 1) {
         return { primarySingerId: roster[0].id, secondarySingerId: null, prioritySingerId: null };
       }
-      const fitSinger = this.party.singerForFitSorting();
-      if (fitSinger && roster.some((s) => s.id === fitSinger.id)) {
-        return { primarySingerId: fitSinger.id, secondarySingerId: null, prioritySingerId: null };
-      }
     }
 
     let initialAssignment: QueueSingerAssignment;
     if (customInitial) {
       initialAssignment = customInitial;
     } else {
-      let initialPrimaryId = this.party.activeSingerId() ?? roster[0]?.id ?? null;
+      const fitSinger = this.party.singerForFitSorting();
+      const validFitSingerId = fitSinger && roster.some((s) => s.id === fitSinger.id) ? fitSinger.id : null;
+      let initialPrimaryId = validFitSingerId ?? this.party.activeSingerId() ?? roster[0]?.id ?? null;
       let initialSecondaryId: string | null = null;
       if (isDuet) {
         try {
@@ -94,8 +91,17 @@ export class SongAssignmentService {
               setTimeout(() => resolve({ part1SingerId: null, part2SingerId: null }), 1200),
             ),
           ]);
-          if (duetMatch.part1SingerId) initialPrimaryId = duetMatch.part1SingerId;
-          if (duetMatch.part2SingerId) initialSecondaryId = duetMatch.part2SingerId;
+          if (validFitSingerId) {
+            initialPrimaryId = validFitSingerId;
+            if (duetMatch.part2SingerId && duetMatch.part2SingerId !== validFitSingerId) {
+              initialSecondaryId = duetMatch.part2SingerId;
+            } else if (duetMatch.part1SingerId && duetMatch.part1SingerId !== validFitSingerId) {
+              initialSecondaryId = duetMatch.part1SingerId;
+            }
+          } else {
+            if (duetMatch.part1SingerId) initialPrimaryId = duetMatch.part1SingerId;
+            if (duetMatch.part2SingerId) initialSecondaryId = duetMatch.part2SingerId;
+          }
         } catch {}
       }
       initialAssignment = {
@@ -129,13 +135,9 @@ export class SongAssignmentService {
           .flexibleConnectedTo(target)
           .withFlexibleDimensions(false)
           .withPositions([
-            // 1. Top-left of popover aligned to top-left of trigger / drop point
             { originX: 'start', originY: 'top', overlayX: 'start', overlayY: 'top' },
-            // 2. Lower-left quadrant fallback
             { originX: 'start', originY: 'bottom', overlayX: 'start', overlayY: 'top', offsetY: 4 },
-            // 3. Flip upward keeping left edge aligned
             { originX: 'start', originY: 'bottom', overlayX: 'start', overlayY: 'bottom' },
-            // 4. Right-aligned fallbacks if near right viewport edge
             { originX: 'end', originY: 'top', overlayX: 'end', overlayY: 'top' },
             { originX: 'end', originY: 'bottom', overlayX: 'end', overlayY: 'bottom' },
           ])

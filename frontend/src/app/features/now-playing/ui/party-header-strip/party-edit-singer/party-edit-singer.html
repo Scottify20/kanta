@@ -2,32 +2,48 @@
   popupId="party-singer-edit"
   group="player"
   placement="below"
+  align="end"
   [closeOnContentClick]="false"
-  label="Edit Singer Profile"
+  label="Edit singer profile"
 >
-  <section popup-content class="party-edit-popover">
+  <section #scrollHost popup-content class="party-edit-popover" (scroll)="onScroll($event)">
     @if (profile(); as p) {
-      <header class="popover-header">
-        <div>
-          <strong>Edit Profile</strong>
+      <header class="popover-header" [class.is-stuck]="headerStuck()">
+        <div class="header-title-group">
+          <strong>Edit profile</strong>
           @if (p.isGuest) {
             <span class="guest-badge">Guest</span>
           }
         </div>
-        <button type="button" class="close-icon-btn" popup-close aria-label="Close" (click)="close.emit()">×</button>
+        <button type="button" class="close-icon-btn" popup-close aria-label="Close" (click)="close.emit()">
+          <svg lucideX [size]="16"></svg>
+        </button>
       </header>
 
-      <div class="edit-identity-row">
-        <div class="avatar-uploader" [style.background]="editColorDraft()">
+      <div class="identity-row">
+        <div class="avatar-field">
+          <div class="avatar-uploader" [style.background]="editColorDraft()">
+            @if (editAvatarDraft()) {
+              <img [src]="editAvatarDraft()" alt="Profile photo" />
+            } @else {
+              {{ editInitials() }}
+            }
+            <label class="avatar-file-label" title="Change photo">
+              <input #avatarInput type="file" accept="image/*" (change)="choosePhoto($event)" />
+              <svg lucideCamera [size]="16"></svg>
+            </label>
+          </div>
           @if (editAvatarDraft()) {
-            <img [src]="editAvatarDraft()" alt="Profile photo" />
-          } @else {
-            {{ editNameDraft() ? editNameDraft()[0].toUpperCase() : singerInitial(p) }}
+            <button
+              type="button"
+              class="avatar-remove-btn"
+              aria-label="Remove photo"
+              appTooltip="Remove photo"
+              (click)="removePhoto(avatarInput)"
+            >
+              <svg lucideX [size]="11"></svg>
+            </button>
           }
-          <label class="avatar-file-label" title="Change photo">
-            <input type="file" accept="image/*" (change)="choosePhoto($event)" />
-            <span>📷</span>
-          </label>
         </div>
 
         <label class="input-wrap flex-1">
@@ -52,12 +68,13 @@
         </div>
 
         <button type="button" class="btn-calibrate" (click)="openCalibration()">
-          Calibrate
+          <svg lucideMic [size]="15"></svg>
+          <span>Calibrate</span>
         </button>
       </div>
 
       <div class="manual-notes-section">
-        <span class="sub-label">Manual Range</span>
+        <span class="sub-label">Vocal range</span>
         <div class="manual-pickers-grid">
           <app-note-selector
             label="Lowest note"
@@ -79,9 +96,16 @@
         (valueChange)="editColorDraft.set($event)"
       />
 
-      <footer class="edit-popover-footer">
-        <button type="button" class="btn-action-secondary" popup-close (click)="close.emit()">Cancel</button>
-        <button type="button" class="btn-action-primary" (click)="save()">Save changes</button>
+      <footer class="edit-popover-footer" [class.is-stuck]="footerStuck()">
+        <button type="button" class="btn-secondary" popup-close (click)="close.emit()">Cancel</button>
+        <button
+          type="button"
+          class="btn-primary"
+          [disabled]="!editNameDraft().trim()"
+          (click)="save()"
+        >
+          Save changes
+        </button>
       </footer>
     }
   </section>

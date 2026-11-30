@@ -12,6 +12,7 @@
   @if (item().status === 'pending' || item().status === 'processing') {
     <button
       type="button"
+      class="action-icon-btn"
       appTooltip="Pause processing"
       (click)="pause.emit()"
       [attr.aria-label]="'Pause processing for ' + item().raw_title"
@@ -22,6 +23,7 @@
   @if (item().status === 'paused') {
     <button
       type="button"
+      class="action-icon-btn"
       appTooltip="Resume processing"
       (click)="resume.emit()"
       [attr.aria-label]="'Resume processing for ' + item().raw_title"
@@ -31,86 +33,221 @@
   }
   <app-popup-panel
     [popupId]="queue() + ':' + item().task_id"
+    group="queue"
+    placement="below"
     [closeOnContentClick]="true"
     label="Item options"
   >
-    <button popup-trigger class="queue-menu-trigger" type="button" aria-label="Item options">
-      <svg lucideMoreHorizontal [size]="16"></svg>
+    <button popup-trigger class="queue-menu-trigger" type="button" aria-label="More options">
+      <svg lucideMoreHorizontal [size]="17"></svg>
     </button>
-    <app-context-menu popup-content minWidth="12rem" ariaLabel="Item options">
+
+    <app-context-menu popup-content minWidth="14.5rem" ariaLabel="Item options">
       @if (selectedCount() > 1) {
-        <button type="button" role="menuitem" class="danger" (click)="batchRemove.emit()">
-          Remove {{ selectedCount() }} songs from queue
-        </button>
-      } @else {
-        @if (queue() === 'karaoke_queue' && item().status !== 'failed' && item().status !== 'cancelled' && item().status !== 'cancelling') {
-          <button type="button" role="menuitem" (click)="select.emit()">Play</button>
-        }
         @if (queue() === 'karaoke_queue') {
           <button
             type="button"
             role="menuitem"
-            [disabled]="isFirst()"
-            (click)="moveUp.emit()"
+            class="submenu"
+            data-keep-open
+            cdkOverlayOrigin
+            #playlistOrigin="cdkOverlayOrigin"
+            aria-haspopup="menu"
+            [attr.aria-expanded]="submenuOpen()"
+            [class.submenu-open]="submenuOpen()"
+            [disabled]="!canAddToPlaylist()"
+            (pointerenter)="onSubmenuTriggerEnter(playlistOrigin)"
+            (pointerleave)="onSubmenuTriggerLeave()"
+            (click)="onSubmenuTriggerClick($event, playlistOrigin)"
+            (keydown)="onSubmenuTriggerKeydown($event, playlistOrigin)"
           >
-            Move up
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            [disabled]="isLast()"
-            (click)="moveDown.emit()"
-          >
-            Move down
-          </button>
-          <hr />
-          <button type="button" role="menuitem" class="danger" (click)="remove.emit()">
-            Remove from Karaoke Queue
+            <span class="submenu-lead">
+              <svg lucideListMusic [size]="16"></svg>
+              <span>Add {{ selectedCount() }} to playlist</span>
+            </span>
+            <svg class="submenu-chevron" lucideChevronRight [size]="15"></svg>
           </button>
 
+          <hr />
           <button
             type="button"
             role="menuitem"
-            [disabled]="isLast()"
-            (click)="moveDown.emit()"
+            [disabled]="!canBatchMoveUp()"
+            (pointerenter)="onSiblingItemEnter()"
+            (click)="batchMoveUp.emit()"
           >
-            Move down
+            <svg lucideArrowUp [size]="16"></svg>
+            <span>Move up</span>
           </button>
+          <button
+            type="button"
+            role="menuitem"
+            [disabled]="!canBatchMoveDown()"
+            (pointerenter)="onSiblingItemEnter()"
+            (click)="batchMoveDown.emit()"
+          >
+            <svg lucideArrowDown [size]="16"></svg>
+            <span>Move down</span>
+          </button>
+          <hr />
+          <button
+            type="button"
+            role="menuitem"
+            class="danger"
+            (pointerenter)="onSiblingItemEnter()"
+            (click)="batchRemove.emit()"
+          >
+            <svg lucideTrash2 [size]="16"></svg>
+            <span>Remove {{ selectedCount() }} songs</span>
+          </button>
+        } @else {
+          <button
+            type="button"
+            role="menuitem"
+            [disabled]="!canBatchMoveUp()"
+            (click)="batchMoveUp.emit()"
+          >
+            <svg lucideArrowUp [size]="16"></svg>
+            <span>Move up</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            [disabled]="!canBatchMoveDown()"
+            (click)="batchMoveDown.emit()"
+          >
+            <svg lucideArrowDown [size]="16"></svg>
+            <span>Move down</span>
+          </button>
+          <hr />
+          @if (canBatchPause()) {
+            <button type="button" role="menuitem" (click)="batchPause.emit()">
+              <svg lucidePause [size]="16"></svg>
+              <span>Pause {{ selectedCount() }} tasks</span>
+            </button>
+          }
+          @if (canBatchResume()) {
+            <button type="button" role="menuitem" (click)="batchResume.emit()">
+              <svg lucidePlay [size]="16"></svg>
+              <span>Resume {{ selectedCount() }} tasks</span>
+            </button>
+          }
+          <button type="button" role="menuitem" class="danger" (click)="batchRemove.emit()">
+            <svg lucideX [size]="16"></svg>
+            <span>Cancel {{ selectedCount() }} tasks</span>
+          </button>
+        }
+      } @else {
+        @if (queue() === 'karaoke_queue') {
+          @if (item().status !== 'failed' && item().status !== 'cancelled' && item().status !== 'cancelling') {
+            <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="select.emit()">
+              <svg lucidePlay [size]="16"></svg>
+              <span>Play now</span>
+            </button>
+          }
           @if (item().status === 'completed') {
-            <button type="button" role="menuitem" (click)="editMetadata()">
-              Edit metadata
+            <button
+              type="button"
+              role="menuitem"
+              class="submenu"
+              data-keep-open
+              cdkOverlayOrigin
+              #playlistOrigin="cdkOverlayOrigin"
+              aria-haspopup="menu"
+              [attr.aria-expanded]="submenuOpen()"
+              [class.submenu-open]="submenuOpen()"
+              (pointerenter)="onSubmenuTriggerEnter(playlistOrigin)"
+              (pointerleave)="onSubmenuTriggerLeave()"
+              (click)="onSubmenuTriggerClick($event, playlistOrigin)"
+              (keydown)="onSubmenuTriggerKeydown($event, playlistOrigin)"
+            >
+              <span class="submenu-lead">
+                <svg lucideListMusic [size]="16"></svg>
+                <span>Add to playlist</span>
+              </span>
+              <svg class="submenu-chevron" lucideChevronRight [size]="15"></svg>
+            </button>
+
+            <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="editMetadata()">
+              <svg lucidePencil [size]="16"></svg>
+              <span>Edit song info</span>
             </button>
           }
           <hr />
+          <button type="button" role="menuitem" [disabled]="isFirst()" (pointerenter)="onSiblingItemEnter()" (click)="moveUp.emit()">
+            <svg lucideArrowUp [size]="16"></svg>
+            <span>Move up</span>
+          </button>
+          <button type="button" role="menuitem" [disabled]="isLast()" (pointerenter)="onSiblingItemEnter()" (click)="moveDown.emit()">
+            <svg lucideArrowDown [size]="16"></svg>
+            <span>Move down</span>
+          </button>
+          <hr />
+          <button type="button" role="menuitem" class="danger" (pointerenter)="onSiblingItemEnter()" (click)="remove.emit()">
+            <svg lucideTrash2 [size]="16"></svg>
+            <span>Remove from queue</span>
+          </button>
         } @else {
           @if (item().status === 'pending') {
-            <button
-              type="button"
-              role="menuitem"
-              [disabled]="isFirst()"
-              (click)="moveUp.emit()"
-            >
-              Move up
+            <button type="button" role="menuitem" [disabled]="isFirst()" (click)="moveUp.emit()">
+              <svg lucideArrowUp [size]="16"></svg>
+              <span>Move up</span>
             </button>
-            <button
-              type="button"
-              role="menuitem"
-              [disabled]="isLast()"
-              (click)="moveDown.emit()"
-            >
-              Move down
+            <button type="button" role="menuitem" [disabled]="isLast()" (click)="moveDown.emit()">
+              <svg lucideArrowDown [size]="16"></svg>
+              <span>Move down</span>
             </button>
             <hr />
           }
           @if (item().status === 'pending' || item().status === 'processing') {
-            <button type="button" role="menuitem" (click)="pause.emit()">Pause processing</button>
+            <button type="button" role="menuitem" (click)="pause.emit()">
+              <svg lucidePause [size]="16"></svg>
+              <span>Pause processing</span>
+            </button>
           } @else if (item().status === 'paused') {
-            <button type="button" role="menuitem" (click)="resume.emit()">Resume processing</button>
+            <button type="button" role="menuitem" (click)="resume.emit()">
+              <svg lucidePlay [size]="16"></svg>
+              <span>Resume processing</span>
+            </button>
           }
           @if (item().status !== 'cancelled') {
-            <button type="button" role="menuitem" class="danger" (click)="remove.emit()">Cancel processing</button>
+            <button type="button" role="menuitem" class="danger" (click)="remove.emit()">
+              <svg lucideX [size]="16"></svg>
+              <span>Cancel processing</span>
+            </button>
           }
         }
+      }
+
+      @if (submenuOrigin(); as origin) {
+        <ng-template
+          cdkConnectedOverlay
+          [cdkConnectedOverlayOrigin]="origin"
+          [cdkConnectedOverlayOpen]="submenuOpen()"
+          [cdkConnectedOverlayPositions]="submenuPositions"
+          [cdkConnectedOverlayPush]="true"
+          [cdkConnectedOverlayViewportMargin]="14"
+          [cdkConnectedOverlayPanelClass]="'kanta-submenu-pane'"
+          (positionChange)="onSubmenuPositionChange($event)"
+        >
+          <div
+            class="submenu-flyout"
+            [class.from-left]="submenuFromLeft()"
+            [class.is-leaving]="submenuLeaving()"
+            role="menu"
+            aria-label="Add to playlist"
+            (pointerenter)="onSubmenuPanelEnter()"
+            (pointerleave)="onSubmenuPanelLeave()"
+            (click)="$event.stopPropagation()"
+            (keydown)="onSubmenuKeydown($event)"
+          >
+            <app-playlist-picker
+              [playlists]="playlists()"
+              (pick)="pickPlaylist($event)"
+              (create)="createPlaylist($event)"
+            />
+          </div>
+        </ng-template>
       }
     </app-context-menu>
   </app-popup-panel>

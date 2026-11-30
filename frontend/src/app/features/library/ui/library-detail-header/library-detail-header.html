@@ -1,34 +1,46 @@
 <div class="cover" [class.round]="entry().kind === 'artist'" [class.mosaic]="!single()">
   @if (single() && entry().covers[0]) {
-    <img [src]="entry().covers[0]" [alt]="entry().title + ' cover'" />
+    <img [src]="entry().covers[0]" [alt]="entry().title + ' cover'" decoding="async" />
   } @else if (!single()) {
     @for (url of covers(); track $index) {
       <span [style.background-image]="url ? 'url(' + url + ')' : null"></span>
     }
   }
 </div>
+
 <div class="info">
+  <span class="eyebrow">{{ kindLabel() }}</span>
   <h2>{{ entry().title }}</h2>
-  <p>{{ summary() }}</p>
+  <p class="summary">{{ summary() }}</p>
+
   @if (artistInfo()?.bio; as bio) {
     <p class="bio" [class.expanded]="bioExpanded()">{{ bio }}</p>
     <div class="bio-meta">
-      <button type="button" class="link" (click)="bioExpanded.set(!bioExpanded())">{{ bioExpanded() ? 'Show less' : 'Read more' }}</button>
-      @if (artistInfo()?.sources?.length) { <small>via {{ artistInfo()!.sources.join(', ') }}</small> }
+      <button type="button" class="link" (click)="bioExpanded.set(!bioExpanded())">
+        {{ bioExpanded() ? 'Show less' : 'Read more' }}
+      </button>
+      @if (artistInfo()?.sources?.length) {
+        <small>via {{ artistInfo()!.sources.join(', ') }}</small>
+      }
     </div>
   }
+
   <div class="actions">
     <button type="button" #playBtn class="primary" (click)="playAll.emit(playBtn)">
-      <svg lucidePlay [size]="16"></svg> Play All
+      <svg lucidePlay [size]="15"></svg>
+      <span>Play all</span>
     </button>
     <button type="button" #shuffleBtn (click)="shuffle.emit(shuffleBtn)">
-      <svg lucideShuffle [size]="16"></svg> Shuffle and Play
+      <svg lucideShuffle [size]="15"></svg>
+      <span>Shuffle</span>
     </button>
     <button type="button" #playNextBtn (click)="playNext.emit(playNextBtn)">
-      <svg lucideSkipForward [size]="16"></svg> Play Next
+      <svg lucideSkipForward [size]="15"></svg>
+      <span>Play next</span>
     </button>
     <button type="button" #queueBtn (click)="addToQueue.emit(queueBtn)">
-      <svg lucideListPlus [size]="16"></svg> Add to Queue
+      <svg lucideListPlus [size]="15"></svg>
+      <span>Add to queue</span>
     </button>
   </div>
 </div>

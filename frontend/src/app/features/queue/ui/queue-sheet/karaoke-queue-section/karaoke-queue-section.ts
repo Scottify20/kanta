@@ -1,9 +1,11 @@
 import {
+  ChangeDetectionStrategy,
   Component,
   DestroyRef,
   ElementRef,
   HostListener,
   computed,
+  effect,
   inject,
   input,
   output,
@@ -11,6 +13,7 @@ import {
   viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { LucideListMusic } from '@lucide/angular';
 
 import { QueueItem } from '../../../interfaces/queue.models';
 import { QueueTrackSummary } from '../../queue-track-summary/queue-track-summary';
@@ -30,7 +33,8 @@ interface PendingDropState {
 
 @Component({
   selector: 'app-karaoke-queue-section',
-  imports: [QueueTrackSummary, QueueItemActions],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [QueueTrackSummary, QueueItemActions, LucideListMusic],
   templateUrl: './karaoke-queue-section.html',
   styleUrl: './karaoke-queue-section.scss',
 })
@@ -56,12 +60,43 @@ export class KaraokeQueueSection {
   readonly trackListElement = viewChild<ElementRef<HTMLElement>>('trackListElement');
 
   readonly selectedTaskIds = signal<ReadonlySet<string>>(new Set());
+  readonly justDroppedIds = signal<ReadonlySet<string>>(new Set());
   private anchorId: string | null = null;
+  private externalDragRaf: number | null = null;
+  private externalDragClientY = 0;
+  private unstackTimer: ReturnType<typeof setTimeout> | null = null;
 
   readonly marqueeBox = signal<MarqueeBox | null>(null);
   readonly overQueue = signal(false);
   readonly dropIndex = signal<number | null>(null);
   readonly pendingDropped = signal<PendingDropState | null>(null);
+  readonly externalRowHeight = signal(64);
+  readonly externalSlotPitch = signal(68);
+  private readonly rowOffsets = signal<readonly number[]>([]);
+
+  readonly selectedItems = computed(() => {
+    const selected = this.selectedTaskIds();
+    return this.items().filter((item) => selected.has(item.task_id));
+  });
+
+  readonly canMoveSelectedUp = computed(() => {
+    const selected = this.selectedTaskIds();
+    const firstIdx = this.items().findIndex((item) => selected.has(item.task_id));
+    return firstIdx > 0;
+  });
+
+  readonly canMoveSelectedDown = computed(() => {
+    const selected = this.selectedTaskIds();
+    const all = this.items();
+    let lastIdx = -1;
+    for (let i = all.length - 1; i >= 0; i--) {
+      if (selected.has(all[i].task_id)) {
+        lastIdx = i;
+        break;
+      }
+    }
+    return lastIdx >= 0 && lastIdx < all.length - 1;
+  });
 
   readonly drag = new VerticalQueueDragController<QueueItem>({
     getItems: () => this.items(),
@@ -120,7 +155,6 @@ export class KaraokeQueueSection {
 
   readonly activeHoverSongs = computed(() => activeDragSongs());
 
-  // Removes each staged song from placeholders the instant its real item arrives via SSE.
   private readonly pendingDropProgress = computed<{ remaining: SongRef[]; arrivedCount: number }>(() => {
     const pending = this.pendingDropped();
     if (!pending) return { remaining: [], arrivedCount: 0 };
@@ -149,7 +183,8 @@ export class KaraokeQueueSection {
 
   readonly phantomSongs = computed(() => {
     const pending = this.pendingDropped();
-    return pending ? this.pendingDropProgress().remaining : this.activeHoverSongs();
+    if (pending) return this.pendingDropProgress().remaining;
+    return this.overQueue() ? this.activeHoverSongs() : [];
   });
 
   readonly phantomItems = computed<QueueItem[]>(() => {
@@ -183,7 +218,18 @@ export class KaraokeQueueSection {
       if (!remaining.length) return null;
       return Math.min(this.items().length, pending.index + arrivedCount);
     }
-    return this.dropIndex();
+    return this.overQueue() ? this.dropIndex() : null;
+  });
+
+  readonly externalDropVisual = computed<{ top: number; height: number; items: QueueItem[] } | null>(() => {
+    const idx = this.effectiveDropIndex();
+    const items = this.phantomItems();
+    if (idx === null || !items.length || this.items().length === 0) return null;
+
+    const offsets = this.rowOffsets();
+    const pitch = this.externalSlotPitch();
+    const top = idx < offsets.length ? offsets[idx] : idx * pitch;
+    return { top, height: this.externalRowHeight(), items };
   });
 
   constructor() {
@@ -191,7 +237,22 @@ export class KaraokeQueueSection {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe(() => this.clearSelection());
 
+    effect((onCleanup) => {
+      const listEl = this.trackListElement()?.nativeElement;
+      if (!listEl) return;
+      const onDragOver = (event: DragEvent): void => this.handleExternalDragOver(event);
+      const onDragEnd = (): void => this.resetExternalDragHover();
+      listEl.addEventListener('dragover', onDragOver);
+      window.addEventListener('dragend', onDragEnd);
+      onCleanup(() => {
+        listEl.removeEventListener('dragover', onDragOver);
+        window.removeEventListener('dragend', onDragEnd);
+      });
+    });
+
     this.destroyRef.onDestroy(() => {
+      this.resetExternalDragHover();
+      if (this.unstackTimer) clearTimeout(this.unstackTimer);
       this.marquee.destroy();
       this.drag.destroy();
     });
@@ -206,8 +267,15 @@ export class KaraokeQueueSection {
     this.anchorId = null;
   }
 
-  rowShiftPx(item: QueueItem): number {
-    return this.drag.shiftPxForIndex(this.remainingIndexMap().get(item.task_id) ?? -1);
+  rowShiftPx(item: QueueItem, renderedIndex: number): number {
+    if (this.drag.active()) {
+      return this.drag.shiftPxForIndex(this.remainingIndexMap().get(item.task_id) ?? -1);
+    }
+    const extIndex = this.effectiveDropIndex();
+    if (extIndex !== null && this.phantomItems().length > 0 && renderedIndex >= extIndex) {
+      return this.externalSlotPitch();
+    }
+    return 0;
   }
 
   onSectionPointerDown(event: PointerEvent): void {
@@ -256,6 +324,25 @@ export class KaraokeQueueSection {
     this.reordered.emit(all.map((i) => i.task_id));
   }
 
+  moveSelected(direction: 'up' | 'down'): void {
+    const selected = this.selectedTaskIds();
+    const all = [...this.items()];
+    if (direction === 'up') {
+      for (let i = 1; i < all.length; i++) {
+        if (selected.has(all[i].task_id) && !selected.has(all[i - 1].task_id)) {
+          [all[i - 1], all[i]] = [all[i], all[i - 1]];
+        }
+      }
+    } else {
+      for (let i = all.length - 2; i >= 0; i--) {
+        if (selected.has(all[i].task_id) && !selected.has(all[i + 1].task_id)) {
+          [all[i], all[i + 1]] = [all[i + 1], all[i]];
+        }
+      }
+    }
+    this.reordered.emit(all.map((item) => item.task_id));
+  }
+
   removeSelectedItems(): void {
     const selected = this.selectedTaskIds();
     for (const item of this.items()) {
@@ -286,45 +373,70 @@ export class KaraokeQueueSection {
     }
   }
 
-  onExternalDragOver(event: DragEvent): void {
+  /** Transform-immune hit-testing via offsetTop so shifting rows never oscillate the drop slot. */
+  private handleExternalDragOver(event: DragEvent): void {
     const types = event.dataTransfer?.types ?? [];
-    if (!types.includes(KANTA_DRAG_TYPE) && !types.includes('Files')) return;
+    if (!types.includes(KANTA_DRAG_TYPE)) return;
     event.preventDefault();
-    this.overQueue.set(true);
+    this.externalDragClientY = event.clientY;
 
-    const container = this.karaokeSection()?.nativeElement;
-    const rows = Array.from(
-      container?.querySelectorAll<HTMLElement>('li.queue-row:not(.phantom-row):not(.phantom-stack)') ?? [],
-    );
+    if (this.externalDragRaf !== null) return;
+    this.externalDragRaf = requestAnimationFrame(() => {
+      this.externalDragRaf = null;
+      const listEl = this.trackListElement()?.nativeElement;
+      if (!listEl) return;
 
-    let calculatedIndex = rows.length;
-    for (let i = 0; i < rows.length; i++) {
-      const rect = rows[i].getBoundingClientRect();
-      if (event.clientY < rect.top + rect.height / 2) {
-        calculatedIndex = i;
-        break;
+      const listRect = listEl.getBoundingClientRect();
+      const pointerInListY = this.externalDragClientY - listRect.top;
+      const rows = Array.from(listEl.querySelectorAll<HTMLElement>('li.queue-row[data-task-id]'));
+
+      if (rows.length > 0) {
+        const gap = parseFloat(getComputedStyle(listEl).rowGap || '4') || 4;
+        const measuredHeight = Math.round(rows[0].offsetHeight);
+        const measuredPitch = Math.round(rows[0].offsetHeight + gap);
+        if (measuredHeight > 20 && measuredHeight !== this.externalRowHeight()) {
+          this.externalRowHeight.set(measuredHeight);
+        }
+        if (measuredPitch > 20 && measuredPitch !== this.externalSlotPitch()) {
+          this.externalSlotPitch.set(measuredPitch);
+        }
+        const offsets = rows.map((row) => row.offsetTop);
+        offsets.push(rows[rows.length - 1].offsetTop + rows[rows.length - 1].offsetHeight + gap);
+        this.rowOffsets.set(offsets);
       }
-    }
 
-    if (this.dropIndex() !== calculatedIndex) {
-      this.dropIndex.set(calculatedIndex);
-    }
+      let calculatedIndex = rows.length;
+      for (let i = 0; i < rows.length; i++) {
+        if (pointerInListY < rows[i].offsetTop + rows[i].offsetHeight / 2) {
+          calculatedIndex = i;
+          break;
+        }
+      }
+      if (!this.overQueue()) this.overQueue.set(true);
+      if (this.dropIndex() !== calculatedIndex) this.dropIndex.set(calculatedIndex);
+    });
   }
 
   onExternalDragLeave(event: DragEvent): void {
     const container = this.karaokeSection()?.nativeElement;
     if (!container?.contains(event.relatedTarget as Node | null)) {
-      this.dropIndex.set(null);
-      this.overQueue.set(false);
+      this.resetExternalDragHover();
     }
+  }
+
+  private resetExternalDragHover(): void {
+    if (this.externalDragRaf !== null) {
+      cancelAnimationFrame(this.externalDragRaf);
+      this.externalDragRaf = null;
+    }
+    this.dropIndex.set(null);
+    this.overQueue.set(false);
   }
 
   dropExternal(event: DragEvent): void {
     event.preventDefault();
-    event.stopPropagation();
     const index = this.dropIndex() ?? this.items().length;
-    this.dropIndex.set(null);
-    this.overQueue.set(false);
+    this.resetExternalDragHover();
 
     const songs = readDragPayload(event);
     if (!songs.length) return;
@@ -337,11 +449,19 @@ export class KaraokeQueueSection {
 
     this.pendingDropped.set({ songs, index, existingIds });
 
+    const skipRoundRobin = songs.length === 1;
     void this.actions
-      .enqueue(songs, afterTaskId, index === 0, event)
+      .enqueue(songs, afterTaskId, index === 0, event, skipRoundRobin)
       .then((createdTaskIds) => {
         if (createdTaskIds.length) {
-          this.selectedTaskIds.set(new Set(createdTaskIds));
+          const ids = new Set(createdTaskIds);
+          this.selectedTaskIds.set(ids);
+          this.justDroppedIds.set(ids);
+          if (this.unstackTimer) clearTimeout(this.unstackTimer);
+          this.unstackTimer = setTimeout(() => {
+            this.justDroppedIds.set(new Set());
+            this.unstackTimer = null;
+          }, 360);
         }
       })
       .finally(() => {

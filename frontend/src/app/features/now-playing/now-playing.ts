@@ -1,186 +1,133 @@
-import { Component, Injector, OnDestroy, computed, effect, inject, input, signal, untracked, DOCUMENT } from '@angular/core';
-import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { firstValueFrom } from 'rxjs';
 import {
-  LucideChevronLeft,
-  LucideChevronRight,
-  LucideListMusic,
-  LucideMaximize,
-  LucideMinimize,
-  LucideMenu,
-  LucidePause,
-  LucidePlay,
-  LucideListPlus,
-} from '@lucide/angular';
-import { PlaylistPicker } from '../../shared/components/playlist-picker/playlist-picker';
-import { PopupPanel } from '../../shared/components/popup-panel/popup-panel';
-import { EntryActionsService } from '../../shared/services/entry-actions.service';
-import { LibraryService, songCover, songKey } from '../../shared/services/library.service';
-import { PlaylistsService } from '../../shared/services/playlists.service';
+  ChangeDetectionStrategy,
+  Component,
+  DOCUMENT,
+  ElementRef,
+  Injector,
+  OnDestroy,
+  afterNextRender,
+  computed,
+  effect,
+  inject,
+  input,
+  signal,
+  untracked,
+  viewChild,
+} from '@angular/core';
+import { RouterLink } from '@angular/router';
+import { LucideDisc3, LucideListMusic, LucideMusic, LucideX } from '@lucide/angular';
+
 import { SearchBar } from '../../shared/components/search-bar/search-bar';
-import { LyricsStage } from './ui/lyrics-stage/lyrics-stage';
-import { LyricsSizeControl } from './ui/lyrics-size-control/lyrics-size-control';
-import { LyricsTimingControl } from './ui/lyrics-timing-control/lyrics-timing-control';
-import { StemVolumeControl } from './ui/stem-volume-control/stem-volume-control';
-import { KeyAdjustmentControl } from './ui/key-adjustment-control/key-adjustment-control';
-import { PartyHeaderStrip } from './ui/party-header-strip/party-header-strip';
-import { findPlaybackStems } from '../../shared/services/playback-actions.service';
-import { AudioPlayerService } from '../../shared/services/audio-player.service';
-import { Tooltip } from '../../shared/directives/tooltip';
 import { FullscreenService } from '../../shared/services/fullscreen.service';
-import { LyricsService } from '../../shared/services/lyrics';
-import { LyricsColorService } from '../../shared/services/lyrics-color.service';
-import { QueueItem, QueueSnapshot } from '../queue/interfaces/queue.models';
-import { QueueService } from '../queue/data-access/queue.service';
-import { SongManifest, SongsService, hasVocalRange, hasVocalStem } from '../../shared/services/songs.service';
 import { LayoutService } from '../../shared/services/layout.service';
 import { PopupStateService } from '../../shared/services/popup-state.service';
-import { ToastService } from '../../shared/services/toast.service';
-import { sizedImageUrl } from '../../shared/util/image-url';
-import type { PartySessionService } from '../../shared/services/party-session.service';
+import { NowPlayingControllerService } from './data-access/now-playing-controller.service';
+import { LyricsStage } from './ui/lyrics-stage/lyrics-stage';
+import { PartyHeaderStrip } from './ui/party-header-strip/party-header-strip';
+import { PlayerDock } from './ui/player-dock/player-dock';
+
+const MORPH_EASING = 'cubic-bezier(0.22, 1, 0.36, 1)';
+const ENTRY_MORPH_MS = 480;
+const EXIT_MORPH_MS = 460;
 
 @Component({
   selector: 'app-now-playing',
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  providers: [NowPlayingControllerService],
   imports: [
-    Tooltip,
-    LyricsStage,
+    RouterLink,
     SearchBar,
-    LyricsTimingControl,
-    LyricsSizeControl,
-    StemVolumeControl,
-    KeyAdjustmentControl,
+    LyricsStage,
+    PlayerDock,
     PartyHeaderStrip,
-    LucideChevronLeft,
-    LucideChevronRight,
+    LucideDisc3,
     LucideListMusic,
-    LucideMaximize,
-    LucideMinimize,
-    LucideMenu,
-    LucidePause,
-    LucidePlay,
-    LucideListPlus,
-    PopupPanel,
-    PlaylistPicker,
+    LucideMusic,
+    LucideX,
   ],
   templateUrl: './ui/now-playing.html',
   styleUrl: './ui/now-playing.scss',
 })
 export class NowPlaying implements OnDestroy {
   readonly active = input(true);
-  readonly lyricsService = inject(LyricsService);
-  readonly audioPlayer = inject(AudioPlayerService);
-  private readonly queueService = inject(QueueService);
-  private readonly songsService = inject(SongsService);
-  private readonly popupState = inject(PopupStateService);
-  private readonly injector = inject(Injector);
-  private pointerInsideTrackArea = false;
-  private readonly fullscreen = inject(FullscreenService);
-  private readonly document = inject(DOCUMENT);
+
+  private readonly searchBar = viewChild(SearchBar);
+  readonly searchActive = computed(() => !!(this.searchBar()?.focused() || this.searchBar()?.open()));
+
+  readonly controller = inject(NowPlayingControllerService);
   readonly layout = inject(LayoutService);
-  readonly playlistsService = inject(PlaylistsService);
-  private readonly entryActions = inject(EntryActionsService);
-  private readonly library = inject(LibraryService);
-  private readonly toast = inject(ToastService);
-  readonly lyricsColors = inject(LyricsColorService);
+  private readonly fullscreen = inject(FullscreenService);
+  private readonly popupState = inject(PopupStateService);
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly injector = inject(Injector);
+  private readonly document = inject(DOCUMENT);
 
-  // The song loaded in the player: its manifest, or the library record matching the selected queue item.
-  readonly currentSong = computed<SongManifest | null>(() => {
-    const manifest = this.selectedManifest();
-    if (manifest) return manifest;
-    const track = this.selectedTrack();
-    if (!track || track.status !== 'completed') return null;
-    return this.library.songByKey().get(songKey(track)) ?? null;
-  });
-  readonly currentPlaybackKey = computed(() => {
-    const taskId = this.selectedTrack()?.task_id;
-    if (taskId) return taskId;
-    const song = this.currentSong();
-    return song ? songKey(song) : null;
-  });
+  private readonly announcementCardEl = viewChild<ElementRef<HTMLElement>>('announcementCard');
+  private readonly announcementArtEl = viewChild<ElementRef<HTMLElement>>('announcementArt');
+  private readonly announcementTitleEl = viewChild<ElementRef<HTMLElement>>('announcementTitle');
+  private readonly announcementArtistEl = viewChild<ElementRef<HTMLElement>>('announcementArtist');
+  private readonly announcementEyebrowEl = viewChild<ElementRef<HTMLElement>>('announcementEyebrow');
+  private readonly announcementSingersEl = viewChild<ElementRef<HTMLElement>>('announcementSingers');
+  private readonly announcementProgressEl = viewChild<ElementRef<HTMLElement>>('announcementProgress');
+  private readonly announcementProgressFillEl = viewChild<ElementRef<HTMLElement>>('announcementProgressFill');
 
-  openInLibrary(action: 'go-artist' | 'go-album'): void {
-    const song = this.currentSong();
-    if (!song) return;
-    void this.entryActions.perform({ kind: 'song', title: song.title, songs: [song] }, action);
-  }
-
-  addToPlaylist(id: string): void {
-    const song = this.currentSong();
-    if (song) void this.entryActions.addToPlaylist(id, [song]);
-  }
-
-  addToNewPlaylist(name: string): void {
-    const song = this.currentSong();
-    if (song) void this.entryActions.addToNewPlaylist(name, [song]);
-  }
-
-  readonly lyricsOffsetMs = this.lyricsService.offsetMs;
-  readonly selectedTrack = signal<QueueItem | null>(null);
-
-  // Controls the collapsed state of the track-area in fullscreen mode
   readonly trackAreaCollapsed = signal(false);
-  private hideTimer: ReturnType<typeof setTimeout> | null = null;
-
-  readonly selectedTrackProcessing = computed(() => {
-    const status = this.selectedTrack()?.status;
-    return (
-      status === 'pending' ||
-      status === 'processing' ||
-      status === 'paused' ||
-      status === 'cancelling'
-    );
-  });
-  readonly selectedTrackPaused = computed(
-    () =>
-      this.selectedTrack()?.status === 'paused' ||
-      (this.selectedTrackProcessing() && this.queueSnapshot().processing_paused === true),
-  );
-  readonly coverUrl = signal<string | null>(null);
-  readonly playbackError = signal('');
-  readonly selectedManifest = signal<SongManifest | null>(null);
-  readonly lyricsTimeSeconds = computed(() =>
-    Math.max(0, this.audioPlayer.currentTime() - this.lyricsOffsetMs() / 1000),
-  );
   readonly isSeeking = signal(false);
-  readonly queueSnapshot = signal<QueueSnapshot>({
-    karaoke_queue: [],
-    processing_queue: [],
-    current_task: null,
-  });
-  readonly queuePreview = computed(() => {
-    const snapshot = this.queueSnapshot();
-    const items = snapshot.karaoke_queue;
-    const selectedTaskId = this.selectedTrack()?.task_id;
-    const selectedIndex = selectedTaskId
-      ? items.findIndex((item) => item.task_id === selectedTaskId)
-      : -1;
-    return items
-      .slice(selectedIndex + 1)
-      .filter((item) => !['failed', 'cancelled', 'cancelling'].includes(item.status))
-      .slice(0, 3);
-  });
-
-  private loadedSongKey: string | null = null;
-  private queuedAutoplayTaskId: string | null = null;
-  private resumeAfterSeek = false;
-  private seekPointerId: number | null = null;
-  private mediaNavigation = Promise.resolve();
-  private manifestRequest = 0;
-  private partySessionPromise: Promise<PartySessionService> | null = null;
+  private hideTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastAnimatedAnnouncementId = 0;
+  private morphSeq = 0;
+  private activeMorphAnimations: Animation[] = [];
+  private progressAnim: Animation | null = null;
 
   constructor() {
-    this.audioPlayer.playbackIssues.pipe(takeUntilDestroyed()).subscribe((issue) => {
-      if (issue.kind === 'error') this.toast.error(issue.message);
-      else this.toast.show(issue.message, 'info');
-    });
-
-    const savedSong = this.songsService.currentSong();
-    if (savedSong) {
-      this.restoreCurrentSong(savedSong);
-    }
+    this.controller.setExitMorphHandler(() => this.runAnnouncementExitMorph());
 
     effect(() => {
-      if (!this.active()) this.popupState.closeGroup('player');
+      if (!this.active()) {
+        untracked(() => {
+          this.morphSeq++;
+          this.popupState.closeGroup('player');
+          this.cancelMorphAnimations();
+          this.cancelProgressAnimation();
+        });
+      }
+    });
+
+    effect(() => {
+      const isActive = this.active();
+      const intro = this.controller.announcement();
+      if (!isActive || !intro || intro.exiting || intro.id === this.lastAnimatedAnnouncementId) {
+        return;
+      }
+      this.lastAnimatedAnnouncementId = intro.id;
+
+      const seq = ++this.morphSeq;
+      untracked(() => {
+        this.cancelMorphAnimations();
+        this.cancelProgressAnimation();
+        afterNextRender(
+          () => {
+            if (seq !== this.morphSeq || !this.active()) return;
+            this.runAnnouncementEntryMorph(intro.originRect, intro.durationMs);
+          },
+          { injector: this.injector },
+        );
+      });
+    });
+
+    effect((onCleanup) => {
+      if (!this.active() || !this.controller.announcement()) return;
+      const onKeydown = (event: KeyboardEvent): void => {
+        const target = event.target as HTMLElement | null;
+        if (target?.closest('input, textarea, select')) return;
+        if (event.code === 'Space' || event.key === 'Enter' || event.key === 'Escape') {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          this.controller.skipAnnouncement();
+        }
+      };
+      this.document.addEventListener('keydown', onKeydown, { capture: true });
+      onCleanup(() => this.document.removeEventListener('keydown', onKeydown, { capture: true }));
     });
 
     effect(() => {
@@ -195,104 +142,14 @@ export class NowPlaying implements OnDestroy {
     });
 
     effect(() => {
-      // Popups are portaled out of the track area, so resume idle hiding once they close.
-      if (!this.popupState.anyOpen() && untracked(() => this.isFullScreen())) {
+      if (!this.popupState.anyOpen() && !this.isSeeking() && untracked(() => this.isFullScreen())) {
         untracked(() => this.startHideTimer());
       }
     });
-
-    effect(() => {
-      const request = this.songsService.queueTrackRequest();
-      if (request) {
-        this.songsService.consumeQueueTrackRequest();
-        this.selectTrack(request);
-      }
-    });
-
-    effect(() => {
-      const librarySong = this.songsService.selectedSong();
-      if (librarySong && this.songsService.playRequested()) {
-        this.selectLibrarySong(librarySong, this.songsService.selectedSongQueueTaskId());
-        this.songsService.consumePlayRequest();
-        void this.togglePlayback();
-      }
-    });
-
-    this.queueService.queue$.pipe(takeUntilDestroyed()).subscribe((snapshot) => {
-      this.queueSnapshot.set(snapshot);
-      const current = this.selectedTrack();
-      if (!current) {
-        const savedTaskId = this.songsService.currentQueueTaskId();
-        const savedTrack = savedTaskId
-          ? snapshot.karaoke_queue.find((item) => item.task_id === savedTaskId)
-          : null;
-        if (savedTrack) {
-          this.selectedTrack.set(savedTrack);
-          this.queuedAutoplayTaskId = savedTrack.status === 'completed' ? null : savedTrack.task_id;
-          if (savedTrack.status === 'completed') {
-            const song = this.songsService.currentSong();
-            if (song && this.sameSong(song, savedTrack)) {
-              this.selectedManifest.set(song);
-              this.coverUrl.set(sizedImageUrl(songCover(song), 768));
-              this.lyricsOffsetMs.set(song.lyrics_offset_ms ?? 0);
-            } else {
-              void this.loadManifest(savedTrack);
-            }
-          } else {
-            this.audioPlayer.pause();
-            this.selectedManifest.set(null);
-            this.coverUrl.set(null);
-            this.lyricsService.clearLyrics();
-          }
-        }
-        return;
-      }
-      const updated = snapshot.karaoke_queue.find((item) => item.task_id === current.task_id);
-      if (!updated) {
-        // The queue entry vanished (cleared or removed elsewhere): reset the whole player.
-        this.stopPlayback();
-        return;
-      }
-      this.selectedTrack.set(updated);
-      if (updated.status !== 'completed') {
-        this.manifestRequest++;
-        this.audioPlayer.pause();
-        if (this.selectedManifest()) {
-          this.lyricsService.clearLyrics();
-        }
-        this.selectedManifest.set(null);
-        this.coverUrl.set(null);
-        this.loadedSongKey = null;
-        if (['failed', 'cancelled', 'cancelling'].includes(updated.status)) {
-          this.queuedAutoplayTaskId = null;
-        }
-        return;
-      }
-      if (this.queuedAutoplayTaskId === updated.task_id) {
-        void this.playQueueItem(updated);
-      }
-    });
-
-    this.queueService.karaokeRemoved$.pipe(takeUntilDestroyed()).subscribe((taskId) => {
-      if (taskId !== null && taskId !== this.selectedTrack()?.task_id) return;
-      this.stopPlayback();
-    });
-
-    this.audioPlayer.trackEnded.pipe(takeUntilDestroyed()).subscribe(() => {
-      this.queueMediaNavigation('next');
-    });
-    this.audioPlayer.trackNavigation.pipe(takeUntilDestroyed()).subscribe((direction) => {
-      this.queueMediaNavigation(direction);
-    });
   }
 
-  private queueMediaNavigation(direction: 'next' | 'previous'): void {
-    this.mediaNavigation = this.mediaNavigation.then(() =>
-      direction === 'next' ? this.playNext() : this.playPrevious(),
-    ).catch((error: unknown) => {
-      console.error('Media track navigation failed:', error);
-      this.playbackError.set('Could not change tracks.');
-    });
+  onAnnouncementOrigin(rect: DOMRect): void {
+    this.controller.recordAnnouncementOrigin(rect);
   }
 
   isFullScreen(): boolean {
@@ -304,25 +161,272 @@ export class NowPlaying implements OnDestroy {
   }
 
   ngOnDestroy(): void {
+    this.morphSeq++;
+    this.controller.setExitMorphHandler(null);
+    this.cancelMorphAnimations();
+    this.cancelProgressAnimation();
     this.clearHideTimer();
   }
 
-  onTrackAreaMouseEnter(): void {
-    this.pointerInsideTrackArea = true;
+  onDockEnter(): void {
     if (!this.trackAreaCollapsed()) this.clearHideTimer();
   }
 
-  // Controls only re-appear while hovering (or focusing) the timeline.
-  revealTrackArea(): void {
+  revealDock(): void {
     if (!this.isFullScreen()) return;
     this.clearHideTimer();
     this.trackAreaCollapsed.set(false);
   }
 
-  onTrackAreaMouseLeave(): void {
-    this.pointerInsideTrackArea = false;
+  onDockLeave(): void {
     if (!this.isFullScreen() || this.isSeeking()) return;
     this.startHideTimer();
+  }
+
+  private hasVisibleOrigin(rect: DOMRect | null): rect is DOMRect {
+    if (!rect || rect.width <= 0 || rect.height <= 0) return false;
+    if (typeof window === 'undefined') return true;
+    return (
+      rect.right > 0 &&
+      rect.left < window.innerWidth &&
+      rect.bottom > 0 &&
+      rect.top < window.innerHeight
+    );
+  }
+
+  private runAnnouncementEntryMorph(originRect: DOMRect | null, durationMs: number): void {
+    this.cancelMorphAnimations();
+    this.cancelProgressAnimation();
+    if (!this.active()) return;
+
+    const titleEl = this.announcementTitleEl()?.nativeElement;
+    const artistEl = this.announcementArtistEl()?.nativeElement;
+    if (titleEl) titleEl.style.transformOrigin = '';
+    if (artistEl) artistEl.style.transformOrigin = '';
+
+    const fillEl = this.announcementProgressFillEl()?.nativeElement;
+    if (fillEl && fillEl.isConnected && durationMs > 0) {
+      this.progressAnim = fillEl.animate(
+        [{ transform: 'scaleX(0)' }, { transform: 'scaleX(1)' }],
+        {
+          duration: durationMs,
+          easing: 'linear',
+          fill: 'forwards',
+        },
+      );
+    }
+
+    if (this.prefersReducedMotion()) return;
+
+    const card = this.announcementCardEl()?.nativeElement;
+    if (!card || !card.isConnected) return;
+
+    if (this.hasVisibleOrigin(originRect)) {
+      const cardRect = card.getBoundingClientRect();
+      const dx = originRect.left + originRect.width / 2 - (cardRect.left + cardRect.width / 2);
+      const dy = originRect.top + originRect.height / 2 - (cardRect.top + cardRect.height / 2);
+      this.trackAnimation(
+        card.animate(
+          [
+            { opacity: 0, transform: `translate3d(${dx}px, ${dy}px, 0) scale(0.32)` },
+            { opacity: 1, transform: 'translate3d(0, 0, 0) scale(1)' },
+          ],
+          { duration: ENTRY_MORPH_MS, easing: MORPH_EASING, fill: 'backwards' },
+        ),
+      );
+    } else {
+      this.trackAnimation(
+        card.animate(
+          [
+            { opacity: 0, transform: 'translate3d(0, 18px, 0) scale(0.94)' },
+            { opacity: 1, transform: 'translate3d(0, 0, 0) scale(1)' },
+          ],
+          { duration: 360, easing: MORPH_EASING, fill: 'backwards' },
+        ),
+      );
+    }
+  }
+
+  /** Morphs announcement album art, song title, and artist seamlessly into the stage & dock. */
+  private async runAnnouncementExitMorph(): Promise<void> {
+    const seq = ++this.morphSeq;
+    this.cancelMorphAnimations();
+    if (!this.active() || this.prefersReducedMotion()) return;
+
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    if (seq !== this.morphSeq || !this.active()) return;
+
+    const root = this.host.nativeElement;
+    const artEl = this.announcementArtEl()?.nativeElement;
+    const titleEl = this.announcementTitleEl()?.nativeElement;
+    const artistEl = this.announcementArtistEl()?.nativeElement;
+    const eyebrowEl = this.announcementEyebrowEl()?.nativeElement;
+    const singersEl = this.announcementSingersEl()?.nativeElement;
+    const progressEl = this.announcementProgressEl()?.nativeElement;
+
+    const targetArt = root.querySelector<HTMLElement>('.album-art-frame');
+    const targetTitle = root.querySelector<HTMLElement>('.player-dock .track-title');
+    const targetArtist = root.querySelector<HTMLElement>('.player-dock .track-artist-album');
+
+    const animations: Animation[] = [];
+
+    for (const el of [eyebrowEl, singersEl, progressEl]) {
+      if (!el) continue;
+      animations.push(
+        this.trackAnimation(
+          el.animate(
+            [
+              { opacity: 1, transform: 'translate3d(0, 0, 0) scale(1)' },
+              { opacity: 0, transform: 'translate3d(0, -10px, 0) scale(0.95)' },
+            ],
+            { duration: 200, easing: 'cubic-bezier(0.4, 0, 1, 1)', fill: 'forwards' },
+          ),
+        ),
+      );
+    }
+
+    if (artEl) {
+      const src = artEl.getBoundingClientRect();
+      const tgt = targetArt?.getBoundingClientRect();
+      if (tgt && tgt.width > 0 && tgt.height > 0 && src.width > 0) {
+        const dx = tgt.left + tgt.width / 2 - (src.left + src.width / 2);
+        const dy = tgt.top + tgt.height / 2 - (src.top + src.height / 2);
+        const scale = tgt.width / src.width;
+        const srcRadius = parseFloat(getComputedStyle(artEl).borderRadius) || 22;
+        const tgtRadius = parseFloat(getComputedStyle(targetArt!).borderRadius) || 18;
+        const endRadius = `${(tgtRadius / scale).toFixed(2)}px`;
+        animations.push(
+          this.trackAnimation(
+            artEl.animate(
+              [
+                { transform: 'translate3d(0, 0, 0) scale(1)', borderRadius: `${srcRadius}px`, opacity: 1 },
+                { transform: `translate3d(${dx}px, ${dy}px, 0) scale(${scale})`, borderRadius: endRadius, opacity: 1 },
+              ],
+              { duration: EXIT_MORPH_MS, easing: MORPH_EASING, fill: 'forwards' },
+            ),
+          ),
+        );
+      } else {
+        animations.push(
+          this.trackAnimation(
+            artEl.animate(
+              [
+                { opacity: 1, transform: 'scale(1)' },
+                { opacity: 0, transform: 'scale(0.88)' },
+              ],
+              { duration: 280, easing: MORPH_EASING, fill: 'forwards' },
+            ),
+          ),
+        );
+      }
+    }
+
+    if (titleEl) {
+      const src = titleEl.getBoundingClientRect();
+      const tgt = targetTitle?.getBoundingClientRect();
+      if (tgt && tgt.width > 0 && tgt.height > 0 && src.width > 0) {
+        const srcFont = parseFloat(getComputedStyle(titleEl).fontSize) || 36;
+        const tgtFont = parseFloat(getComputedStyle(targetTitle!).fontSize) || 24;
+        const scale = Math.max(0.45, Math.min(1, tgtFont / srcFont));
+        const dx = tgt.left - src.left;
+        const dy = tgt.top - src.top;
+        const wrapped = src.height > srcFont * 1.65;
+        titleEl.style.transformOrigin = '0 0';
+        animations.push(
+          this.trackAnimation(
+            titleEl.animate(
+              wrapped
+                ? [
+                    { transform: 'translate3d(0, 0, 0) scale(1)', opacity: 1 },
+                    { transform: `translate3d(${dx}px, ${dy}px, 0) scale(${scale})`, opacity: 0.9, offset: 0.8 },
+                    { transform: `translate3d(${dx}px, ${dy}px, 0) scale(${scale})`, opacity: 0 },
+                  ]
+                : [
+                    { transform: 'translate3d(0, 0, 0) scale(1)', opacity: 1 },
+                    { transform: `translate3d(${dx}px, ${dy}px, 0) scale(${scale})`, opacity: 1 },
+                  ],
+              { duration: EXIT_MORPH_MS, easing: MORPH_EASING, fill: 'forwards' },
+            ),
+          ),
+        );
+      } else {
+        animations.push(
+          this.trackAnimation(
+            titleEl.animate([{ opacity: 1 }, { opacity: 0 }], {
+              duration: 240,
+              easing: 'ease-out',
+              fill: 'forwards',
+            }),
+          ),
+        );
+      }
+    }
+
+    if (artistEl) {
+      const src = artistEl.getBoundingClientRect();
+      const tgt = targetArtist?.getBoundingClientRect();
+      if (tgt && tgt.width > 0 && tgt.height > 0 && src.width > 0) {
+        const srcFont = parseFloat(getComputedStyle(artistEl).fontSize) || 19;
+        const tgtFont = parseFloat(getComputedStyle(targetArtist!).fontSize) || 15;
+        const scale = Math.max(0.6, Math.min(1, tgtFont / srcFont));
+        const dx = tgt.left - src.left;
+        const dy = tgt.top - src.top;
+        artistEl.style.transformOrigin = '0 0';
+        animations.push(
+          this.trackAnimation(
+            artistEl.animate(
+              [
+                { transform: 'translate3d(0, 0, 0) scale(1)', opacity: 1 },
+                { transform: `translate3d(${dx}px, ${dy}px, 0) scale(${scale})`, opacity: 1 },
+              ],
+              { duration: EXIT_MORPH_MS, easing: MORPH_EASING, fill: 'forwards' },
+            ),
+          ),
+        );
+      } else {
+        animations.push(
+          this.trackAnimation(
+            artistEl.animate([{ opacity: 1 }, { opacity: 0 }], {
+              duration: 220,
+              easing: 'ease-out',
+              fill: 'forwards',
+            }),
+          ),
+        );
+      }
+    }
+
+    if (!animations.length) return;
+    await Promise.allSettled(animations.map((anim) => anim.finished));
+  }
+
+  private trackAnimation(anim: Animation): Animation {
+    this.activeMorphAnimations.push(anim);
+    anim.finished
+      .catch(() => undefined)
+      .finally(() => {
+        this.activeMorphAnimations = this.activeMorphAnimations.filter((a) => a !== anim);
+      });
+    return anim;
+  }
+
+  private cancelMorphAnimations(): void {
+    for (const anim of this.activeMorphAnimations) {
+      anim.cancel();
+    }
+    this.activeMorphAnimations = [];
+  }
+
+  private cancelProgressAnimation(): void {
+    this.progressAnim?.cancel();
+    this.progressAnim = null;
+  }
+
+  private prefersReducedMotion(): boolean {
+    return (
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    );
   }
 
   private startHideTimer(): void {
@@ -339,488 +443,5 @@ export class NowPlaying implements OnDestroy {
       clearTimeout(this.hideTimer);
       this.hideTimer = null;
     }
-  }
-
-  private getPartySession(): Promise<PartySessionService> {
-    return this.partySessionPromise ??= import('../../shared/services/party-session.service')
-      .then(({ PartySessionService }) => this.injector.get(PartySessionService));
-  }
-
-  startSeek(event: PointerEvent): void {
-    if (event.button !== 0 || !this.audioPlayer.duration()) return;
-    event.preventDefault();
-    this.clearHideTimer();
-    this.resumeAfterSeek = this.audioPlayer.isPlaying();
-    this.audioPlayer.pause();
-    this.isSeeking.set(true);
-    this.seekPointerId = event.pointerId;
-    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
-    this.updateSeek(event);
-  }
-
-  updateSeek(event: PointerEvent): void {
-    if (!this.isSeeking() || this.seekPointerId !== event.pointerId) return;
-    this.audioPlayer.seek(this.timeAtPointer(event));
-  }
-
-  finishSeek(event: PointerEvent): void {
-    if (!this.isSeeking() || this.seekPointerId !== event.pointerId) return;
-    this.updateSeek(event);
-    const target = event.currentTarget as HTMLElement;
-    if (target.hasPointerCapture(event.pointerId)) {
-      target.releasePointerCapture(event.pointerId);
-    }
-    this.seekPointerId = null;
-    this.isSeeking.set(false);
-
-    if (this.isFullScreen()) {
-      this.startHideTimer();
-    }
-
-    if (this.resumeAfterSeek) {
-      this.resumeAfterSeek = false;
-      void this.audioPlayer.play().catch(() => {
-        this.playbackError.set('Could not resume playback after seeking.');
-      });
-    }
-  }
-
-  seekByKeyboard(event: KeyboardEvent): void {
-    const step = event.shiftKey ? 10 : 5;
-    let time: number | null = null;
-    if (event.key === 'ArrowLeft') time = this.audioPlayer.currentTime() - step;
-    if (event.key === 'ArrowRight') time = this.audioPlayer.currentTime() + step;
-    if (event.key === 'Home') time = 0;
-    if (event.key === 'End') time = this.audioPlayer.duration();
-    if (time === null) return;
-    event.preventDefault();
-    this.audioPlayer.seek(time);
-
-    if (this.isFullScreen()) {
-      this.startHideTimer();
-    }
-  }
-
-  timelineProgressPercent(): number {
-    const duration = this.audioPlayer.duration();
-    return duration ? (this.audioPlayer.currentTime() / duration) * 100 : 0;
-  }
-
-  private timeAtPointer(event: PointerEvent): number {
-    const track = event.currentTarget as HTMLElement;
-    const bounds = track.getBoundingClientRect();
-    const progress = Math.max(0, Math.min(1, (event.clientX - bounds.left) / bounds.width));
-    return progress * this.audioPlayer.duration();
-  }
-
-  onLyricClick(event: any): void {
-    let rawTime: number | null = null;
-
-    // 1. Handle direct number emission
-    if (typeof event === 'number') {
-      rawTime = event;
-    }
-    // 2. Handle standard DOM Events (Mouse Clicks)
-    else if (event instanceof Event) {
-      // Only read event.detail if it's a true CustomEvent, avoiding the MouseEvent.detail click-count bug
-      if (event instanceof CustomEvent && event.detail !== undefined) {
-        if (typeof event.detail === 'number') {
-          rawTime = event.detail;
-        } else if (event.detail.time !== undefined) {
-          rawTime = parseFloat(event.detail.time);
-        }
-      }
-
-      // If no custom event payload, traverse the DOM to find the time attribute
-      if (rawTime === null) {
-        const path = (event.composedPath && event.composedPath()) || [];
-
-        if (path.length > 0) {
-          for (const el of path) {
-            if (el instanceof HTMLElement) {
-              const timeAttr =
-                el.getAttribute('time') ??
-                el.getAttribute('data-time') ??
-                el.getAttribute('data-timestamp') ??
-                el.getAttribute('data-start');
-
-              if (timeAttr !== null) {
-                rawTime = parseFloat(timeAttr);
-                break;
-              }
-            }
-          }
-        }
-        // Absolute fallback for older Light DOM without composedPath
-        else if (event.target instanceof HTMLElement) {
-          const lineEl = event.target.closest(
-            '[time], [data-time], [data-timestamp], [data-start]',
-          );
-          if (lineEl) {
-            const timeAttr =
-              lineEl.getAttribute('time') ??
-              lineEl.getAttribute('data-time') ??
-              lineEl.getAttribute('data-timestamp') ??
-              lineEl.getAttribute('data-start');
-
-            if (timeAttr !== null) rawTime = parseFloat(timeAttr);
-          }
-        }
-      }
-    }
-    // 3. Handle raw object payload emissions
-    else if (event && event.time !== undefined) {
-      rawTime = typeof event.time === 'number' ? event.time : parseFloat(event.time);
-    }
-
-    // Abort if we failed to find a valid time
-    if (rawTime === null || isNaN(rawTime)) return;
-
-    this.audioPlayer.seek(rawTime + this.lyricsOffsetMs() / 1000);
-    this.audioPlayer.play().catch(() => {
-      this.playbackError.set('An error occurred.');
-    });
-  }
-
-  readonly currentQueueIndex = computed(() => {
-    const items = this.queueItems();
-    const taskId = this.selectedTrack()?.task_id ?? this.songsService.currentQueueTaskId();
-    const song = this.selectedManifest();
-    return items.findIndex((item) =>
-      taskId ? item.task_id === taskId : !!song && this.sameSong(song, item),
-    );
-  });
-  readonly upcomingQueueItem = computed(() => {
-    const items = this.queueItems();
-    const index = this.currentQueueIndex();
-    return items[index < 0 ? 0 : index + 1] ?? null;
-  });
-  readonly hasPrevious = computed(() => this.currentQueueIndex() > 0 || this.audioPlayer.currentTime() > 3);
-  // Next is only available once the upcoming track has finished processing.
-  readonly hasNext = computed(() => {
-    const items = this.queueItems();
-    const index = this.currentQueueIndex();
-    const upcoming = items[index < 0 ? 0 : index + 1];
-    return !!upcoming && upcoming.status === 'completed';
-  });
-
-  async playPrevious(): Promise<void> {
-    // Like most players: restart the song first, go to the previous item when near the start.
-    if (this.audioPlayer.currentTime() > 3 || this.currentQueueIndex() <= 0) {
-      if (this.selectedManifest()) this.audioPlayer.seek(0);
-      return;
-    }
-    await this.playRelative(-1);
-  }
-
-  async playNext(): Promise<void> {
-    if (!this.hasNext()) {
-      // Reaching the true end of the queue stops playback; a still-processing next track does nothing.
-      const items = this.queueItems();
-      if (this.currentQueueIndex() >= items.length - 1) {
-        this.audioPlayer.pause();
-        this.audioPlayer.seek(0);
-      }
-      return;
-    }
-    await this.playRelative(1);
-  }
-
-  private stopPlayback(): void {
-    this.manifestRequest++;
-    this.audioPlayer.release();
-    this.lyricsService.clearLyrics();
-    this.selectedTrack.set(null);
-    this.selectedManifest.set(null);
-    this.coverUrl.set(null);
-    this.loadedSongKey = null;
-    this.queuedAutoplayTaskId = null;
-    this.lyricsOffsetMs.set(0);
-    this.playbackError.set('');
-    this.songsService.setNowPlaying(null);
-  }
-
-  // Offsets may shift lyrics by up to half of the song's length.
-  readonly maxOffsetMs = computed(() => {
-    const duration = this.audioPlayer.duration();
-    return duration > 0 ? Math.round(duration * 500) : 10_000;
-  });
-
-  private clampOffset(ms: number): number {
-    const max = this.maxOffsetMs();
-    return Math.max(-max, Math.min(max, ms));
-  }
-
-  updateLyricsOffset(seconds: number): void {
-    if (Number.isFinite(seconds)) {
-      this.lyricsOffsetMs.set(this.clampOffset(Math.round(seconds * 1000)));
-    }
-  }
-
-  adjustLyricsOffset(seconds: number): void {
-    const nextOffset = this.lyricsOffsetMs() + seconds * 1000;
-    this.lyricsOffsetMs.set(this.clampOffset(nextOffset));
-    this.saveLyricsOffset();
-  }
-
-  saveLyricsOffset(): void {
-    const song = this.selectedManifest();
-    if (!song) return;
-    const requestedOffset = this.lyricsOffsetMs();
-    this.songsService.saveLyricsTiming(song, requestedOffset).subscribe({
-      next: ({ offset_ms }) => {
-        const current = this.songsService.currentSong();
-        if (!current || songKey(current) !== songKey(song)) return;
-        if (this.lyricsOffsetMs() === requestedOffset) this.lyricsOffsetMs.set(offset_ms);
-        this.songsService.setNowPlaying(
-          { ...current, lyrics_offset_ms: offset_ms },
-          this.songsService.currentQueueTaskId(),
-        );
-        this.selectedManifest.update((manifest) =>
-          manifest && songKey(manifest) === songKey(song) ? { ...manifest, lyrics_offset_ms: offset_ms } : manifest,
-        );
-      },
-      error: () => this.playbackError.set('Could not save lyrics timing.'),
-    });
-  }
-
-  resetLyricsOffset(): void {
-    this.lyricsOffsetMs.set(0);
-    this.saveLyricsOffset();
-  }
-
-  selectTrack(track: QueueItem): void {
-    if (track.priority !== 1 || ['failed', 'cancelled', 'cancelling'].includes(track.status)) {
-      return;
-    }
-    this.playbackError.set('');
-    void this.playQueueItem(track);
-  }
-
-  private async playRelative(direction: -1 | 1): Promise<void> {
-    const items = this.queueItems();
-    const index = this.currentQueueIndex();
-    const target = items[index < 0 ? (direction > 0 ? 0 : items.length - 1) : index + direction];
-    if (target) await this.playQueueItem(target);
-  }
-
-  private queueItems(): QueueItem[] {
-    const snapshot = this.queueSnapshot();
-    const items = snapshot.karaoke_queue.filter(
-      (item) => !['failed', 'cancelled', 'cancelling'].includes(item.status),
-    );
-    return items.filter(
-      (item, index, all) =>
-        all.findIndex((candidate) => candidate.task_id === item.task_id) === index,
-    );
-  }
-
-  private async playQueueItem(track: QueueItem): Promise<void> {
-    this.manifestRequest++;
-    this.audioPlayer.release();
-    this.lyricsService.clearLyrics();
-    this.selectedTrack.set(track);
-    this.songsService.setNowPlaying(null, track.task_id);
-    this.selectedManifest.set(null);
-    this.coverUrl.set(null);
-    this.loadedSongKey = null;
-    if (track.status !== 'completed') {
-      this.queuedAutoplayTaskId = track.task_id;
-      this.lyricsService.clearLyrics();
-      return;
-    }
-    this.queuedAutoplayTaskId = null;
-    const manifest = await this.loadManifest(track);
-    if (manifest) {
-      await this.togglePlayback();
-    }
-  }
-
-  playLibrarySong(song: SongManifest): void {
-    this.selectLibrarySong(song);
-    void this.togglePlayback();
-  }
-
-  private selectLibrarySong(song: SongManifest, queueTaskId: string | null = null): void {
-    this.manifestRequest++;
-    this.audioPlayer.release();
-    this.lyricsService.clearLyrics();
-    this.selectedTrack.set(
-      queueTaskId
-        ? (this.queueSnapshot().karaoke_queue.find((item) => item.task_id === queueTaskId) ?? null)
-        : null,
-    );
-    this.selectedManifest.set(song);
-    this.songsService.setNowPlaying(song, queueTaskId);
-    this.lyricsOffsetMs.set(song.lyrics_offset_ms ?? 0);
-    this.coverUrl.set(sizedImageUrl(songCover(song), 768));
-    this.loadedSongKey = null;
-    this.queuedAutoplayTaskId = null;
-    this.playbackError.set('');
-    void this.loadLyrics(song);
-  }
-
-  async togglePlayback(): Promise<void> {
-    if (this.audioPlayer.isPlaying()) {
-      this.audioPlayer.pause();
-      return;
-    }
-
-    const manifest = this.selectedManifest();
-    if (this.selectedTrackProcessing()) {
-      this.audioPlayer.pause();
-      return;
-    }
-    if (!manifest) {
-      this.playbackError.set('Add a song to the queue before starting playback.');
-      return;
-    }
-
-    this.playbackError.set('');
-    try {
-      const resumeContext = this.audioPlayer.resumeAudioContext();
-      const currentKey = `${manifest.artist}/${manifest.album}/${manifest.title}`;
-      if (this.loadedSongKey !== currentKey) {
-        const stems = findPlaybackStems(manifest.stems);
-        if (!stems) {
-          const error = new Error('This processed song is missing playback stems.');
-          this.playbackError.set(error.message);
-          this.toast.error('This song is missing playback stems. Reprocess it before playing.');
-          return;
-        }
-        await resumeContext;
-        await this.audioPlayer.loadStems({
-          vocals: stems.vocals.url,
-          instrumental: stems.instrumental.url,
-          master: manifest.master,
-          replayGain: {
-            trackGain: manifest.replaygain_track_gain,
-            trackPeak: manifest.replaygain_track_peak,
-            albumGain: manifest.replaygain_album_gain,
-            albumPeak: manifest.replaygain_album_peak,
-          },
-        });
-        this.loadedSongKey = currentKey;
-        await this.applyAutomaticSongKey();
-      } else {
-        await resumeContext;
-      }
-      await this.audioPlayer.play();
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Could not load this song.';
-      console.error('Could not start playback:', error);
-      this.playbackError.set(message);
-    }
-  }
-
-  private async applyAutomaticSongKey(): Promise<void> {
-    const song = this.selectedManifest();
-    const taskId = this.selectedTrack()?.task_id ?? null;
-    if (song && !hasVocalRange(song) && hasVocalStem(song)) {
-      void this.library.requestVocalRangeAnalysis(song)
-        .then(async (updated) => {
-          if (updated && this.selectedTrack()?.task_id === taskId) {
-            this.selectedManifest.set(updated);
-            this.songsService.setNowPlaying(updated, taskId);
-            const partySession = await this.getPartySession();
-            if (partySession.autoAdjustKey()) {
-              if (taskId) await partySession.applyQueueItemKey(updated, taskId);
-              else await partySession.applyActiveKeyToPlayback();
-            }
-          }
-        })
-        .catch((error: unknown) => {
-          console.error('Could not update the current song vocal range:', error);
-        });
-    }
-    try {
-      const partySession = await this.getPartySession();
-      if (partySession.autoAdjustKey()) {
-        if (song && taskId) await partySession.applyQueueItemKey(song, taskId);
-        else await partySession.applyActiveKeyToPlayback();
-      }
-    } catch (error) {
-      console.error('Could not apply the singer key for this song:', error);
-      this.playbackError.set('Could not automatically match the key.');
-    }
-  }
-
-  private async loadManifest(track: QueueItem): Promise<SongManifest | null> {
-    const request = ++this.manifestRequest;
-    try {
-      const manifest = await firstValueFrom(
-        this.songsService.getManifest(track.artist, track.album, track.title),
-      );
-      if (this.manifestRequest !== request || this.selectedTrack()?.task_id !== track.task_id) return null;
-      this.selectedManifest.set(manifest);
-      this.songsService.setNowPlaying(manifest, track.task_id);
-      this.coverUrl.set(sizedImageUrl(songCover(manifest), 768));
-      this.lyricsOffsetMs.set(manifest.lyrics_offset_ms ?? 0);
-      this.loadedSongKey = null;
-      await this.loadLyrics(manifest);
-      return this.manifestRequest === request && this.selectedTrack()?.task_id === track.task_id
-        ? manifest : null;
-    } catch (error) {
-      if (this.manifestRequest === request && this.selectedTrack()?.task_id === track.task_id) {
-        this.playbackError.set(error instanceof Error ? error.message : 'Could not load this song.');
-      }
-      return null;
-    }
-  }
-
-  private async loadLyrics(song: SongManifest, upgrade = true): Promise<void> {
-    this.lyricsService.lyrics.set(null);
-    this.lyricsService.lyricsLevel.set('none');
-    const wordLyrics = song.lyrics.find(
-      (file) => file.level === 'word' || (!file.level && file.name.toLowerCase().endsWith('.ttml')),
-    );
-    if (wordLyrics) {
-      await this.lyricsService.loadStoredLyrics(wordLyrics.url, 'word');
-      return;
-    }
-
-    const lineLyrics = song.lyrics.find(
-      (file) => file.level === 'line' || file.name.toLowerCase().endsWith('.lrc'),
-    );
-    if (lineLyrics) await this.lyricsService.loadStoredLyrics(lineLyrics.url, 'line');
-    if (upgrade) void this.upgradeLyrics(song);
-  }
-
-  // Runs in the background so playback never waits on the network; reloads the lyrics if something better was found.
-  private async upgradeLyrics(song: SongManifest): Promise<void> {
-    try {
-      const result = await firstValueFrom(this.songsService.autoFetchLyrics(song));
-      if (!result.changed && result.lyrics_level === this.lyricsService.lyricsLevel()) return;
-      const manifest = await firstValueFrom(
-        this.songsService.getManifest(song.artist, song.album, song.title),
-      );
-      const current = this.selectedManifest();
-      if (!current || current.artist !== song.artist || current.album !== song.album || current.title !== song.title) return;
-      this.selectedManifest.set(manifest);
-      await this.loadLyrics(manifest, false);
-    } catch {
-      // Lyrics upgrades are best-effort.
-    }
-  }
-
-  private restoreCurrentSong(song: SongManifest): void {
-    this.selectedTrack.set(null);
-    this.selectedManifest.set(song);
-    this.coverUrl.set(sizedImageUrl(songCover(song), 768));
-    this.lyricsOffsetMs.set(song.lyrics_offset_ms ?? 0);
-  }
-
-  private sameSong(song: SongManifest, track: QueueItem): boolean {
-    return song.artist === track.artist && song.album === track.album && song.title === track.title;
-  }
-
-  formatTime(seconds: number): string {
-    const minutes = Math.floor(seconds / 60)
-      .toString()
-      .padStart(2, '0');
-    const remainingSeconds = Math.floor(seconds % 60)
-      .toString()
-      .padStart(2, '0');
-    return `${minutes}:${remainingSeconds}`;
   }
 }

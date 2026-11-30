@@ -1,4 +1,6 @@
 import {
+  AfterViewInit,
+  ChangeDetectionStrategy,
   Component,
   DestroyRef,
   ElementRef,
@@ -9,28 +11,35 @@ import {
   input,
   output,
   signal,
+  untracked,
   viewChild,
+  viewChildren,
 } from '@angular/core';
 import { HttpErrorResponse } from '@angular/common/http';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import {
+  LucideChevronLeft,
   LucideCrosshair,
   LucideFilePlus,
   LucideFolderPlus,
   LucidePause,
+  LucidePin,
   LucidePlay,
   LucideTrash2,
 } from '@lucide/angular';
-import { EMPTY, catchError, from, mergeMap, tap } from 'rxjs';
 
 import { Tooltip } from '../../../../shared/directives/tooltip';
+import { DragKind, LayoutService } from '../../../../shared/services/layout.service';
+import { OverlayScrollbarService } from '../../../../shared/services/overlay-scrollbar.service';
+import { PartySessionService } from '../../../../shared/services/party-session.service';
+import { PlaybackActions } from '../../../../shared/services/playback-actions.service';
+import { ToastService } from '../../../../shared/services/toast.service';
+import { EdgeRevealDetector } from '../../../../shared/util/edge-reveal';
 import { QueueItem } from '../../interfaces/queue.models';
 import { QueueService } from '../../data-access/queue.service';
-import { ToastService } from '../../../../shared/services/toast.service';
-import { filterImportFiles, matchImportFiles } from './import-files';
+import { QueueImportService, UPLOAD_TASK_PREFIX } from '../../data-access/queue-import.service';
 import { KaraokeQueueSection } from './karaoke-queue-section/karaoke-queue-section';
 import { ProcessingQueueSection } from './processing-queue-section/processing-queue-section';
-import { LayoutService } from '../../../../shared/services/layout.service';
 
 const formatPlaytime = (seconds: number): string => {
   const total = Math.round(seconds);
@@ -42,58 +51,104 @@ const formatPlaytime = (seconds: number): string => {
 };
 
 const ACTIVE_STATUSES = new Set(['pending', 'processing', 'paused', 'cancelling']);
-const UPLOAD_PREFIX = 'upload:';
+const LEAVE_CLOSE_DELAY_MS = 180;
+const REMOTE_OPEN_GRACE_MS = 1500;
 
 @Component({
   selector: 'app-queue-sheet',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     KaraokeQueueSection,
     ProcessingQueueSection,
     Tooltip,
+    LucideChevronLeft,
     LucideCrosshair,
     LucideTrash2,
     LucideFolderPlus,
     LucideFilePlus,
+    LucidePin,
     LucidePlay,
     LucidePause,
   ],
   templateUrl: './queue-sheet.html',
   styleUrl: './queue-sheet.scss',
 })
-export class QueueSheet implements OnInit {
+export class QueueSheet implements OnInit, AfterViewInit {
+  private readonly shellEl = viewChild<ElementRef<HTMLElement>>('shellEl');
+  private readonly edgeTabEl = viewChild<ElementRef<HTMLElement>>('queueEdgeTab');
+  private readonly tabsEl = viewChild<ElementRef<HTMLElement>>('tabsEl');
+  private readonly tabButtons = viewChildren<ElementRef<HTMLButtonElement>>('tabBtn');
   private readonly fileInput = viewChild<ElementRef<HTMLInputElement>>('fileInput');
   private readonly folderInput = viewChild<ElementRef<HTMLInputElement>>('folderInput');
   readonly karaokeSection = viewChild(KaraokeQueueSection);
   readonly processingSection = viewChild(ProcessingQueueSection);
 
   readonly activeTab = signal<'karaoke' | 'processing'>('karaoke');
+  readonly indicatorLeft = signal(0);
+  readonly indicatorWidth = signal(0);
+  readonly indicatorReady = signal(false);
+  readonly approaching = signal(false);
 
   private browseTarget: 'karaoke' | 'processing' = 'karaoke';
   private readonly queueService = inject(QueueService);
+  private readonly importer = inject(QueueImportService);
   private readonly toast = inject(ToastService);
+  private readonly scrollbar = inject(OverlayScrollbarService);
   private readonly destroyRef = inject(DestroyRef);
-  private readonly layout = inject(LayoutService);
+  protected readonly layout = inject(LayoutService);
+  protected readonly party = inject(PartySessionService);
+  private readonly playbackActions = inject(PlaybackActions);
   private readonly lastStatus = new Map<string, string>();
 
-  private tempCounter = 0;
   private isReordering = false;
   private reorderLockTimer: ReturnType<typeof setTimeout> | null = null;
+  private leaveTimer: ReturnType<typeof setTimeout> | null = null;
+  private resizeObserver: ResizeObserver | null = null;
+  private measureFrame: number | null = null;
+  private pointerEnteredSinceOpen = false;
+  private openedAtMs = 0;
 
   readonly activeTaskId = input<string | null>(null);
   readonly playbackActive = input(false);
-  readonly processedItemDrag = input(false);
+  readonly dragKind = input<DragKind | null>(null);
   readonly hideProcessingQueue = input(false);
 
-  readonly effectiveTab = computed<'karaoke' | 'processing'>(() =>
-    this.processedItemDrag() || this.hideProcessingQueue() ? 'karaoke' : this.activeTab(),
-  );
+  readonly focusInside = signal(false);
+  readonly open = computed(() => this.layout.queueOpen() || this.focusInside());
+  readonly pinned = this.layout.queuePinned;
+
+  private readonly edgeSensor = new EdgeRevealDetector({
+    edge: 'right',
+    isOpen: () => this.open(),
+    isSuppressed: () =>
+      this.layout.dragActive() ||
+      this.scrollbar.dragging() ||
+      this.hasBlockingInteraction(),
+    getTabElement: () => this.edgeTabEl()?.nativeElement ?? null,
+    onApproachChange: (near) => this.approaching.set(near),
+    onTrigger: () => this.openFromEdge(),
+  });
+
+  readonly effectiveTab = computed<'karaoke' | 'processing'>(() => {
+    if (this.hideProcessingQueue() || this.dragKind() === 'songs') return 'karaoke';
+    if (this.dragKind() === 'files') return 'processing';
+    return this.activeTab();
+  });
 
   readonly karaokeItems = signal<QueueItem[]>([]);
   readonly processingItems = signal<QueueItem[]>([]);
-  readonly uploads = signal<QueueItem[]>([]);
+
+  readonly karaokeView = computed(() => {
+    const base = this.karaokeItems();
+    const known = new Set(base.map((item) => item.task_id));
+    const pendingKaraoke = this.importer
+      .uploads()
+      .filter((item) => item.priority === 1 && !known.has(item.task_id));
+    return pendingKaraoke.length ? [...base, ...pendingKaraoke] : base;
+  });
 
   readonly karaokeTotalSeconds = computed(() =>
-    this.karaokeItems()
+    this.karaokeView()
       .filter((item) => !['failed', 'cancelled', 'cancelling'].includes(item.status))
       .reduce((sum, item) => sum + (item.duration_seconds ?? 0), 0),
   );
@@ -103,21 +158,83 @@ export class QueueSheet implements OnInit {
   readonly processingView = computed(() => {
     const base = this.processingItems().filter((item) => ACTIVE_STATUSES.has(item.status));
     const known = new Set(base.map((item) => item.task_id));
-    return [...base, ...this.uploads().filter((item) => !known.has(item.task_id))];
+    return [...base, ...this.importer.uploads().filter((item) => !known.has(item.task_id))];
   });
 
-  readonly processingActiveCount = computed(() =>
-    this.processingView().filter((item) => item.status === 'processing' || item.status === 'pending').length,
+  readonly processingActiveCount = computed(
+    () =>
+      this.processingView().filter((item) => item.status === 'processing' || item.status === 'pending')
+        .length,
   );
 
-  readonly close = output<void>();
   readonly trackSelected = output<QueueItem>();
 
   constructor() {
+    this.edgeSensor.attach();
+
     effect(() => {
-      if (this.processedItemDrag() || this.hideProcessingQueue()) {
-        this.activeTab.set('karaoke');
+      const kind = this.dragKind();
+      if (kind === 'songs' || this.hideProcessingQueue()) {
+        untracked(() => this.activeTab.set('karaoke'));
+      } else if (kind === 'files') {
+        untracked(() => this.activeTab.set('processing'));
       }
+    });
+
+    effect(() => {
+      this.effectiveTab();
+      this.karaokeView().length;
+      this.processingActiveCount();
+      this.open();
+      this.scheduleIndicatorMeasure();
+    });
+
+    effect((onCleanup) => {
+      const isOpen = this.open();
+      if (isOpen) {
+        this.openedAtMs = performance.now();
+      } else {
+        this.pointerEnteredSinceOpen = false;
+      }
+
+      const shouldAutoHide = isOpen && !this.pinned() && !this.layout.dragActive();
+      if (!shouldAutoHide) return;
+
+      const onPointerMove = (event: PointerEvent): void => {
+        if (this.hasBlockingInteraction() || this.isPointerInsideKeepOpenZone(event)) {
+          this.pointerEnteredSinceOpen = true;
+          this.clearLeaveTimer();
+          return;
+        }
+        if (
+          !this.pointerEnteredSinceOpen &&
+          performance.now() - this.openedAtMs < REMOTE_OPEN_GRACE_MS
+        ) {
+          return;
+        }
+        this.scheduleLeaveClose(LEAVE_CLOSE_DELAY_MS);
+      };
+
+      const onWindowLeave = (): void => {
+        if (this.hasBlockingInteraction()) return;
+        this.scheduleLeaveClose(LEAVE_CLOSE_DELAY_MS);
+      };
+
+      document.addEventListener('pointermove', onPointerMove, { passive: true });
+      document.documentElement.addEventListener('mouseleave', onWindowLeave);
+
+      onCleanup(() => {
+        document.removeEventListener('pointermove', onPointerMove);
+        document.documentElement.removeEventListener('mouseleave', onWindowLeave);
+      });
+    });
+
+    this.destroyRef.onDestroy(() => {
+      this.edgeSensor.destroy();
+      this.clearLeaveTimer();
+      if (this.reorderLockTimer) clearTimeout(this.reorderLockTimer);
+      this.resizeObserver?.disconnect();
+      if (this.measureFrame !== null) cancelAnimationFrame(this.measureFrame);
     });
   }
 
@@ -125,13 +242,7 @@ export class QueueSheet implements OnInit {
     this.queueService.queue$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe((snapshot) => {
       this.announceCompleted([...snapshot.processing_queue, ...snapshot.karaoke_queue]);
       this.processingItems.set(snapshot.processing_queue);
-      this.uploads.update((list) =>
-        list.filter(
-          (item) =>
-            item.task_id.startsWith(UPLOAD_PREFIX) ||
-            !snapshot.processing_queue.some((queued) => queued.task_id === item.task_id),
-        ),
-      );
+      this.importer.reconcile(snapshot);
       this.processingPaused.set(snapshot.processing_paused ?? false);
 
       if (this.isReordering) {
@@ -148,10 +259,70 @@ export class QueueSheet implements OnInit {
     });
   }
 
+  ngAfterViewInit(): void {
+    const container = this.tabsEl()?.nativeElement;
+    if (container && typeof ResizeObserver !== 'undefined') {
+      this.resizeObserver = new ResizeObserver(() => this.measureIndicator(false));
+      this.resizeObserver.observe(container);
+    }
+    this.measureIndicator(true);
+  }
+
+  openFromEdge(): void {
+    this.clearLeaveTimer();
+    this.pointerEnteredSinceOpen = true;
+    this.layout.setQueueHovered(true);
+  }
+
+  onPointerEnter(): void {
+    this.clearLeaveTimer();
+    this.pointerEnteredSinceOpen = true;
+    if (this.layout.dragActive()) return;
+    this.layout.setQueueHovered(true);
+  }
+
+  onPointerLeave(): void {
+    if (this.pinned() || this.layout.dragActive() || this.hasBlockingInteraction()) return;
+    this.scheduleLeaveClose(LEAVE_CLOSE_DELAY_MS);
+  }
+
+  onDrawerDrop(): void {
+    this.clearLeaveTimer();
+    this.pointerEnteredSinceOpen = true;
+    this.layout.setQueueHovered(true);
+  }
+
+  onFocusIn(event: FocusEvent): void {
+    const target = event.target as HTMLElement | null;
+    if (!target) return;
+    const isTextField =
+      target instanceof HTMLTextAreaElement ||
+      (target instanceof HTMLInputElement &&
+        !['checkbox', 'radio', 'button', 'submit', 'file'].includes(target.type));
+    if (!isTextField && !target.matches(':focus-visible')) return;
+    this.clearLeaveTimer();
+    this.focusInside.set(true);
+  }
+
+  onFocusOut(event: FocusEvent): void {
+    const host = event.currentTarget as HTMLElement | null;
+    const next = event.relatedTarget as Node | null;
+    if (!host || !next || !host.contains(next)) {
+      this.focusInside.set(false);
+    }
+  }
+
   setTab(tab: 'karaoke' | 'processing'): void {
     this.activeTab.set(tab);
     this.layout.clearQueueSelection$.next();
     this.layout.clearProcessingSelection$.next();
+  }
+
+  toggleRoundRobin(enabled: boolean): void {
+    this.party.setRoundRobinEnabled(enabled);
+    if (enabled) {
+      void this.playbackActions.reorderQueueRoundRobin();
+    }
   }
 
   clearQueue(priority: 1 | 2): void {
@@ -189,18 +360,6 @@ export class QueueSheet implements OnInit {
     });
   }
 
-  private lockReorder(): void {
-    this.isReordering = true;
-    if (this.reorderLockTimer) clearTimeout(this.reorderLockTimer);
-  }
-
-  private unlockReorder(delayMs = 0): void {
-    if (this.reorderLockTimer) clearTimeout(this.reorderLockTimer);
-    this.reorderLockTimer = setTimeout(() => {
-      this.isReordering = false;
-    }, delayMs);
-  }
-
   reorderProcessing(taskIds: string[]): void {
     const map = new Map(this.processingItems().map((item) => [item.task_id, item]));
     const next = taskIds.map((id) => map.get(id)!).filter(Boolean);
@@ -212,17 +371,17 @@ export class QueueSheet implements OnInit {
   }
 
   pause(item: QueueItem): void {
-    if (item.task_id.startsWith(UPLOAD_PREFIX)) return;
+    if (item.task_id.startsWith(UPLOAD_TASK_PREFIX)) return;
     this.queueService.pauseTrack(item.task_id).subscribe();
   }
 
   resume(item: QueueItem): void {
-    if (item.task_id.startsWith(UPLOAD_PREFIX)) return;
+    if (item.task_id.startsWith(UPLOAD_TASK_PREFIX)) return;
     this.queueService.resumeTrack(item.task_id).subscribe();
   }
 
   remove(item: QueueItem, queue: 'karaoke' | 'processing'): void {
-    if (item.task_id.startsWith(UPLOAD_PREFIX)) return;
+    if (item.task_id.startsWith(UPLOAD_TASK_PREFIX)) return;
     if (queue === 'karaoke') {
       this.karaokeItems.update((items) => items.filter((i) => i.task_id !== item.task_id));
       this.queueService.removeKaraokeTrack(item.task_id).subscribe();
@@ -242,83 +401,102 @@ export class QueueSheet implements OnInit {
   }
 
   onFilesChosen(input: HTMLInputElement, folder = false): void {
-    if (input.files?.length) void this.addFiles(Array.from(input.files), this.browseTarget, folder);
+    if (input.files?.length) {
+      void this.importer.importFiles(Array.from(input.files), this.browseTarget, folder);
+    }
     input.value = '';
   }
 
-  async addFiles(files: File[], targetQueue: 'karaoke' | 'processing', folder = false): Promise<void> {
-    const priority = targetQueue === 'karaoke' ? 1 : 2;
-    const filtered = await filterImportFiles(files);
-    if (filtered.skipped.length) {
-      this.toast.show(`Skipped ${filtered.skipped.length} non-audio file${filtered.skipped.length === 1 ? '' : 's'}.`);
-    }
-    for (const { file, message } of filtered.errors) {
-      this.toast.error(`Could not inspect “${file.name}”: ${message}`);
-    }
-    const { matches, unmatchedLyrics } = matchImportFiles(filtered.files);
-    if (folder && !matches.length) this.toast.error('No audio files found in the selected folder.');
+  addFiles(files: File[], targetQueue: 'karaoke' | 'processing'): void {
+    void this.importer.importFiles(files, targetQueue, false);
+  }
 
-    const pending = matches.flatMap(({ audio: file, lyrics, ambiguous }) => {
-      if (ambiguous) {
-        this.toast.error(`Cannot match lyrics for “${file.name}”: multiple files have the same name.`);
-        return [];
+  private isPointerInsideKeepOpenZone(event: PointerEvent): boolean {
+    const shell = this.shellEl()?.nativeElement;
+    if (shell) {
+      const rect = shell.getBoundingClientRect();
+      if (
+        event.clientX >= rect.left - 8 &&
+        event.clientX <= window.innerWidth &&
+        event.clientY >= rect.top &&
+        event.clientY <= rect.bottom
+      ) {
+        return true;
       }
-      const temp = this.uploadPlaceholder(file, priority);
-      return [{ file, lyrics, temp }];
+    }
+    const target = event.target as Element | null;
+    return !!target?.closest(
+      '.cdk-overlay-pane:not(.kanta-tooltip-pane), [role="dialog"], .kanta-overlay-scrollbar-thumb',
+    );
+  }
+
+  private hasBlockingInteraction(): boolean {
+    if (this.scrollbar.dragging()) return true;
+    if (this.karaokeSection()?.drag.active() || this.processingSection()?.drag.active()) {
+      return true;
+    }
+    if (this.karaokeSection()?.marqueeBox() || this.processingSection()?.marqueeBox()) {
+      return true;
+    }
+    return !!document.querySelector(
+      '.kanta-popup-pane .popup-content:not(.leaving), .kanta-submenu-pane .submenu-flyout:not(.is-leaving), .cdk-overlay-pane [role="dialog"]',
+    );
+  }
+
+  private scheduleLeaveClose(delayMs: number): void {
+    if (this.leaveTimer) return;
+    this.leaveTimer = setTimeout(() => {
+      this.leaveTimer = null;
+      if (this.pinned() || this.layout.dragActive() || this.hasBlockingInteraction()) return;
+      this.focusInside.set(false);
+      const shell = this.shellEl()?.nativeElement;
+      const active = document.activeElement as HTMLElement | null;
+      if (shell && active && shell.contains(active)) {
+        active.blur();
+      }
+      this.layout.setQueueHovered(false);
+    }, delayMs);
+  }
+
+  private clearLeaveTimer(): void {
+    if (this.leaveTimer) {
+      clearTimeout(this.leaveTimer);
+      this.leaveTimer = null;
+    }
+  }
+
+  private scheduleIndicatorMeasure(): void {
+    if (this.measureFrame !== null) cancelAnimationFrame(this.measureFrame);
+    this.measureFrame = requestAnimationFrame(() => {
+      this.measureFrame = null;
+      this.measureIndicator(false);
     });
+  }
 
-    const placeholders = pending.map(({ temp }) => temp);
-    if (placeholders.length) {
-      this.uploads.update((list) => [...list, ...placeholders]);
-      if (priority === 1) {
-        this.karaokeItems.update((items) => [...items, ...placeholders]);
-      }
+  private measureIndicator(initial: boolean): void {
+    const buttons = this.tabButtons();
+    const activeId = this.effectiveTab();
+    const activeEl = buttons.find((ref) => ref.nativeElement.dataset['tab'] === activeId)?.nativeElement;
+    if (!activeEl) return;
+
+    this.indicatorLeft.set(activeEl.offsetLeft);
+    this.indicatorWidth.set(activeEl.offsetWidth);
+
+    if (initial && !this.indicatorReady()) {
+      requestAnimationFrame(() => this.indicatorReady.set(true));
     }
+  }
 
-    from(pending)
-      .pipe(
-        mergeMap(
-          ({ file, lyrics, temp }) =>
-            this.queueService.addTrack(file, priority, lyrics).pipe(
-              tap(({ item, skipped }) => {
-                if (skipped || !item) {
-                  this.uploads.update((list) => list.filter((entry) => entry !== temp));
-                  this.karaokeItems.update((items) => items.filter((entry) => entry !== temp));
-                  this.toast.show(
-                    skipped === 'already_queued'
-                      ? `Skipped “${file.name}”; it is already queued.`
-                      : `Skipped “${file.name}”; it is already in the library.`,
-                  );
-                  return;
-                }
-                this.uploads.update((list) => list.map((entry) => (entry === temp ? item : entry)));
-                if (priority === 1) {
-                  this.karaokeItems.update((items) =>
-                    items.map((entry) => (entry === temp ? item : entry)),
-                  );
-                }
-              }),
-              catchError((error: unknown) => {
-                const detail =
-                  error instanceof HttpErrorResponse && typeof error.error?.detail === 'string'
-                    ? ` ${error.error.detail}`
-                    : '';
-                this.toast.error(`Could not add “${file.name}” to the queue.${detail}`);
-                this.uploads.update((list) => list.filter((entry) => entry !== temp));
-                this.karaokeItems.update((items) => items.filter((entry) => entry !== temp));
-                return EMPTY;
-              }),
-            ),
-          3,
-        ),
-      )
-      .subscribe();
+  private lockReorder(): void {
+    this.isReordering = true;
+    if (this.reorderLockTimer) clearTimeout(this.reorderLockTimer);
+  }
 
-    if (!folder) {
-      for (const lyrics of unmatchedLyrics) {
-        this.toast.error(`No matching audio selected for “${lyrics.name}”.`);
-      }
-    }
+  private unlockReorder(delayMs = 0): void {
+    if (this.reorderLockTimer) clearTimeout(this.reorderLockTimer);
+    this.reorderLockTimer = setTimeout(() => {
+      this.isReordering = false;
+    }, delayMs);
   }
 
   private announceCompleted(items: QueueItem[]): void {
@@ -329,25 +507,5 @@ export class QueueSheet implements OnInit {
       }
       this.lastStatus.set(item.task_id, item.status);
     }
-  }
-
-  private uploadPlaceholder(file: File, priority: 1 | 2): QueueItem {
-    const name = file.name.replace(/\.[^/.]+$/, '');
-    return {
-      task_id: `${UPLOAD_PREFIX}${++this.tempCounter}`,
-      file_path: '',
-      raw_title: name,
-      raw_artist: 'Uploading…',
-      raw_album: '',
-      title: name,
-      artist: 'Uploading…',
-      album: '',
-      priority,
-      status: 'pending',
-      progress: 0,
-      step: 'Uploading…',
-      position: 0,
-      cover_url: null,
-    };
   }
 }

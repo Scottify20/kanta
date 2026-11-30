@@ -4,13 +4,6 @@ export interface ExplorerClickResult {
   activate: boolean;
 }
 
-/**
- * Windows Explorer selection rules:
- * - Ctrl+click: toggle item, update anchor.
- * - Shift+click: select contiguous range [anchor..clicked], keep anchor fixed.
- * - Ctrl+Shift+click: add contiguous range [anchor..clicked] to existing selection, keep anchor fixed.
- * - Plain click: either select only the clicked item ('select-only') or clear multi-selection & activate ('clear-and-activate').
- */
 export function applyExplorerClick(
   orderedSelectableIds: readonly string[],
   clickedId: string,
@@ -69,33 +62,19 @@ export interface MarqueeTarget {
 }
 
 export interface MarqueeControllerOptions {
-  /** Positioned container that hosts the `.marquee-selection` overlay element. */
   getBoxHost: () => HTMLElement | null;
-  /** Element that actually scrolls vertically (may equal `getBoxHost`). */
   getScrollContainer: () => HTMLElement | null;
-  /** CSS selector for interactive/item elements that should NOT start a marquee drag. */
   ignoreSelector: string;
-  /** Return selectable items currently rendered in the DOM. */
   getTargets: () => MarqueeTarget[];
-  /** Current selection before marquee starts. */
+  /** Optional fast path for virtualized lists/grids (returns null to fall back to DOM targets). */
+  getIntersectingIds?: (box: MarqueeBox) => ReadonlySet<string> | null;
   getSelection: () => ReadonlySet<string>;
-  /** Apply updated selection during drag. */
   setSelection: (next: ReadonlySet<string>) => void;
-  /** Called when marquee starts (e.g., to clear selections in other panels). */
   onMarqueeStart?: () => void;
-  /** Called on a plain click (no drag, no Ctrl/Shift) on empty space/gaps. */
   onEmptyClick?: () => void;
-  /** Called whenever the visual marquee rectangle changes (or null when hidden). */
   onBoxChange: (box: MarqueeBox | null) => void;
 }
 
-/**
- * Windows Explorer-style marquee box controller:
- * Start dragging anywhere outside items (padding, margins, gaps) without holding Ctrl.
- * - Plain drag: replaces selection with intersecting items.
- * - Shift+drag: adds intersecting items to existing selection.
- * - Ctrl+drag: toggles intersecting items against initial selection.
- */
 export class MarqueeController {
   private pointerDown = false;
   private active = false;
@@ -179,22 +158,28 @@ export class MarqueeController {
     const top = Math.min(this.startHostY, curY);
     const width = Math.abs(curX - this.startHostX);
     const height = Math.abs(curY - this.startHostY);
-    const right = left + width;
-    const bottom = top + height;
+    const box: MarqueeBox = { left, top, width, height };
 
-    this.options.onBoxChange({ left, top, width, height });
+    this.options.onBoxChange(box);
 
-    const intersecting = new Set<string>();
-    for (const { id, element } of this.options.getTargets()) {
-      const r = element.getBoundingClientRect();
-      const itemLeft = r.left - hostRect.left + host.scrollLeft;
-      const itemTop = r.top - hostRect.top + host.scrollTop;
-      const itemRight = itemLeft + r.width;
-      const itemBottom = itemTop + r.height;
+    let intersecting = this.options.getIntersectingIds?.(box) ?? null;
 
-      if (left < itemRight && right > itemLeft && top < itemBottom && bottom > itemTop) {
-        intersecting.add(id);
+    if (!intersecting) {
+      const right = left + width;
+      const bottom = top + height;
+      const found = new Set<string>();
+      for (const { id, element } of this.options.getTargets()) {
+        const r = element.getBoundingClientRect();
+        const itemLeft = r.left - hostRect.left + host.scrollLeft;
+        const itemTop = r.top - hostRect.top + host.scrollTop;
+        const itemRight = itemLeft + r.width;
+        const itemBottom = itemTop + r.height;
+
+        if (left < itemRight && right > itemLeft && top < itemBottom && bottom > itemTop) {
+          found.add(id);
+        }
       }
+      intersecting = found;
     }
 
     if (this.mode === 'replace') {
@@ -204,7 +189,6 @@ export class MarqueeController {
       for (const id of intersecting) next.add(id);
       this.options.setSelection(next);
     } else {
-      // Ctrl+marquee: XOR toggle relative to selection at drag start (Windows Explorer behavior)
       const next = new Set(this.initialSelection);
       for (const id of intersecting) {
         if (next.has(id)) next.delete(id);

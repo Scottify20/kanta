@@ -3,7 +3,12 @@ import { Component, computed, inject, input, output, signal } from '@angular/cor
 import { parseLRC, parseTTMLContent } from '@braccato/parsers';
 import { LucideEye, LucideFileText, LucideRefreshCw, LucideTrash2, LucideUpload } from '@lucide/angular';
 import { Tooltip } from '../../../../shared/directives/tooltip';
-import { LyricsCandidate, SongManifest, SongsService } from '../../../../shared/services/songs.service';
+import {
+  LyricsCandidate,
+  LyricsFetchMode,
+  SongManifest,
+  SongsService,
+} from '../../../../shared/services/songs.service';
 import { stripLyricMetadata } from '../../../../shared/util/lyrics-metadata';
 
 @Component({
@@ -20,6 +25,7 @@ export class LyricsFilesPanel {
   readonly error = signal('');
   readonly searching = signal(false);
   readonly notFound = signal(false);
+  readonly fetchMode = signal<LyricsFetchMode>('auto');
   readonly candidate = signal<LyricsCandidate | null>(null);
   readonly previewing = signal(false);
   readonly previewLines = computed(() => {
@@ -41,7 +47,7 @@ export class LyricsFilesPanel {
     if (this.busy() || this.searching()) return;
     this.searching.set(true); this.error.set(''); this.notFound.set(false);
     this.candidate.set(null); this.previewing.set(false);
-    this.service.refetchSongLyrics(this.song()).subscribe({
+    this.service.refetchSongLyrics(this.song(), this.fetchMode()).subscribe({
       next: (result) => {
         this.searching.set(false);
         if (result.found) this.candidate.set(result); else this.notFound.set(true);

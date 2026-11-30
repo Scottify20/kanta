@@ -1,10 +1,13 @@
-import { Component, computed, input, output, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, input, output } from '@angular/core';
+import { LucideMinus, LucidePlus } from '@lucide/angular';
 import { NOTE_NAMES, midiToNote, noteToMidi } from '../../services/vocal-classification';
 
 @Component({
   selector: 'app-note-selector',
-  templateUrl: 'note-selector.html',
-  styleUrl: 'note-selector.scss',
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [LucideMinus, LucidePlus],
+  templateUrl: './note-selector.html',
+  styleUrl: './note-selector.scss',
 })
 export class NoteSelector {
   readonly midi = input<number | null>(null);

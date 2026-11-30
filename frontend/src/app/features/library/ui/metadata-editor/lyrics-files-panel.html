@@ -15,8 +15,18 @@
     <label class="choose-button">Choose file<input type="file" accept=".lrc,.ttml,.srt,.vtt" (change)="onPicked($event)" [disabled]="busy()" /></label>
   </div>
   <div class="refetch">
-    <button type="button" class="refetch-button" (click)="refetch()" [disabled]="busy() || searching()"><svg lucideRefreshCw [size]="16" [class.spinning]="searching()"></svg>{{ searching() ? 'Searching providers…' : 'Re-fetch lyrics' }}</button>
-    <span>Search the enabled providers again for better lyrics.</span>
+    <div class="refetch-controls">
+      <div class="mode-toggle" role="radiogroup" aria-label="Lyrics format to search">
+        <button type="button" role="radio" [attr.aria-checked]="fetchMode() === 'auto'" [class.active]="fetchMode() === 'auto'" (click)="fetchMode.set('auto')">Any</button>
+        <button type="button" role="radio" [attr.aria-checked]="fetchMode() === 'ttml'" [class.active]="fetchMode() === 'ttml'" (click)="fetchMode.set('ttml')">TTML</button>
+        <button type="button" role="radio" [attr.aria-checked]="fetchMode() === 'lrc'" [class.active]="fetchMode() === 'lrc'" (click)="fetchMode.set('lrc')">LRC</button>
+      </div>
+      <button type="button" class="refetch-button" (click)="refetch()" [disabled]="busy() || searching()">
+        <svg lucideRefreshCw [size]="16" [class.spinning]="searching()"></svg>
+        {{ searching() ? 'Searching providers…' : 'Re-fetch lyrics' }}
+      </button>
+    </div>
+    <span>Choose TTML (word-synced), LRC (line-synced), or Any to search enabled providers.</span>
   </div>
   @if (notFound()) { <p class="status-note">No lyrics were found by the enabled providers.</p> }
   @if (candidate(); as found) {

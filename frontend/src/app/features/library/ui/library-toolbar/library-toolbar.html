@@ -1,86 +1,223 @@
-<div class="tabs" role="tablist" aria-label="Library sections">
-  @for (item of tabs; track item.id) {
-    <button
-      type="button"
-      role="tab"
-      [class.active]="tab() === item.id"
-      [attr.aria-selected]="tab() === item.id"
-      (click)="tab.set(item.id)"
-    >
-      {{ item.label }}
-    </button>
-  }
-</div>
+<div class="toolbar-primary">
+  <div #tabsEl class="tabs" role="tablist" aria-label="Catalog sections">
+    @if (indicatorWidth() > 0) {
+      <span
+        class="tab-indicator"
+        [class.animate]="indicatorReady()"
+        [style.width.px]="indicatorWidth()"
+        [style.transform]="'translate3d(' + indicatorLeft() + 'px, 0, 0)'"
+        aria-hidden="true"
+      ></span>
+    }
 
-<div class="controls">
-  @if (tab() === 'playlists') {
-    <button class="icon" type="button" appTooltip="New playlist" aria-label="New playlist" (click)="createPlaylist.emit()">
-      <svg lucidePlus [size]="18"></svg>
-    </button>
-  }
-  @if (tab() === 'songs') {
-    @if (fitProfiles().length) {
-      <app-popup-panel popupId="library-fit-singer" group="library-toolbar" placement="below" [closeOnContentClick]="true" label="Choose singer for song fit">
-        <button popup-trigger class="sort fit-profile" type="button">
-          <span>
-            @if (fitSinger(); as singer) { Fit for: {{ singer.name }} }
-            @else { Choose singer }
-          </span>
-          <svg lucideChevronDown [size]="16"></svg>
-        </button>
-        <div popup-content class="sort-list fit-profile-list" role="menu">
-            <button type="button" role="menuitemradio" [attr.aria-checked]="fitSinger()?.id === null"
-              [class.active]="!fitSinger()" (click)="this.party?.clearSingerforFitSortingId()">
-              <i [style.background]="'gray'">X</i>
-              <span>None</span>
+      @for (item of tabs; track item.id) {
+      <button
+        #tabBtn
+        type="button"
+        role="tab"
+        [class.active]="tab() === item.id"
+        [attr.aria-selected]="tab() === item.id"
+        (click)="tab.set(item.id)"
+        (dblclick)="tabDoubleClick.emit(item.id)"
+      >
+        <span>{{ item.label }}</span>
+      </button>
+    }
+  </div>
+
+  <div class="controls">
+    @if (tab() === 'playlists' && showNewPlaylist()) {
+      <button class="action-pill primary" type="button" (click)="createPlaylist.emit()">
+        <svg lucidePlus [size]="18" aria-hidden="true"></svg>
+        <span>New playlist</span>
+      </button>
+    }
+
+    @if (tab() === 'songs') {
+      @if (fitProfiles().length) {
+        <div class="pill-group" [class.is-active]="!!fitSinger()">
+          <app-popup-panel
+            popupId="library-fit-singer"
+            group="library-toolbar"
+            placement="below"
+            [closeOnContentClick]="true"
+            label="Voice fit singer"
+          >
+            <button
+              popup-trigger
+              class="control-pill fit-trigger"
+              type="button"
+              [class.active]="!!fitSinger()"
+            >
+              @if (fitSinger(); as singer) {
+                <i class="singer-dot" [style.background]="singer.accentColor">{{ singer.initials }}</i>
+                <span class="pill-value">{{ singer.name }}</span>
+              } @else {
+                <svg class="pill-icon" lucideMic [size]="17" aria-hidden="true"></svg>
+                <span class="pill-value">Voice fit</span>
+              }
+              <svg class="chevron" lucideChevronDown [size]="16" aria-hidden="true"></svg>
             </button>
-          @for (profile of fitProfiles(); track profile.id) {
-            <button type="button" role="menuitemradio" [attr.aria-checked]="fitSinger()?.id === profile.id"
-              [class.active]="fitSinger()?.id === profile.id && fitSinger()?.id !== null" (click)="selectSinger(profile)">
-              <i [style.background]="profile.accentColor">{{ profile.initials }}</i>
-              <span>{{ profile.name }}</span>
-              <small>{{ profile.minNote && profile.maxNote ? profile.minNote + '–' + profile.maxNote : 'Uncalibrated' }}</small>
+
+            <div popup-content class="menu-list fit-profile-list" role="menu">
+              <div class="menu-section-header">
+                <strong>Voice fit</strong>
+                <small>Show key matches for a singer</small>
+              </div>
+              @for (profile of fitProfiles(); track profile.id) {
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  [attr.aria-checked]="fitSinger()?.id === profile.id"
+                  [class.active]="fitSinger()?.id === profile.id"
+                  (click)="selectSinger(profile)"
+                >
+                  <i [style.background]="profile.accentColor">{{ profile.initials }}</i>
+                  <span class="menu-item-copy">
+                    <span class="menu-item-label">{{ profile.name }}</span>
+                    <small class="menu-item-hint">
+                      {{ profile.minNote && profile.maxNote ? profile.minNote + '–' + profile.maxNote : 'Not calibrated' }}
+                    </small>
+                  </span>
+                  @if (fitSinger()?.id === profile.id) {
+                    <svg class="menu-check" lucideCheck [size]="16" aria-hidden="true"></svg>
+                  }
+                </button>
+              }
+            </div>
+          </app-popup-panel>
+
+          @if (fitSinger()) {
+            <button
+              type="button"
+              class="pill-clear"
+              appTooltip="Clear voice fit"
+              aria-label="Clear voice fit singer"
+              (click)="clearSinger($event)"
+            >
+              <svg lucideX [size]="15" aria-hidden="true"></svg>
             </button>
           }
         </div>
-      </app-popup-panel>
+      }
+
+      <div class="pill-group" [class.is-active]="lyricsFilter() !== 'all'">
+        <app-popup-panel
+          popupId="library-filter"
+          group="library-toolbar"
+          placement="below"
+          [closeOnContentClick]="true"
+          label="Lyrics filter"
+        >
+          <button popup-trigger class="control-pill" type="button">
+            <svg class="pill-icon" lucideCaptions [size]="17" aria-hidden="true"></svg>
+            <span class="pill-label">Lyrics</span>
+            <span class="pill-value">{{ filterLabel() }}</span>
+            <svg class="chevron" lucideChevronDown [size]="16" aria-hidden="true"></svg>
+          </button>
+
+          <div popup-content class="menu-list filter-menu-list" role="menu">
+            <div class="menu-section-header">
+              <strong>Lyrics</strong>
+            </div>
+            @for (option of lyricsFilters; track option.value) {
+              <button
+                type="button"
+                role="menuitemradio"
+                [attr.aria-checked]="lyricsFilter() === option.value"
+                [class.active]="lyricsFilter() === option.value"
+                (click)="selectFilter(option.value)"
+              >
+                <span class="menu-item-copy">
+                  <span class="menu-item-label">{{ option.label }}</span>
+                  <small class="menu-item-hint">{{ option.hint }}</small>
+                </span>
+                @if (lyricsFilter() === option.value) {
+                  <svg class="menu-check" lucideCheck [size]="16" aria-hidden="true"></svg>
+                }
+              </button>
+            }
+          </div>
+        </app-popup-panel>
+
+        @if (lyricsFilter() !== 'all') {
+          <button
+            type="button"
+            class="pill-clear"
+            appTooltip="Clear lyrics filter"
+            aria-label="Clear lyrics filter"
+            (click)="clearFilter($event)"
+          >
+            <svg lucideX [size]="15" aria-hidden="true"></svg>
+          </button>
+        }
+      </div>
     }
-    <app-popup-panel popupId="library-filter" group="library-toolbar" placement="below" [closeOnContentClick]="true" label="Song filters">
-      <button popup-trigger class="sort filter" type="button" [class.active]="lyricsFilter() !== 'all'">
-        <span>Filter: {{ filterLabel() }}</span>
-        <svg lucideChevronDown [size]="16"></svg>
+
+    <app-popup-panel
+      popupId="library-sort"
+      group="library-toolbar"
+      placement="below"
+      [closeOnContentClick]="true"
+      label="Sort order"
+    >
+      <button popup-trigger class="control-pill" type="button">
+        <svg class="pill-icon" lucideArrowUpDown [size]="16" aria-hidden="true"></svg>
+        <span class="pill-label">Sort</span>
+        <span class="pill-value">{{ sortLabel() }}</span>
+        <svg class="chevron" lucideChevronDown [size]="16" aria-hidden="true"></svg>
       </button>
-      <div popup-content class="sort-list" role="group" aria-label="Song filters">
-        @for (option of lyricsFilters; track option.value) {
-          <button type="button" [class.active]="lyricsFilter() === option.value" [attr.aria-pressed]="lyricsFilter() === option.value" (click)="selectFilter(option.value)">
-            {{ option.label }}
+      <div popup-content class="menu-list" role="menu">
+        <div class="menu-section-header">
+          <strong>Sort by</strong>
+        </div>
+        @for (mode of sortModes(); track mode) {
+          <button
+            type="button"
+            role="menuitemradio"
+            [attr.aria-checked]="sort() === mode"
+            [class.active]="sort() === mode"
+            (click)="sort.set(mode)"
+          >
+            <span class="menu-item-label">{{ labelOf(mode) }}</span>
+            @if (sort() === mode) {
+              <svg class="menu-check" lucideCheck [size]="16" aria-hidden="true"></svg>
+            }
           </button>
         }
       </div>
     </app-popup-panel>
-  }
-  <app-popup-panel popupId="library-sort" group="library-toolbar" placement="below" [closeOnContentClick]="true" label="Sort">
-    <button popup-trigger class="sort" type="button">
-      <span>Sort by: {{ sortLabel() }}</span>
-      <svg lucideChevronDown [size]="16"></svg>
-    </button>
-    <div popup-content class="sort-list" role="menu">
-      @for (mode of sortModes(); track mode) {
-        <button type="button" role="menuitemradio" [attr.aria-checked]="sort() === mode" [class.active]="sort() === mode" (click)="sort.set(mode)">
-          {{ labelOf(mode) }}
-        </button>
-      }
-    </div>
-  </app-popup-panel>
 
-  @if (showLayoutToggle()) {
-    <div class="layout-toggle">
-      <button type="button" class="icon" [class.active]="layout() === 'grid'" appTooltip="Grid view" aria-label="Grid view" (click)="layout.set('grid')">
-        <svg lucideLayoutGrid [size]="18"></svg>
-      </button>
-      <button type="button" class="icon" [class.active]="layout() === 'list'" appTooltip="List view" aria-label="List view" (click)="layout.set('list')">
-        <svg lucideList [size]="18"></svg>
-      </button>
-    </div>
-  }
+    @if (showLayoutToggle()) {
+      <div class="layout-toggle" role="group" aria-label="View layout">
+        <span
+          class="layout-indicator"
+          [class.is-list]="layout() === 'list'"
+          aria-hidden="true"
+        ></span>
+        <button
+          type="button"
+          class="layout-btn"
+          [class.active]="layout() === 'grid'"
+          [attr.aria-pressed]="layout() === 'grid'"
+          appTooltip="Grid view"
+          aria-label="Grid view"
+          (click)="layout.set('grid')"
+        >
+          <svg lucideLayoutGrid [size]="19" aria-hidden="true"></svg>
+        </button>
+        <button
+          type="button"
+          class="layout-btn"
+          [class.active]="layout() === 'list'"
+          [attr.aria-pressed]="layout() === 'list'"
+          appTooltip="List view"
+          aria-label="List view"
+          (click)="layout.set('list')"
+        >
+          <svg lucideList [size]="19" aria-hidden="true"></svg>
+        </button>
+      </div>
+    }
+  </div>
 </div>

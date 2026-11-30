@@ -1,259 +1,151 @@
-@if (active()) {
 <div
   class="container"
-  [style.--color-accent]="lyricsColors.automatic()[0]"
+  [class.is-fullscreen]="isFullScreen()"
+  [class.is-collapsed]="trackAreaCollapsed()"
+  [style.--color-accent]="controller.accentColor()"
 >
-  <header class="topbar">
-    <button
-      class="circle-button"
-      type="button"
-      aria-label="Open menu"
-      appTooltip="Menu" tooltipPosition="below"
-      [attr.aria-expanded]="layout.sidebarOpen()"
-      (click)="layout.toggleSidebar()"
+   <header class="topbar">
+    <div
+      class="topbar-search-zone"
+      [class.is-active]="!isFullScreen() || searchActive() || !controller.hasTrack()"
     >
-      <svg lucideMenu [size]="20"></svg>
-    </button>
-    <app-search-bar class="topbar-search" />
+      <app-search-bar class="topbar-search" />
+    </div>
 
-    @defer (on idle) {
-      <app-party-header-strip
-        [queuePreview]="queuePreview()"
-        [playing]="audioPlayer.isPlaying()"
-        [currentTime]="audioPlayer.currentTime()"
-        [duration]="audioPlayer.duration()"
-      />
-    }
-
-    <button
-      class="circle-button queue-toggle"
-      type="button"
-      aria-label="Toggle queue"
-      appTooltip="Queue" tooltipPosition="below"
-      [attr.aria-expanded]="layout.queueOpen()"
-      (click)="layout.toggleQueue()"
-    >
-      <svg lucideListMusic [size]="20"></svg>
-    </button>
+    <app-party-header-strip
+      [active]="active()"
+      [queuePreview]="controller.queuePreview()"
+      [upNextActive]="controller.upNextWindowActive()"
+      (announcementOrigin)="onAnnouncementOrigin($event)"
+      (trackSelected)="controller.selectTrack($event.item, $event.originRect)"
+    />
   </header>
 
   <main
     class="now-playing-content"
     [class.fullscreen]="isFullScreen()"
     [class.collapsed]="trackAreaCollapsed()"
+    [class.is-empty]="!controller.hasTrack()"
   >
-    <app-lyrics-stage
-      [coverUrl]="coverUrl()"
-      [coverAlt]="selectedTrack()?.raw_title ?? selectedManifest()?.title ?? 'Current album cover'"
-      [lyrics]="lyricsService.lyrics()"
-      [songKey]="selectedTrack()?.task_id ?? selectedManifest()?.title ?? ''"
-      [currentTime]="lyricsTimeSeconds()"
-      [playing]="audioPlayer.isPlaying()"
-      [fullscreen]="isFullScreen()"
-      [collapsed]="trackAreaCollapsed()"
-      [effectiveSemitones]="audioPlayer.effectiveSemitones()"
-      (lyricClick)="onLyricClick($event)"
-    />
-
-    <section
-      class="track-area"
-      [class.fullscreen]="isFullScreen()"
-      [class.collapsed]="trackAreaCollapsed()"
-      (mouseenter)="onTrackAreaMouseEnter()"
-      (mouseleave)="onTrackAreaMouseLeave()"
-      aria-label="Now playing"
-    >
-      <!-- Timeline -->
-      @if (selectedTrackProcessing()) {
-        <div class="player-processing" role="status" aria-live="polite">
-          <span class="player-loading-indicator" aria-hidden="true"></span>
-          <span class="processing-step">
-            @if (selectedTrackPaused()) {
-              Processing paused
-            } @else if (selectedTrack()?.status === 'pending') {
-              Waiting for processing
-            } @else if (selectedTrack()?.status === 'paused') {
-              Processing paused
-            } @else if (selectedTrack()?.status === 'cancelling') {
-              Cancelling
-            } @else {
-              {{ selectedTrack()?.step }}
-            }
-          </span>
-          <span class="processing-progress">{{ selectedTrack()?.progress }}%</span>
-        </div>
-      } @else {
-        <div class="timeline" (mouseenter)="revealTrackArea()" (focusin)="revealTrackArea()">
-          <span class="time-label">{{ formatTime(audioPlayer.currentTime()) }}</span>
-          <div
-            class="progress-track"
-            role="slider"
-            tabindex="0"
-            aria-label="Seek through track"
-            [attr.aria-valuemin]="0"
-            [attr.aria-valuemax]="audioPlayer.duration()"
-            [attr.aria-valuenow]="audioPlayer.currentTime()"
-            (pointerdown)="startSeek($event)"
-            (pointermove)="updateSeek($event)"
-            (pointerup)="finishSeek($event)"
-            (pointercancel)="finishSeek($event)"
-            (keydown)="seekByKeyboard($event)"
-          >
-            <span [style.width.%]="timelineProgressPercent()"></span>
-          </div>
-          <span class="time-label">{{ formatTime(audioPlayer.duration()) }}</span>
-        </div>
-      }
-
-      <div class="track-footer-wrap">
-      <div class="track-footer" [class.fullscreen]="isFullScreen()">
-        <!-- Track details -->
-        <div class="track-details">
-          <h1 class="track-title">
-            {{ selectedTrack()?.raw_title ?? selectedManifest()?.display_title ?? selectedManifest()?.title ?? 'No track selected' }}
-          </h1>
-          <p class="track-artist-album">
-            @let artistName =
-              selectedTrack()?.raw_artist ??
-              selectedManifest()?.display_artist ??
-              selectedManifest()?.artist;
-            @let albumName =
-              selectedTrack()?.raw_album ?? selectedManifest()?.display_album ?? selectedManifest()?.album;
-            @if (artistName && currentSong()) {
-              <button type="button" class="track-link" (click)="openInLibrary('go-artist')">{{ artistName }}</button>
-            } @else {
-              {{ artistName ?? 'Drop a song into the queue' }}
-            }
-            @if (albumName) {
-              <span>•</span>
-              @if (currentSong()) {
-                <button type="button" class="track-link" (click)="openInLibrary('go-album')">{{ albumName }}</button>
-              } @else {
-                {{ albumName }}
-              }
-            }
-          </p>
+    @if (controller.hasTrack()) {
+      @let activeIntro = controller.announcement();
+      <div class="stage-viewport">
+        <div
+          class="stage-underlay"
+          [class.is-obscured]="!!activeIntro && !activeIntro.exiting"
+          [class.is-revealing]="!!activeIntro?.exiting"
+          [attr.inert]="activeIntro ? '' : null"
+        >
+          <app-lyrics-stage
+            [coverUrl]="controller.coverUrl()"
+            [coverAlt]="controller.selectedTrack()?.raw_title ?? controller.selectedManifest()?.title ?? 'Current album cover'"
+            [lyrics]="controller.lyricsService.lyrics()"
+            [lyricsLoading]="controller.lyricsService.isLoading() || controller.preparingTrack()"
+            [processing]="controller.selectedTrackProcessing()"
+            [processingProgress]="controller.selectedTrack()?.progress ?? 0"
+            [hideArt]="!!activeIntro"
+            [songKey]="controller.selectedTrack()?.task_id ?? controller.selectedManifest()?.title ?? ''"
+            [currentTime]="controller.lyricsTimeSeconds()"
+            [playing]="active() && controller.audioPlayer.isPlaying()"
+            [fullscreen]="isFullScreen()"
+            [collapsed]="trackAreaCollapsed()"
+            [effectiveSemitones]="controller.audioPlayer.effectiveSemitones()"
+            (lyricSeek)="controller.seekToLyric($event)"
+          />
         </div>
 
-        <!-- Music Playback Controls -->
-        <div class="transport-controls">
-          <button
-            class="circle-button"
-            type="button"
-            aria-label="Previous track"
-            appTooltip="Previous"
-            [disabled]="!hasPrevious()"
-            (click)="playPrevious()"
-          >
-            <svg lucideChevronLeft [size]="21"></svg>
-          </button>
-          <button
-            class="circle-button play-button"
-            type="button"
-            (click)="togglePlayback()"
-            [disabled]="selectedTrackProcessing() || (!selectedTrack() && !selectedManifest())"
-            [attr.aria-label]="
-              selectedTrackProcessing()
-                ? selectedTrackPaused()
-                  ? 'Processing paused'
-                  : 'Processing ' + (selectedTrack()?.progress ?? 0) + ' percent'
-                : audioPlayer.isPlaying()
-                  ? 'Pause'
-                  : 'Play'
-            "
-          >
-            @if (selectedTrackProcessing()) {
-              <span
-                class="player-progress-ring"
-                [style.--progress]="(selectedTrack()?.progress ?? 0) + '%'"
-                aria-hidden="true"
-              ></span>
-              @if (selectedTrackPaused()) {
-                <svg lucidePause [size]="20"></svg>
-              } @else {
-                <span class="player-loading-indicator" aria-hidden="true"></span>
-              }
-            } @else if (audioPlayer.isPlaying()) {
-              <svg lucidePause [size]="28"></svg>
-            } @else {
-              <svg lucidePlay [size]="28"></svg>
-            }
-          </button>
-          <button
-            class="circle-button"
-            type="button"
-            aria-label="Next track"
-            appTooltip="Next"
-            [disabled]="!hasNext()"
-            (click)="playNext()"
-          >
-            <svg lucideChevronRight [size]="21"></svg>
-          </button>
-        </div>
-
-        <!-- Action Buttons and Volume Control-->
-        <div class="track-actions">
-          <app-popup-panel popupId="add-to-playlist" label="Add to playlist" [closeOnContentClick]="true">
-            <button
-              popup-trigger
-              class="circle-button"
-              type="button"
-              aria-label="Add to playlist"
-              appTooltip="Add to playlist"
-              [disabled]="!currentSong()"
-              (click)="playlistsService.refresh()"
+        @if (active()) {
+          @if (activeIntro; as intro) {
+            <section
+              #announcementCard
+              class="song-announcement"
+              [class.is-exiting]="intro.exiting"
+              role="status"
+              aria-live="polite"
+              (click)="controller.skipAnnouncement()"
             >
-              <svg lucideListPlus [size]="18"></svg>
-            </button>
-            <app-playlist-picker
-              popup-content
-              [playlists]="playlistsService.playlists()"
-              (pick)="addToPlaylist($event)"
-              (create)="addToNewPlaylist($event)"
-            />
-          </app-popup-panel>
-          <app-lyrics-size-control />
-          @if (selectedManifest() && lyricsService.lyrics()) {
-            <app-lyrics-timing-control
-              [offsetMs]="lyricsOffsetMs()"
-              [maxOffsetMs]="maxOffsetMs()"
-              (adjust)="adjustLyricsOffset($event)"
-              (offsetChange)="updateLyricsOffset($event)"
-              (save)="saveLyricsOffset()"
-              (reset)="resetLyricsOffset()"
-            />
+              <div #announcementArt class="announcement-art">
+                @if (intro.coverUrl; as cover) {
+                  <img [src]="cover" [alt]="intro.title + ' cover'" decoding="async" />
+                } @else {
+                  <span class="announcement-art-fallback" aria-hidden="true">
+                    <svg lucideMusic [size]="44"></svg>
+                  </span>
+                }
+              </div>
+
+              <div class="announcement-copy">
+                <span #announcementEyebrow class="announcement-eyebrow">
+                  {{ intro.isDuet ? 'Duet · Up now' : 'Now singing' }}
+                </span>
+                <h2 #announcementTitle class="announcement-title">{{ intro.title }}</h2>
+                <p #announcementArtist class="announcement-artist">{{ intro.artist }}</p>
+
+                @if (intro.singers.length) {
+                  <div #announcementSingers class="announcement-singers">
+                    @for (singer of intro.singers; track singer.id) {
+                      <span class="announcement-singer-pill" [style.--singer-color]="singer.accentColor">
+                        <i class="announcement-avatar" [style.background]="singer.accentColor">
+                          @if (singer.avatar) {
+                            <img [src]="singer.avatar" alt="" />
+                          } @else {
+                            {{ singer.initials }}
+                          }
+                        </i>
+                        <span>{{ singer.name }}</span>
+                      </span>
+                    }
+                  </div>
+                }
+
+                <span
+                  #announcementProgress
+                  class="announcement-progress"
+                  [class.is-indeterminate]="!intro.durationMs || intro.durationMs <= 0"
+                  aria-hidden="true"
+                >
+                  <span #announcementProgressFill class="announcement-progress-fill"></span>
+                </span>
+              </div>
+            </section>
           }
-          <app-stem-volume-control />
-          @defer (on idle) {
-            <app-key-adjustment-control
-              [song]="currentSong()"
-            />
-          } @placeholder {
-            <button class="circle-button key-trigger-placeholder" type="button" aria-label="Adjust Key" title="Adjust Key">
-              <span aria-hidden="true">♭/♯</span>
-            </button>
-          }
-          <button
-            class="circle-button"
-            type="button"
-            aria-label="Full screen"
-            [appTooltip]="isFullScreen() ? 'Exit full screen (F)' : 'Full screen (F)'"
-            (click)="toggleFullScreen()"
-          >
-            @if (isFullScreen()) {
-              <svg lucideMinimize [size]="18"></svg>
-            } @else {
-              <svg lucideMaximize [size]="18"></svg>
-            }
+        }
+      </div>
+
+      <app-player-dock
+        [fullscreen]="isFullScreen()"
+        [collapsed]="trackAreaCollapsed()"
+        [announcing]="!!activeIntro"
+        [(seeking)]="isSeeking"
+        (dockEnter)="onDockEnter()"
+        (dockLeave)="onDockLeave()"
+        (revealRequested)="revealDock()"
+        (toggleFullscreen)="toggleFullScreen()"
+      />
+    } @else {
+      <section class="empty-stage" aria-label="No song playing">
+        <span class="empty-emblem" aria-hidden="true">
+          <svg lucideDisc3 [size]="34"></svg>
+        </span>
+        <h1>Ready to sing</h1>
+        <p>Choose a song from your catalog, or drag audio files to the right edge to queue them.</p>
+        <div class="empty-actions">
+          <a class="cta-primary" routerLink="/library">Browse catalog</a>
+          <button type="button" class="cta-secondary" (click)="layout.openQueue(false)">
+            <svg lucideListMusic [size]="17"></svg>
+            <span>Open queue</span>
           </button>
         </div>
-      </div>
-      </div>
-    </section>
+      </section>
+    }
   </main>
 
-  @if (playbackError()) {
-    <p class="playback-error" role="alert">{{ playbackError() }}</p>
+  @if (controller.playbackError(); as err) {
+    <div class="playback-error" role="alert">
+      <span>{{ err }}</span>
+      <button type="button" aria-label="Dismiss error" (click)="controller.dismissError()">
+        <svg lucideX [size]="15"></svg>
+      </button>
+    </div>
   }
 </div>
-}

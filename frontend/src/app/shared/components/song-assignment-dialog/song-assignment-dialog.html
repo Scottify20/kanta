@@ -7,58 +7,80 @@
 >
   @if (!headerMode()) {
     <header class="dialog-header">
-      <div class="header-titles">
-        <span class="dialog-category">{{ isDuet() ? 'Assign Duet' : 'Assign Singer' }}</span>
-        <h2 class="track-name">{{ song().display_title || song().title }}</h2>
-        <span class="track-artist">{{ song().display_artist || song().artist }}</span>
+      <div class="header-top-row">
+        <span class="dialog-category">{{ isDuet() ? 'Duet lineup' : 'Who’s singing?' }}</span>
+        @if (batchTotal() > 1) {
+          <span class="batch-progress-tag" [attr.title]="batchRemaining() + ' remaining'">
+            Song {{ batchIndex() }} of {{ batchTotal() }}
+          </span>
+        }
       </div>
 
-      <div class="header-right">
-        @if (batchTotal() > 1) {
-          <div class="batch-progress-tag" [attr.title]="batchRemaining() + ' remaining'">
-            <span class="progress-counts">{{ batchIndex() }}/{{ batchTotal() }}</span>
-          </div>
-        }
-        <button
-          type="button"
-          class="btn-confirm-icon"
-          aria-label="Confirm assignment"
-          title="Confirm"
-          (click)="confirm()"
-        >
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <polyline points="20 6 9 17 4 12" />
-          </svg>
-        </button>
+      <div class="track-header-row">
+        <span class="track-cover" aria-hidden="true">
+          @if (coverUrl(); as cover) {
+            <img [src]="cover" alt="" decoding="async" />
+          } @else {
+            <span class="track-cover-fallback">
+              <svg lucideMusic [size]="20"></svg>
+            </span>
+          }
+        </span>
+
+        <div class="track-meta">
+          <h2 class="track-name">{{ song().display_title || song().title }}</h2>
+          <span class="track-artist">{{ song().display_artist || song().artist }}</span>
+        </div>
       </div>
     </header>
-  }
-
-  <div class="dialog-body">
-    @if (isDuet()) {
-      <div class="duet-toolbar">
-        <span class="toolbar-title">Duet Parts</span>
+  } @else {
+    <div class="popover-header">
+      <span class="dialog-category">{{ isDuet() ? 'Duet lineup' : 'Current singer' }}</span>
+      @if (isDuet()) {
         <button
           type="button"
-          class="swap-icon-btn"
+          class="swap-pill-btn"
+          [class.is-spinning]="swapSpinning()"
           [disabled]="!primarySingerId() && !secondarySingerId()"
           aria-label="Swap duet parts"
-          title="Swap parts"
           (click)="swapParts()"
         >
-          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M7 16V4m0 0-3 3m3-3 3 3" />
             <path d="M17 8v12m0 0 3-3m-3 3-3-3" />
           </svg>
+          <span>Swap</span>
+        </button>
+      }
+    </div>
+  }
+
+  <div class="dialog-body">
+    @if (isDuet() && !headerMode()) {
+      <div class="duet-toolbar">
+        <span class="toolbar-hint">Pick singers for each vocal part</span>
+        <button
+          type="button"
+          class="swap-pill-btn"
+          [class.is-spinning]="swapSpinning()"
+          [disabled]="!primarySingerId() && !secondarySingerId()"
+          aria-label="Swap duet parts"
+          (click)="swapParts()"
+        >
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M7 16V4m0 0-3 3m3-3 3 3" />
+            <path d="M17 8v12m0 0 3-3m-3 3-3-3" />
+          </svg>
+          <span>Swap parts</span>
         </button>
       </div>
     }
 
-    <!-- Part 1 (Lead) -->
+    <!-- Part 1 (Lead) / Solo Singer -->
     <div class="singer-slot" [class.highlighted]="highlightedPart() === 'primary'">
       <div class="slot-title-row">
-        <span>
-          {{ isDuet() ? 'Part 1 (Lead)' : 'Singer' }}
+        <span class="slot-label">
+          {{ isDuet() ? 'Part 1 · Lead' : 'Singer' }}
           @if (highlightedPart() === 'primary') {
             <em class="auto-fit-tag">Auto-fit</em>
           }
@@ -76,13 +98,13 @@
             [class.selected]="primarySingerId() === null"
             (click)="selectSinger(null, 'primary')"
           >
-            <i class="chip-avatar unassigned">—</i>
-            <span class="chip-name">Unassigned</span>
-            @if (primarySingerId() === null) {
-              <svg class="chip-check" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <polyline points="20 6 9 17 4 12" />
-              </svg>
-            }
+            <i class="chip-avatar unassigned">–</i>
+            <span class="chip-name">Anyone</span>
+            <span class="chip-check-slot" aria-hidden="true">
+              <span class="chip-check-inner">
+                <svg class="chip-check" lucideCheck [size]="15"></svg>
+              </span>
+            </span>
           </button>
         }
 
@@ -96,11 +118,11 @@
           >
             <i class="chip-avatar" [style.background]="singer.accentColor">{{ singerInitial(singer) }}</i>
             <span class="chip-name">{{ singer.name }}</span>
-            @if (primarySingerId() === singer.id) {
-              <svg class="chip-check" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <polyline points="20 6 9 17 4 12" />
-              </svg>
-            }
+            <span class="chip-check-slot" aria-hidden="true">
+              <span class="chip-check-inner">
+                <svg class="chip-check" lucideCheck [size]="15"></svg>
+              </span>
+            </span>
           </button>
         }
       </div>
@@ -110,8 +132,8 @@
     @if (isDuet()) {
       <div class="singer-slot" [class.highlighted]="highlightedPart() === 'secondary'">
         <div class="slot-title-row">
-          <span>
-            Part 2 (Partner)
+          <span class="slot-label">
+            Part 2 · Partner
             @if (highlightedPart() === 'secondary') {
               <em class="auto-fit-tag">Auto-fit</em>
             }
@@ -129,13 +151,13 @@
               [class.selected]="secondarySingerId() === null"
               (click)="selectSinger(null, 'secondary')"
             >
-              <i class="chip-avatar unassigned">—</i>
-              <span class="chip-name">Solo only</span>
-              @if (secondarySingerId() === null) {
-                <svg class="chip-check" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <polyline points="20 6 9 17 4 12" />
-                </svg>
-              }
+              <i class="chip-avatar unassigned">–</i>
+              <span class="chip-name">Sing solo</span>
+              <span class="chip-check-slot" aria-hidden="true">
+                <span class="chip-check-inner">
+                  <svg class="chip-check" lucideCheck [size]="15"></svg>
+                </span>
+              </span>
             </button>
           }
 
@@ -149,93 +171,107 @@
             >
               <i class="chip-avatar" [style.background]="singer.accentColor">{{ singerInitial(singer) }}</i>
               <span class="chip-name">{{ singer.name }}</span>
-              @if (secondarySingerId() === singer.id) {
-                <svg class="chip-check" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <polyline points="20 6 9 17 4 12" />
-                </svg>
-              }
+              <span class="chip-check-slot" aria-hidden="true">
+                <span class="chip-check-inner">
+                  <svg class="chip-check" lucideCheck [size]="15"></svg>
+                </span>
+              </span>
             </button>
           }
         </div>
       </div>
     }
 
-    <!-- Collapsible Duet Key Gap / Conflict Resolution -->
+    <!-- Collapsible Duet Key Conflict Resolution -->
     @if (hasVocalConflict()) {
       <div class="conflict-resolution-box" [class.is-expanded]="conflictExpanded()">
         <button
           type="button"
           class="conflict-toggle"
+          data-keep-open
           [attr.aria-expanded]="conflictExpanded()"
           (click)="toggleConflictExpanded()"
         >
-          <span class="conflict-dot" aria-hidden="true"></span>
-          <span class="conflict-label">Key gap · {{ conflictDifference() }} ST</span>
+          <svg class="conflict-icon" lucideCircleAlert [size]="17"></svg>
+          <span class="conflict-label">Range gap · {{ conflictDifference() }} st</span>
           <span class="conflict-summary">{{ activeConflictSummary() }}</span>
-          <svg
-            class="conflict-chevron"
-            [class.rotated]="conflictExpanded()"
-            viewBox="0 0 24 24"
-            width="14"
-            height="14"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2.4"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            aria-hidden="true"
-          >
-            <polyline points="6 9 12 15 18 9" />
-          </svg>
+          <svg class="conflict-chevron" [class.rotated]="conflictExpanded()" lucideChevronDown [size]="16"></svg>
         </button>
 
-        @if (conflictExpanded()) {
-          <div class="conflict-choices">
-            @if (primarySinger(); as s1) {
+        <div class="conflict-collapse" [attr.aria-hidden]="!conflictExpanded()">
+          <div class="conflict-collapse-inner">
+            <p class="conflict-hint">Choose whose vocal range sets the key for this duet.</p>
+            <div class="conflict-choices">
+              @if (primarySinger(); as s1) {
+                <button
+                  type="button"
+                  class="choice-btn"
+                  data-keep-open
+                  [style.--choice-color]="s1.accentColor"
+                  [class.selected]="prioritySingerId() === s1.id"
+                  (click)="prioritizeSinger(s1.id)"
+                >
+                  <span class="choice-title">
+                    <i class="choice-dot" [style.background]="s1.accentColor"></i>
+                    {{ s1.name }}
+                  </span>
+                  <small>{{ s1ShiftLabel() }}</small>
+                </button>
+              }
+              @if (secondarySinger(); as s2) {
+                <button
+                  type="button"
+                  class="choice-btn"
+                  data-keep-open
+                  [style.--choice-color]="s2.accentColor"
+                  [class.selected]="prioritySingerId() === s2.id"
+                  (click)="prioritizeSinger(s2.id)"
+                >
+                  <span class="choice-title">
+                    <i class="choice-dot" [style.background]="s2.accentColor"></i>
+                    {{ s2.name }}
+                  </span>
+                  <small>{{ s2ShiftLabel() }}</small>
+                </button>
+              }
               <button
                 type="button"
                 class="choice-btn"
-                [style.--choice-color]="s1.accentColor"
-                [class.selected]="prioritySingerId() === s1.id"
-                (click)="prioritizeSinger(s1.id)"
+                data-keep-open
+                [class.selected]="prioritySingerId() === null"
+                (click)="prioritizeSinger(null)"
               >
-                <span>{{ s1.name }}</span>
-                <small>{{ s1ShiftLabel() }}</small>
+                <span class="choice-title">Balanced</span>
+                <small>{{ compromiseShiftLabel() }}</small>
               </button>
-            }
-            @if (secondarySinger(); as s2) {
               <button
                 type="button"
                 class="choice-btn"
-                [style.--choice-color]="s2.accentColor"
-                [class.selected]="prioritySingerId() === s2.id"
-                (click)="prioritizeSinger(s2.id)"
+                data-keep-open
+                [class.selected]="prioritySingerId() === 'original'"
+                (click)="prioritizeSinger('original')"
               >
-                <span>{{ s2.name }}</span>
-                <small>{{ s2ShiftLabel() }}</small>
+                <span class="choice-title">Original key</span>
+                <small>0 st</small>
               </button>
-            }
-            <button
-              type="button"
-              class="choice-btn"
-              [class.selected]="prioritySingerId() === null"
-              (click)="prioritizeSinger(null)"
-            >
-              <span>Balanced</span>
-              <small>{{ compromiseShiftLabel() }}</small>
-            </button>
-            <button
-              type="button"
-              class="choice-btn"
-              [class.selected]="prioritySingerId() === 'original'"
-              (click)="prioritizeSinger('original')"
-            >
-              <span>Original key</span>
-              <small>0 ST</small>
-            </button>
+            </div>
           </div>
-        }
+        </div>
       </div>
     }
   </div>
+
+  @if (!headerMode()) {
+    <footer class="dialog-footer">
+      <button type="button" class="btn-primary" (click)="confirm()">
+        @if (batchRemaining() > 0) {
+          <span>Next song</span>
+          <svg lucideChevronRight [size]="17"></svg>
+        } @else {
+          <svg lucideCheck [size]="17"></svg>
+          <span>Done</span>
+        }
+      </button>
+    </footer>
+  }
 </div>

@@ -2,6 +2,7 @@ import { HttpClient } from '@angular/common/http';
 import { Injectable, computed, inject, signal } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import { API_URL } from '../../app.config';
+import { DeviceId, SettingsService, UiDefaults } from './settings.service';
 import { ToastService } from './toast.service';
 
 export interface SetupJob {
@@ -24,12 +25,16 @@ export interface SetupStatus {
   output_dir: string;
   suggested_output_dir: string;
   output_mode: 'basic' | 'full';
+  output_quality?: 'high' | 'standard' | 'low';
+  inference_device?: DeviceId;
+  ui_defaults?: UiDefaults;
   job: SetupJob;
 }
 
 @Injectable({ providedIn: 'root' })
 export class SetupService {
   private readonly http = inject(HttpClient);
+  private readonly settings = inject(SettingsService);
   private readonly toast = inject(ToastService);
   private timer: ReturnType<typeof setTimeout> | null = null;
   private installing = false;
@@ -54,6 +59,7 @@ export class SetupService {
       this.poll(500); // backend still starting
       return;
     }
+    this.settings.applyUiDefaults(next.ui_defaults);
     this.announce(this.status(), next);
     this.status.set(next);
     if (next.job.running) this.poll();

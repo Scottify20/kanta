@@ -3,26 +3,46 @@
   [class.fullscreen]="fullscreen()"
   [class.collapsed]="collapsed()"
   [class.compact]="compact()"
+  [class.no-lyrics]="!compact() && !hasLyrics()"
   [style.--lyrics-scale]="compact() ? size.miniScale() : size.scale()"
 >
   @if (!compact()) {
-    <section class="album-art-wrap">
-      @if (coverUrl(); as cover) {
-        <img class="album-art" [src]="cover" [alt]="coverAlt()" />
-      } @else {
-        <div class="album-art album-art-placeholder" aria-label="No album cover"></div>
-      }
-      @if (fullscreen() && collapsed() && effectiveSemitones() !== 0) {
-        <span class="key-shift-badge">
-          {{ effectiveSemitones() > 0 ? '+' : '' }}{{ effectiveSemitones() }} ST
+    <section class="album-art-wrap" [class.is-morph-hidden]="hideArt()">
+      @if (effectiveSemitones() !== 0) {
+        <span class="key-shift-badge" aria-label="Active key shift">
+          {{ effectiveSemitones() > 0 ? '+' : '' }}{{ effectiveSemitones() }} st
         </span>
+      }
+
+      <div class="album-art-frame" [class.is-playing]="playing()">
+        @if (coverUrl(); as cover) {
+          <img class="album-art" [src]="cover" [alt]="coverAlt()" decoding="async" />
+        } @else {
+          <div class="album-art album-art-placeholder" aria-label="No album cover">
+            <svg lucideMusic [size]="42" aria-hidden="true"></svg>
+          </div>
+        }
+      </div>
+
+      @if (!hasLyrics() && !lyricsLoading()) {
+        <p class="no-lyrics-caption">
+          @if (processing()) {
+            Preparing stems · {{ processingProgress() }}%
+          } @else {
+            Instrumental · No synchronized lyrics
+          }
+        </p>
       }
     </section>
   }
 
-  <section class="lyrics-stage" [class.colored]="colors.mode() !== 'white'" [class.automatic]="colors.mode() === 'automatic' && !colors.automaticUsesCustom()" aria-label="Lyrics">
-    <!-- The web component keeps rendered lines when lyrics become empty, so recreate it per lyrics set. -->
-    @for (key of [lyricsKey()]; track key) {
+  @if (compact() || hasLyrics()) {
+    <section
+      class="lyrics-stage"
+      [class.colored]="colors.mode() !== 'white'"
+      [class.automatic]="colors.mode() === 'automatic' && !colors.automaticUsesCustom() && !colors.automaticUsesSingers()"
+      aria-label="Lyrics"
+    >
       <braccato-lyrics
         [lyrics]="displayLyrics() ?? []"
         [currentTime]="currentTime()"
@@ -36,9 +56,9 @@
         [style.--kanta-inactive-primary]="colors.automaticInactiveOpacities()[0]"
         [style.--kanta-inactive-secondary]="colors.automaticInactiveOpacities()[1]"
         [style.--kanta-inactive-combined]="colors.automaticInactiveOpacities()[2]"
-        (click)="lyricClick.emit($event)"
+        (click)="onStageClick($event)"
       >
       </braccato-lyrics>
-    }
-  </section>
+    </section>
+  }
 </div>

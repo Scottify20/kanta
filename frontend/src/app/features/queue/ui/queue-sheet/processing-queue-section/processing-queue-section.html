@@ -26,14 +26,18 @@
     >
       @if (items().length === 0) {
         <li
-          class="drop-zone"
+          class="drop-zone is-clickable"
           [class.is-over]="isOver()"
           role="button"
           tabindex="0"
           (click)="browseFiles.emit()"
           (keydown.enter)="browseFiles.emit()"
         >
-          <span>Drop audio files here, or click to browse</span>
+          <span class="drop-icon" aria-hidden="true">
+            <svg lucideFolderPlus [size]="20"></svg>
+          </span>
+          <strong>Drop audio files or folders</strong>
+          <span>Click to browse tracks for stem separation and lyrics sync.</span>
         </li>
       }
 
@@ -59,10 +63,17 @@
             [item]="item"
             queue="processing_queue"
             [selectedCount]="isItemSelected(item) ? selectedTaskIds().size : 0"
+            [selectedItems]="isItemSelected(item) ? selectedItems() : []"
             [isFirst]="i === 0 || items()[i - 1]?.status !== 'pending'"
             [isLast]="i === items().length - 1"
+            [canBatchMoveUp]="canMoveSelectedUp()"
+            [canBatchMoveDown]="canMoveSelectedDown()"
             (moveUp)="moveItem(i, 'up')"
             (moveDown)="moveItem(i, 'down')"
+            (batchMoveUp)="moveSelected('up')"
+            (batchMoveDown)="moveSelected('down')"
+            (batchPause)="pauseSelectedItems()"
+            (batchResume)="resumeSelectedItems()"
             (batchRemove)="removeSelectedItems()"
             (pause)="pause.emit(item)"
             (resume)="resume.emit(item)"
@@ -73,7 +84,7 @@
     </ol>
   </div>
 
-@if (drag.preview(); as p) {
+  @if (drag.preview(); as p) {
     <div
       class="queue-drag-preview"
       [style.left.px]="p.left"

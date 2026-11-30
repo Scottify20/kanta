@@ -1,11 +1,14 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import logging
+import os
 from pathlib import Path
 import re
+import threading
 from typing import Optional
 import xml.etree.ElementTree as ET
 
+from app.services.fsutil import replace_with_retry
 from app.services.lyrics_providers import (
     PROVIDERS_BY_ID,
     LyricsProvider,
@@ -97,21 +100,6 @@ def _ttml_time_seconds(value: str) -> Optional[float]:
             return float(value[:-2]) / 1000.0
         except ValueError:
             return None
-    if value.endswith("s"):
-        try:
-            return float(value[:-1])
-        except ValueError:
-            return None
-    try:
-        parts = [float(part) for part in value.split(":")]
-    except ValueError:
-        return None
-    if len(parts) == 3:
-        return parts[0] * 3600 + parts[1] * 60 + parts[2]
-    if len(parts) == 2:
-        return parts[0] * 60 + parts[1]
-    return parts[0] if parts else None
-    value = value.strip()
     if value.endswith("s"):
         try:
             return float(value[:-1])
@@ -245,6 +233,52 @@ def classify_lyrics_file(path: Path) -> str:
     return classify_lyrics_content(content, path.suffix)
 
 
+def lyrics_content_quality_score(content: str, suffix: str) -> tuple[int, int, int, int]:
+    """Rank lyrics quality: (level_rank, duet_bonus, timing_count, text_length)."""
+    ext = suffix.lower()
+    if ext == ".ttml":
+        try:
+            root = ET.fromstring(content)
+        except ET.ParseError:
+            return (0, 0, 0, 0)
+        real_lines, distinct_lines, span_s, word_spans, multi_word_lines, varied_word_lines = (
+            _inspect_ttml_timing(root)
+        )
+        if distinct_lines < 2 or span_s < 2.0:
+            return (0, 0, 0, 0)
+        duet_bonus = 1 if _ttml_has_duet_agents(content) else 0
+        if word_spans >= 2 and (multi_word_lines == 0 or varied_word_lines >= multi_word_lines * 0.4):
+            return (3, duet_bonus, min(word_spans, 5000), len(content))
+        if real_lines >= 2:
+            return (2, duet_bonus, min(real_lines, 5000), len(content))
+        return (0, 0, 0, 0)
+
+    if ext == ".lrc":
+        times: list[float] = []
+        for match in _LRC_LINE_RE.finditer(content):
+            txt = match.group(4).strip()
+            if not txt or _INSTRUMENTAL_STUB_RE.match(txt):
+                continue
+            mins = int(match.group(1))
+            secs = int(match.group(2))
+            frac = int(match.group(3).ljust(3, "0")[:3]) / 1000.0 if match.group(3) else 0.0
+            times.append(mins * 60.0 + secs + frac)
+        distinct_times = len({round(t * 10) for t in times})
+        if len(times) >= 2 and distinct_times >= 2:
+            return (1, 0, min(len(times), 5000), len(content))
+        if re.search(r"(?m)^\s*\[\d{1,3}:\d{2}(?:\.\d+)?\]", content):
+            return (1, 0, 1, len(content))
+    return (0, 0, 0, 0)
+
+
+def lyrics_file_quality_score(path: Path) -> tuple[int, int, int, int]:
+    try:
+        content = path.read_text(encoding="utf-8", errors="replace")
+    except (OSError, UnicodeError):
+        return (0, 0, 0, 0)
+    return lyrics_content_quality_score(content, path.suffix)
+
+
 def saved_lyrics_files(lyrics_dir: Path) -> list[Path]:
     if not lyrics_dir.is_dir():
         return []
@@ -257,8 +291,9 @@ def saved_lyrics_files(lyrics_dir: Path) -> list[Path]:
     return sorted(
         files,
         key=lambda path: (
-            0 if classify_lyrics_file(path) == "word" else 1,
-            0 if path.suffix.lower() == ".lrc" else 1,
+            -lyrics_file_quality_score(path)[0],
+            -lyrics_file_quality_score(path)[1],
+            -lyrics_file_quality_score(path)[2],
             path.name.casefold(),
         ),
     )
@@ -328,13 +363,85 @@ def _ttml_lines_to_lrc(content: str) -> Optional[str]:
     return "\n".join(lines) if lines else None
 
 
+def consolidate_best_lyrics(
+    lyrics_dir: Path,
+    save_filename: str,
+    extra_candidates: Optional[list[Path]] = None,
+) -> Optional[Path]:
+    """Keep only the single highest-quality lyrics file across existing and extra candidates."""
+    candidates: list[Path] = []
+    if lyrics_dir.is_dir():
+        for pattern in ("*.ttml", "*.lrc"):
+            candidates.extend(sorted(lyrics_dir.glob(pattern), key=lambda p: p.name.casefold()))
+    for extra in extra_candidates or ():
+        if extra.is_file() and extra.suffix.lower() in {".ttml", ".lrc"}:
+            candidates.append(extra)
+
+    best_score = (0, 0, 0, 0)
+    best_content: Optional[str] = None
+    best_suffix = ""
+    for path in candidates:
+        try:
+            content = path.read_text(encoding="utf-8", errors="replace")
+        except (OSError, UnicodeError):
+            continue
+        score = lyrics_content_quality_score(content, path.suffix)
+        if score > best_score:
+            best_score = score
+            best_content = content
+            best_suffix = path.suffix.lower()
+
+    if best_score[0] == 0 or best_content is None:
+        return None
+
+    # Store word-level TTML as .ttml; store line-only TTML as .lrc when cleanly convertible.
+    target_suffix = best_suffix
+    target_content = best_content
+    if best_suffix == ".ttml" and best_score[0] < 3:
+        converted = _ttml_lines_to_lrc(best_content)
+        if converted:
+            target_suffix = ".lrc"
+            target_content = converted
+
+    lyrics_dir.mkdir(parents=True, exist_ok=True)
+    target = lyrics_dir / f"{save_filename}{target_suffix}"
+    staged = lyrics_dir / f".best.{os.getpid()}.{threading.get_ident()}{target_suffix}"
+    try:
+        staged.write_text(target_content, encoding="utf-8")
+        for pattern in ("*.ttml", "*.lrc"):
+            for existing in lyrics_dir.glob(pattern):
+                if existing != staged:
+                    existing.unlink(missing_ok=True)
+        replace_with_retry(staged, target)
+    finally:
+        staged.unlink(missing_ok=True)
+    return target
+
+
+def upgrade_lyrics_from_file(lyrics_dir: Path, source_path: Path, save_filename: str) -> bool:
+    """Replace existing lyrics if source_path is strictly higher quality and lyrics are unlocked."""
+    if not source_path.is_file() or lyrics_locked(lyrics_dir):
+        return False
+    new_score = lyrics_file_quality_score(source_path)
+    if new_score[0] == 0:
+        return False
+    existing_scores = [lyrics_file_quality_score(p) for p in saved_lyrics_files(lyrics_dir)]
+    current_best = max(existing_scores, default=(0, 0, 0, 0))
+    if new_score <= current_best:
+        return False
+    consolidate_best_lyrics(lyrics_dir, save_filename, extra_candidates=[source_path])
+    return True
+
+
 def _score_candidate(
     ttml: Optional[str],
     lrc: Optional[str],
     provider_rank: int,
+    *,
+    force_lrc: bool = False,
 ) -> Optional[tuple[tuple[int, int, int, int], str, str, str]]:
     """Validate real timestamp progression and score a fetched lyrics candidate."""
-    if ttml:
+    if ttml and not force_lrc:
         try:
             root = ET.fromstring(ttml)
         except ET.ParseError:
@@ -384,13 +491,20 @@ def save_lyrics_result(
     if ttml and classify_ttml_content(ttml) == "word":
         target = lyrics_dir / f"{save_filename}.ttml"
         target.write_text(ttml, encoding="utf-8")
-        for old_lrc in lyrics_dir.glob("*.lrc"):
-            old_lrc.unlink(missing_ok=True)
+        for pattern in ("*.ttml", "*.lrc"):
+            for existing in lyrics_dir.glob(pattern):
+                if existing != target:
+                    existing.unlink(missing_ok=True)
         return {"ttml": ttml, "lrc": None}
 
     line_lyrics = lrc or (_ttml_lines_to_lrc(ttml) if ttml else None)
     if line_lyrics:
-        (lyrics_dir / f"{save_filename}.lrc").write_text(line_lyrics, encoding="utf-8")
+        target = lyrics_dir / f"{save_filename}.lrc"
+        target.write_text(line_lyrics, encoding="utf-8")
+        for pattern in ("*.ttml", "*.lrc"):
+            for existing in lyrics_dir.glob(pattern):
+                if existing != target:
+                    existing.unlink(missing_ok=True)
         return {"ttml": None, "lrc": line_lyrics}
     return None
 
@@ -422,6 +536,7 @@ def _search_tiered(
     duration_seconds: int,
     *,
     need_word_only: bool = False,
+    force_lrc: bool = False,
     bypass_miss_cache: bool = False,
 ) -> Optional[dict[str, str]]:
     query_title = remove_title_annotations(raw_title)
@@ -463,7 +578,12 @@ def _search_tiered(
                     continue
                 if not payload:
                     continue
-                scored = _score_candidate(payload.get("ttml"), payload.get("lrc"), rank)
+                scored = _score_candidate(
+                    payload.get("ttml"),
+                    payload.get("lrc"),
+                    rank,
+                    force_lrc=force_lrc,
+                )
                 if scored is None:
                     continue
                 score, level, fmt, content = scored
@@ -475,6 +595,15 @@ def _search_tiered(
                         "format": fmt,
                         "content": content,
                     }
+
+    if force_lrc:
+        # Prefer native LRC providers first, then fall back to converting word-level providers to LRC.
+        for tier in (line_tier, word_tier):
+            for start in range(0, len(tier), MAX_PARALLEL_PROVIDERS):
+                _run_batch(tier[start : start + MAX_PARALLEL_PROVIDERS])
+                if best_candidate:
+                    return best_candidate
+        return None
 
     for start in range(0, len(word_tier), MAX_PARALLEL_PROVIDERS):
         _run_batch(word_tier[start : start + MAX_PARALLEL_PROVIDERS])
@@ -491,6 +620,7 @@ def _search_tiered(
         _run_batch(line_tier[start : start + MAX_PARALLEL_PROVIDERS])
         if best_candidate:
             return best_candidate
+    return None
 
 
 def fetch_and_save_lyrics(
@@ -508,6 +638,7 @@ def fetch_and_save_lyrics(
         existing = saved_lyrics_files(lyrics_dir)
         return ("ttml" if existing[0].suffix.lower() == ".ttml" else "lrc") if existing else False
 
+    consolidate_best_lyrics(lyrics_dir, save_filename)
     existing_files = saved_lyrics_files(lyrics_dir)
     word_ttml = next(
         (
@@ -550,7 +681,11 @@ def fetch_and_save_lyrics(
 
 
 def find_lyrics_candidate(
-    raw_artist: str, raw_album: str, raw_title: str, duration: Optional[float]
+    raw_artist: str,
+    raw_album: str,
+    raw_title: str,
+    duration: Optional[float],
+    mode: str = "auto",
 ) -> Optional[dict[str, str]]:
     duration_seconds = max(1, round(duration or 1))
     return _search_tiered(
@@ -558,5 +693,7 @@ def find_lyrics_candidate(
         raw_album,
         raw_title,
         duration_seconds,
+        need_word_only=(mode == "ttml"),
+        force_lrc=(mode == "lrc"),
         bypass_miss_cache=True,
     )

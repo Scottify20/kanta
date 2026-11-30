@@ -1,12 +1,22 @@
-import { Component, inject, output, signal, viewChild } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, inject, output, signal, viewChild } from '@angular/core';
+import { LucideX } from '@lucide/angular';
+
 import { PopupPanel } from '../../../../../shared/components/popup-panel/popup-panel';
-import { PopupStateService } from '../../../../../shared/services/popup-state.service';
 import { UserProfile } from '../../../../../shared/services/party-session.service';
+import { PopupStateService } from '../../../../../shared/services/popup-state.service';
 import { QueueItem } from '../../../../queue/interfaces/queue.models';
+
+export type RemoveSingerAction = 'remove-songs' | 'keep-songs';
+
+export interface RemoveSingerConfirmation {
+  singerId: string;
+  action: RemoveSingerAction;
+}
 
 @Component({
   selector: 'app-party-remove-singer',
-  imports: [PopupPanel],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [PopupPanel, LucideX],
   templateUrl: './party-remove-singer.html',
   styleUrl: './party-remove-singer.scss',
 })
@@ -14,24 +24,41 @@ export class PartyRemoveSinger {
   readonly singer = signal<UserProfile | null>(null);
   readonly assignedSongs = signal<QueueItem[]>([]);
 
-  readonly confirmed = output<string>();
+  readonly confirmed = output<RemoveSingerConfirmation>();
   readonly cancelled = output<void>();
 
-  private readonly popup = viewChild.required(PopupPanel);
+  private readonly popup = viewChild(PopupPanel);
   private readonly popups = inject(PopupStateService);
+  private readonly destroyRef = inject(DestroyRef);
+  private clearTimer: ReturnType<typeof setTimeout> | null = null;
 
-  open(singer: UserProfile, assignedSongs: QueueItem[], event: MouseEvent): void {
-    this.singer.set(singer);
-    this.assignedSongs.set(assignedSongs);
-    this.popup().openAt(event);
+  constructor() {
+    this.destroyRef.onDestroy(() => {
+      if (this.clearTimer) clearTimeout(this.clearTimer);
+    });
   }
 
-  confirm(): void {
-    const s = this.singer();
-    if (s) {
-      this.confirmed.emit(s.id);
-      this.close();
+open(
+     singer: UserProfile,
+    assignedSongs: QueueItem[],
+    event: MouseEvent,
+    anchor?: HTMLElement | null,
+  ): void {
+    if (this.clearTimer) {
+      clearTimeout(this.clearTimer);
+      this.clearTimer = null;
     }
+    this.singer.set(singer);
+    this.assignedSongs.set(assignedSongs);
+    if (anchor?.isConnected) this.popup()?.openAnchoredTo(anchor);
+    else this.popup()?.openAt(event);
+  }
+
+  confirm(action: RemoveSingerAction): void {
+    const s = this.singer();
+    if (!s) return;
+    this.confirmed.emit({ singerId: s.id, action });
+    this.close();
   }
 
   cancel(): void {
@@ -41,7 +68,13 @@ export class PartyRemoveSinger {
 
   private close(): void {
     this.popups.close('player', 'party-singer-remove');
-    this.singer.set(null);
-    this.assignedSongs.set([]);
+    if (this.clearTimer) clearTimeout(this.clearTimer);
+    this.clearTimer = setTimeout(() => {
+      this.clearTimer = null;
+      if (!this.popups.isOpen('player', 'party-singer-remove')) {
+        this.singer.set(null);
+        this.assignedSongs.set([]);
+      }
+    }, 180);
   }
 }

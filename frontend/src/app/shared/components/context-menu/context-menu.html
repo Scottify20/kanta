@@ -12,7 +12,7 @@
   (click)="onClick($event)"
 >
   @if (isSubmenu()) {
-    <button type="button" class="back" (click)="back()">
+    <button type="button" class="back" data-keep-open (click)="back()">
       <svg lucideChevronLeft [size]="16"></svg>
       <span>{{ currentTitle() }}</span>
     </button>

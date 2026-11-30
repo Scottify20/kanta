@@ -1,5 +1,5 @@
 <label class="search" cdkOverlayOrigin #origin="cdkOverlayOrigin" [class.focused]="focused()">
-  <svg lucideSearch [size]="18" aria-hidden="true"></svg>
+  <svg lucideSearch [size]="20" aria-hidden="true"></svg>
   <input
     #field
     type="search"
@@ -9,15 +9,17 @@
     [placeholder]="placeholder()"
     [value]="query()"
     [attr.aria-expanded]="open()"
-    aria-label="Search library"
+    aria-label="Search catalog"
     (focus)="onFocus()"
     (input)="onInput($event)"
     (keydown)="onKeydown($event)"
   />
   @if (query()) {
     <button type="button" class="clear" aria-label="Clear search" (click)="clear(field)">
-      <svg lucideX [size]="14"></svg>
+      <svg lucideX [size]="16"></svg>
     </button>
+  } @else if (!focused()) {
+    <kbd class="search-shortcut" aria-hidden="true">Ctrl F</kbd>
   }
 </label>
 
@@ -27,42 +29,113 @@
   [cdkConnectedOverlayOpen]="open()"
   [cdkConnectedOverlayPanelClass]="'kanta-search-pane'"
   [cdkConnectedOverlayPositions]="[
-    { originX: 'start', originY: 'bottom', overlayX: 'start', overlayY: 'top', offsetY: 8 },
-    { originX: 'start', originY: 'top', overlayX: 'start', overlayY: 'bottom', offsetY: -8 }
+    { originX: 'start', originY: 'bottom', overlayX: 'start', overlayY: 'top', offsetY: 10 },
+    { originX: 'end', originY: 'bottom', overlayX: 'end', overlayY: 'top', offsetY: 10 },
+    { originX: 'start', originY: 'top', overlayX: 'start', overlayY: 'bottom', offsetY: -10 },
+    { originX: 'end', originY: 'top', overlayX: 'end', overlayY: 'bottom', offsetY: -10 }
   ]"
   [cdkConnectedOverlayPush]="true"
-  [cdkConnectedOverlayViewportMargin]="12"
-  [cdkConnectedOverlayWidth]="360"
+  [cdkConnectedOverlayViewportMargin]="14"
+  [cdkConnectedOverlayWidth]="440"
 >
-  <ul class="results" role="listbox">
-    @for (hit of hits(); track hit.key; let i = $index) {
-      <li
-        role="option"
-        draggable="true"
-        [class.active]="i === activeIndex()"
-        [attr.aria-selected]="i === activeIndex()"
-        (mouseenter)="activeIndex.set(i)"
-        (click)="activate(hit)"
-        (contextmenu)="menu.openAt($event)"
-        (dragstart)="dragStart($event, hit)"
-        (dragend)="dragEnd()"
-      >
-        <span class="cover" [class.round]="hit.kind === 'artist'" [style.background-image]="hit.coverUrl ? 'url(' + hit.coverUrl + ')' : null"></span>
-        <span class="text">
-          <strong>{{ hit.title }}</strong>
-          <small>{{ hit.subtitle }}</small>
-        </span>
-        <app-entry-menu #menu
-          [kind]="hit.kind"
-          [popupId]="'search:' + hit.key"
-          group="search"
-          [playlists]="playlists()"
-          [canRename]="false"
-          (action)="onAction(hit, $event)"
-        />
-      </li>
-    } @empty {
-      <li class="empty">No matches</li>
+  <div class="search-panel">
+    @if (hits().length > 0) {
+      <div class="search-results-header">
+        <span>Results</span>
+        <span>{{ hits().length }} {{ hits().length === 1 ? 'match' : 'matches' }}</span>
+      </div>
     }
-  </ul>
+
+    <ul class="results" role="listbox">
+      @for (hit of hits(); track hit.key; let i = $index) {
+        <li
+          role="option"
+          draggable="true"
+          [class.active]="i === activeIndex()"
+          [attr.aria-selected]="i === activeIndex()"
+          (mouseenter)="activeIndex.set(i)"
+          (click)="activate(hit)"
+          (contextmenu)="openHitMenu(hit, $event)"
+          (dragstart)="dragStart($event, hit)"
+          (dragend)="dragEnd()"
+        >
+          <span
+            class="cover"
+            [class.round]="hit.kind === 'artist'"
+            [style.background-image]="hit.coverUrl ? 'url(' + hit.coverUrl + ')' : null"
+          ></span>
+
+          <span class="text">
+            <span class="title-line">
+              <strong>{{ hit.title }}</strong>
+              @if (kindLabel(hit.kind); as badge) {
+                <span class="kind-badge">{{ badge }}</span>
+              }
+            </span>
+            <small>{{ hit.subtitle }}</small>
+          </span>
+
+          <span class="hit-actions">
+            @if (hitPlayable(hit)) {
+              <button
+                type="button"
+                class="hit-action-btn"
+                aria-label="Play next"
+                appTooltip="Play next"
+                (click)="quickAction(hit, 'play-next', $event)"
+              >
+                <svg lucideSkipForward [size]="16"></svg>
+              </button>
+              <button
+                type="button"
+                class="hit-action-btn"
+                aria-label="Add to queue"
+                appTooltip="Add to queue"
+                (click)="quickAction(hit, 'queue', $event)"
+              >
+                <svg lucideListPlus [size]="17"></svg>
+              </button>
+            }
+            <button
+              type="button"
+              class="hit-action-btn"
+              aria-label="More options"
+              appTooltip="More options"
+              (click)="openHitMenu(hit, $event)"
+            >
+              <svg lucideMoreHorizontal [size]="17"></svg>
+            </button>
+          </span>
+        </li>
+      } @empty {
+        <li class="empty">
+          <strong>No matches for “{{ query() }}”</strong>
+          <small>Try a different song title, artist, or album.</small>
+        </li>
+      }
+    </ul>
+
+    @if (hits().length > 0) {
+      <div class="search-footer" aria-hidden="true">
+        <span class="footer-hints">
+          <span><kbd>↑↓</kbd> Navigate</span>
+          <span><kbd>↵</kbd> Open</span>
+        </span>
+        <span><kbd>Esc</kbd> Close</span>
+      </div>
+    }
+  </div>
 </ng-template>
+
+<!-- Shared headless entry menu for search results -->
+<app-entry-menu
+  #sharedMenu
+  [headless]="true"
+  [kind]="menuHit()?.kind ?? 'song'"
+  [popupId]="menuPopupId"
+  group="search"
+  [playlists]="playlists()"
+  [canRename]="false"
+  [playable]="menuPlayable()"
+  (action)="onSharedMenuAction($event)"
+/>

@@ -1,8 +1,13 @@
 import {
+  AfterViewInit,
+  ChangeDetectionStrategy,
   Component,
   DestroyRef,
   ElementRef,
   HostListener,
+  Injector,
+  NgZone,
+  afterNextRender,
   computed,
   effect,
   inject,
@@ -10,115 +15,165 @@ import {
   untracked,
   viewChild,
 } from '@angular/core';
-import { toSignal, takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { NgTemplateOutlet } from '@angular/common';
-import { Router } from '@angular/router';
-import { QueueService } from '../queue/data-access/queue.service';
-import { LucideChevronDown, LucideChevronLeft, LucideListMusic, LucideMenu } from '@lucide/angular';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { NavigationEnd, NavigationStart, Router } from '@angular/router';
+import { LucideChevronDown, LucideChevronLeft, LucidePlus } from '@lucide/angular';
 
+import { EntryMenu } from '../../shared/components/entry-menu/entry-menu';
 import { SearchBar } from '../../shared/components/search-bar/search-bar';
-import { Tooltip } from '../../shared/directives/tooltip';
 import { LayoutService } from '../../shared/services/layout.service';
 import { ArtistInfoService } from '../../shared/services/artist-info.service';
 import { LibraryService, songKey } from '../../shared/services/library.service';
 import { EntryActionsService } from '../../shared/services/entry-actions.service';
-import { PlaybackActions, isPlayable } from '../../shared/services/playback-actions.service';
+import { PlaybackActions } from '../../shared/services/playback-actions.service';
 import { PlaylistsService } from '../../shared/services/playlists.service';
-import { SettingsService } from '../../shared/services/settings.service';
+import { PopupStateService } from '../../shared/services/popup-state.service';
+import { ProcessingStatusService } from '../../shared/services/processing-status.service';
 import { PartySessionService } from '../../shared/services/party-session.service';
-import { SongManifest, SongsService, songArtist } from '../../shared/services/songs.service';
-import { setQueueItemDragImage, writeDragPayload } from '../../shared/util/drag-payload';
-import { MarqueeBox, MarqueeController, applyExplorerClick } from '../../shared/util/explorer-selection';
+import { SongManifest, SongsService } from '../../shared/services/songs.service';
+import { CatalogSelectionService } from './data/catalog-selection.service';
+import { CatalogVirtualizer } from './data/catalog-virtualizer';
 import {
   LibraryEntry,
   LibraryTab,
   SortMode,
   albumEntry,
   artistEntry,
-  genreEntries,
   playlistEntry,
   songEntry,
   sortSongsByVocalFit,
   sortArtistSongs,
   sortEntries,
+  genreGroupEntry,
 } from './data/library-entries';
-import { EntryAction, LibraryItem } from './ui/library-item/library-item';
+import { EntryAction, LibraryItem, QuickEntryAction } from './ui/library-item/library-item';
 import { LibraryDetailHeader } from './ui/library-detail-header/library-detail-header';
 import { LibraryToolbar } from './ui/library-toolbar/library-toolbar';
 
 @Component({
   selector: 'app-library',
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  providers: [CatalogSelectionService, CatalogVirtualizer],
   imports: [
     SearchBar,
-    Tooltip,
+    EntryMenu,
     LibraryItem,
     LibraryToolbar,
     LibraryDetailHeader,
     NgTemplateOutlet,
     LucideChevronLeft,
     LucideChevronDown,
-    LucideListMusic,
-    LucideMenu,
+    LucidePlus,
   ],
   templateUrl: './library.html',
   styleUrl: './library.scss',
 })
-export class Library {
+export class Library implements AfterViewInit {
   protected readonly library = inject(LibraryService);
+  protected readonly layoutService = inject(LayoutService);
+  protected readonly processing = inject(ProcessingStatusService);
+  protected readonly catalogSelection = inject(CatalogSelectionService);
+  protected readonly virtualizer = inject(CatalogVirtualizer);
+
   private readonly songsService = inject(SongsService);
   private readonly actions = inject(PlaybackActions);
   private readonly entryActions = inject(EntryActionsService);
   private readonly playlistsService = inject(PlaylistsService);
-  private readonly settingsService = inject(SettingsService);
+  private readonly popupState = inject(PopupStateService);
   private readonly partySession = inject(PartySessionService);
-  protected readonly layoutService = inject(LayoutService);
   private readonly router = inject(Router);
-  private readonly queueService = inject(QueueService);
   private readonly artistInfo = inject(ArtistInfoService);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly injector = inject(Injector);
+  private readonly ngZone = inject(NgZone);
   private readonly destroyRef = inject(DestroyRef);
-  private readonly queueSnapshot = toSignal(this.queueService.queue$, { initialValue: null });
 
   readonly libraryPage = viewChild<ElementRef<HTMLElement>>('libraryPage');
+  readonly entriesEl = viewChild<ElementRef<HTMLElement>>('entriesEl');
+  readonly sharedMenu = viewChild<EntryMenu>('sharedMenu');
 
-  readonly artistProgress = computed(() => {
-    const sums = new Map<string, { total: number; count: number }>();
-    for (const item of this.queueSnapshot()?.processing_queue ?? []) {
-      if (!['pending', 'processing', 'paused'].includes(item.status)) continue;
-      const name = (item.raw_artist || item.artist || '').trim().toLowerCase();
-      if (!name) continue;
-      const slot = sums.get(name) ?? { total: 0, count: 0 };
-      slot.total += item.status === 'pending' ? 0 : Number(item.progress) || 0;
-      slot.count += 1;
-      sums.set(name, slot);
-    }
-    return new Map([...sums].map(([name, { total, count }]) => [name, Math.round(total / count)]));
+  readonly currentSongEntryKey = computed(() => {
+    const song = this.songsService.currentSong();
+    return song ? `song:${songKey(song)}` : null;
   });
 
-  readonly processingSongs = computed(() => {
-    const active = new Map<string, number>();
-    for (const item of this.queueSnapshot()?.processing_queue ?? []) {
-      if (!['pending', 'processing', 'paused', 'cancelling'].includes(item.status)) continue;
-      active.set(songKey(item), item.status === 'pending' ? 0 : Number(item.progress) || 0);
-    }
-    return active;
+  readonly fitSinger = computed(() => this.partySession.singerForFitSorting());
+
+  readonly tab = this.library.activeTab;
+  readonly sort = computed(() => this.library.sorts()[this.tab()]);
+  readonly layout = signal<'grid' | 'list'>('grid');
+  readonly lyricsFilter = this.library.lyricsFilter;
+  readonly detail = signal<LibraryEntry | null>(null);
+  readonly collapsedAlbums = signal<ReadonlySet<string>>(new Set());
+  readonly playlistDraft = signal<{ id: string | null; name: string } | null>(null);
+  readonly actionError = signal('');
+  readonly playlists = this.playlistsService.playlists;
+  readonly toolbarHidden = signal(false);
+
+  readonly menuTarget = signal<LibraryEntry | null>(null);
+  readonly menuSelectedCount = computed(() => {
+    const target = this.menuTarget();
+    const selected = this.catalogSelection.selection();
+    return target && selected.has(target.key) ? selected.size : 0;
+  });
+  readonly menuPlayable = computed(() => {
+    const target = this.menuTarget();
+    return target ? !this.processing.isEntryUnavailable(target) : false;
   });
 
-  songProcessing(song: SongManifest): boolean {
-    return this.processingSongs().has(songKey(song));
-  }
+  readonly showAlbumColumn = computed(() => {
+    const detail = this.detail();
+    return !detail || detail.kind === 'playlist' || detail.kind === 'genre';
+  });
 
-  entryProcessing(entry: LibraryEntry): boolean {
-    return entry.kind === 'song' && this.songProcessing(entry.songs[0]);
-  }
+  private readonly visitedTabs = new Set<LibraryTab>();
+  private tabInitialized = false;
+  private filterInitialized = false;
+  private layoutInitialized = false;
+  private refreshInitialized = false;
+  private initialDataAnimated = false;
+  private skipTabReset = false;
+  private routeActive = true;
+  private savedScrollTop = 0;
+  private detailScrollTop: number | null = null;
+  private detailScrollTab: LibraryTab | null = null;
+  private scrollContainer: HTMLElement | null = null;
+  private lastScrollTop = 0;
+  private scrollRestoreSeq = 0;
+  private animSeq = 0;
+  private activeAnimations: Animation[] = [];
 
-  songUnavailable(song: SongManifest): boolean {
-    return !isPlayable(song) || this.songProcessing(song);
-  }
+  private readonly onContainerScroll = (): void => {
+    if (!this.routeActive || !this.host.nativeElement.isConnected) return;
+    const scroller = this.scrollContainer;
+    if (!scroller) return;
 
-  entryUnavailable(entry: LibraryEntry): boolean {
-    return entry.kind === 'song' && this.songUnavailable(entry.songs[0]);
-  }
+    const top = Math.max(0, scroller.scrollTop);
+    this.savedScrollTop = top;
+    this.virtualizer.syncScroll(top);
+
+    if (this.detail()) {
+      this.lastScrollTop = top;
+      return;
+    }
+
+    const delta = top - this.lastScrollTop;
+    this.lastScrollTop = top;
+
+    let nextHidden = this.toolbarHidden();
+    if (this.hasOpenToolbarPopup() || top <= 56) {
+      nextHidden = false;
+    } else if (delta > 8) {
+      nextHidden = true;
+    } else if (delta < -6) {
+      nextHidden = false;
+    }
+
+    if (nextHidden !== this.toolbarHidden()) {
+      this.ngZone.run(() => this.toolbarHidden.set(nextHidden));
+    }
+  };
 
   private withPhoto(entry: LibraryEntry): LibraryEntry {
     const photo = entry.kind === 'artist' ? this.artistInfo.info(entry.title)?.photo_url : null;
@@ -129,74 +184,10 @@ export class Library {
     const current = this.detail();
     return current ? this.withPhoto(current) : null;
   });
+
   readonly detailBio = computed(() => {
     const current = this.detail();
     return current?.kind === 'artist' ? this.artistInfo.info(current.title) : null;
-  });
-
-  progressOf(entry: LibraryEntry): number | null {
-    if (entry.kind === 'song') return this.processingSongs().get(songKey(entry.songs[0])) ?? null;
-    if (entry.kind !== 'artist') return null;
-    return this.artistProgress().get(entry.title.trim().toLowerCase()) ?? null;
-  }
-
-  readonly tab = this.library.activeTab;
-  readonly sort = computed(() => this.library.sorts()[this.tab()]);
-  readonly layout = signal<'grid' | 'list'>('grid');
-  readonly lyricsFilter = this.library.lyricsFilter;
-  readonly detail = signal<LibraryEntry | null>(null);
-  readonly selection = signal<ReadonlySet<string>>(new Set());
-  readonly selectedKind = signal<string | null>(null);
-  readonly collapsedAlbums = signal<ReadonlySet<string>>(new Set());
-  readonly playlistDraft = signal<{ id: string | null; name: string } | null>(null);
-  readonly actionError = signal('');
-  readonly playlists = this.playlistsService.playlists;
-  readonly currentTaskId = this.songsService.currentQueueTaskId;
-  readonly marqueeBox = signal<MarqueeBox | null>(null);
-  readonly marqueeActive = computed(() => this.marqueeBox() !== null);
-
-  private anchorId: string | null = null;
-  private skipTabReset = false;
-  private detailScrollTop: number | null = null;
-  private detailScrollTab: LibraryTab | null = null;
-  private previousProcessing = new Set<string>();
-  private temporaryDragKey: string | null = null;
-
-  private readonly marquee = new MarqueeController({
-    getBoxHost: () => this.libraryPage()?.nativeElement ?? null,
-    getScrollContainer: () => this.host.nativeElement.closest<HTMLElement>('.content'),
-    ignoreSelector: 'app-library-item, .library-header, app-library-toolbar, app-library-detail-header, .album-heading, .playlist-form, .library-floating-pill, button, input, a',
-    getTargets: () => {
-      const container = this.libraryPage()?.nativeElement;
-      if (!container) return [];
-      const visible = this.visibleEntries();
-      const elements = Array.from(container.querySelectorAll<HTMLElement>('app-library-item'));
-      const targets: { id: string; element: HTMLElement }[] = [];
-      elements.forEach((element, idx) => {
-        const entry = visible[idx];
-        if (entry && !this.entryProcessing(entry)) {
-          targets.push({ id: entry.key, element });
-        }
-      });
-      return targets;
-    },
-    getSelection: () => this.selection(),
-    setSelection: (next) => {
-      this.selection.set(next);
-      if (next.size === 0) {
-        this.selectedKind.set(null);
-      } else {
-        const firstKey = next.values().next().value;
-        const firstEntry = this.visibleEntries().find((e) => e.key === firstKey);
-        if (firstEntry) this.selectedKind.set(firstEntry.kind);
-      }
-    },
-    onMarqueeStart: () => {
-      this.layoutService.clearQueueSelection$.next();
-      this.layoutService.clearProcessingSelection$.next();
-    },
-    onEmptyClick: () => this.clearSelection(),
-    onBoxChange: (box) => this.marqueeBox.set(box),
   });
 
   readonly entries = computed<LibraryEntry[]>(() => {
@@ -206,22 +197,25 @@ export class Library {
       case 'albums':
         return sortEntries(this.library.albums().map(albumEntry), this.sort());
       case 'artists':
-        return sortEntries(this.library.artists().map((a) => this.withPhoto(artistEntry(a))), this.sort());
+        return sortEntries(
+          this.library.artists().map((a) => this.withPhoto(artistEntry(a))),
+          this.sort(),
+        );
       case 'genres':
-        return sortEntries(genreEntries(this.library.songs(), this.settingsService.genreDelimiters()), this.sort());
+        return sortEntries(this.library.genres().map(genreGroupEntry), this.sort());
       case 'playlists':
         return sortEntries(
           this.playlists().map((p) => playlistEntry(p, this.library.songByKey())),
           this.sort(),
         );
       default: {
+        const filter = this.lyricsFilter();
         const songs = this.library.songs().filter((song) => {
           const level = song.lyrics_level ?? 'none';
-          const filter = this.lyricsFilter();
           return filter === 'all' || (filter === 'duet' ? song.is_duet === true : level === filter);
         });
         if (this.sort() === 'best-fit') {
-          return sortSongsByVocalFit(songs, this.partySession.singerForFitSorting()).map(songEntry);
+          return sortSongsByVocalFit(songs, this.fitSinger()).map(songEntry);
         }
         return sortEntries(songs.map(songEntry), this.sort());
       }
@@ -232,14 +226,18 @@ export class Library {
     this.detail() || this.tab() === 'songs' ? 'list' : this.layout(),
   );
 
+  readonly virtualRange = this.virtualizer.range;
+
+  readonly renderedEntries = computed<LibraryEntry[]>(() => {
+    const all = this.entries();
+    const { active, start, end } = this.virtualRange();
+    return active ? all.slice(start, end) : all;
+  });
+
   readonly visibleEntries = computed(() =>
     this.detail()?.kind === 'artist'
       ? this.entries().filter((entry) => !this.isAlbumCollapsed(entry))
       : this.entries(),
-  );
-
-  private readonly visibleIndices = computed(
-    () => new Map(this.visibleEntries().map((entry, index) => [entry.key, index])),
   );
 
   readonly artistGroups = computed(() => {
@@ -253,6 +251,414 @@ export class Library {
     }
     return groups;
   });
+
+  readonly resultSummary = computed(() => {
+    const count = this.entries().length;
+    if (this.detail()) return '';
+    if (this.tab() === 'songs') {
+      const singer = this.fitSinger();
+      const base = `${count} ${count === 1 ? 'song' : 'songs'}`;
+      if (singer) return `${base} · Fit for ${singer.name}`;
+      if (this.lyricsFilter() !== 'all') return `${base} matching filter`;
+      return base;
+    }
+    const unit =
+      this.tab() === 'albums'
+        ? ['album', 'albums']
+        : this.tab() === 'artists'
+          ? ['artist', 'artists']
+          : this.tab() === 'genres'
+            ? ['genre', 'genres']
+            : ['playlist', 'playlists'];
+    return `${count} ${count === 1 ? unit[0] : unit[1]}`;
+  });
+
+  constructor() {
+    void this.library.load();
+    this.playlistsService.refresh();
+    this.routeActive = this.isLibraryUrl(this.router.url);
+
+    this.catalogSelection.bind({
+      getBoxHost: () => this.libraryPage()?.nativeElement ?? null,
+      getScrollContainer: () => this.getScrollContainer(),
+      getEntriesElement: () => this.entriesEl()?.nativeElement ?? null,
+      getVisibleEntries: () => this.visibleEntries(),
+      getVirtualMetrics: () =>
+        this.detail()?.kind === 'artist' || !this.entriesEl()
+          ? null
+          : this.virtualizer.metrics(),
+    });
+
+    // Keep virtualizer synced with count, layout, and mounted list container.
+    effect(() => {
+      const isArtistDetail = this.detail()?.kind === 'artist';
+      const count = this.entries().length;
+      const mode = this.effectiveLayout();
+      const el = this.entriesEl()?.nativeElement ?? null;
+
+      untracked(() => {
+        this.virtualizer.enabled.set(!isArtistDetail);
+        this.virtualizer.layout.set(mode);
+        this.virtualizer.totalCount.set(count);
+        this.virtualizer.bind(this.getScrollContainer(), el);
+        this.virtualizer.scheduleMeasure();
+      });
+    });
+
+    // Scroll to top smoothly whenever the catalog is refreshed from disk.
+    effect(() => {
+      this.library.refreshSeq();
+      if (!this.refreshInitialized) {
+        this.refreshInitialized = true;
+        return;
+      }
+      untracked(() => {
+        if (this.routeActive) {
+          this.scrollToTopSmooth();
+        } else {
+          this.savedScrollTop = 0;
+        }
+      });
+    });
+
+    // Stagger on initial cold load once items populate.
+    effect(() => {
+      const hasEntries = this.entries().length > 0;
+      if (hasEntries && !this.initialDataAnimated) {
+        this.initialDataAnimated = true;
+        untracked(() => {
+          if (!this.detail()) this.visitedTabs.add(this.tab());
+          this.scheduleEntranceAnimation('stagger');
+        });
+      }
+    });
+
+    this.router.events.pipe(takeUntilDestroyed()).subscribe((event) => {
+      if (event instanceof NavigationStart) {
+        if (this.routeActive && this.host.nativeElement.isConnected) {
+          const scroller = this.getScrollContainer();
+          if (scroller) this.savedScrollTop = Math.max(0, scroller.scrollTop);
+        }
+      } else if (event instanceof NavigationEnd) {
+        const onLibrary = this.isLibraryUrl(event.urlAfterRedirects);
+        const wasActive = this.routeActive;
+        this.routeActive = onLibrary;
+
+        // Always stagger when entering Catalog from another page.
+        if (onLibrary && !wasActive) {
+          if (!this.library.pendingOpen()) {
+            this.applyScrollTop(this.savedScrollTop, true);
+          }
+          if (!this.detail()) this.visitedTabs.add(this.tab());
+          this.scheduleEntranceAnimation('stagger');
+        }
+      }
+    });
+
+    this.destroyRef.onDestroy(() => {
+      this.cancelEntranceAnimation();
+      this.scrollContainer?.removeEventListener('scroll', this.onContainerScroll);
+      this.scrollContainer = null;
+    });
+
+    // Request artist photos only for visible artists.
+    effect(() => {
+      const detail = this.detail();
+      if (detail?.kind === 'artist' && detail.songs[0]) {
+        this.artistInfo.request(detail.title, detail.songs[0].artist);
+      } else if (!detail && this.tab() === 'artists') {
+        for (const entry of this.renderedEntries()) {
+          if (entry.kind === 'artist') {
+            this.artistInfo.request(entry.title, entry.songs[0]?.artist);
+          }
+        }
+      }
+    });
+
+    // Tab switches: stagger only on first visit to that tab; clean fade on subsequent visits.
+    effect(() => {
+      const activeTab = this.tab();
+      if (!this.tabInitialized) {
+        this.tabInitialized = true;
+        return;
+      }
+      untracked(() => {
+        this.toolbarHidden.set(false);
+        if (this.skipTabReset) {
+          this.skipTabReset = false;
+          return;
+        }
+        this.detailScrollTop = null;
+        this.detailScrollTab = null;
+        this.detail.set(null);
+        this.catalogSelection.clear();
+        this.applyScrollTop(0);
+
+        const isFirstVisit = !this.visitedTabs.has(activeTab);
+        this.visitedTabs.add(activeTab);
+        this.initialDataAnimated = true;
+        this.scheduleEntranceAnimation(isFirstVisit ? 'stagger' : 'fade');
+      });
+    });
+
+    // Grid <-> List layout toggle: fade only (no staggered shifting).
+    effect(() => {
+      this.layout();
+      if (!this.layoutInitialized) {
+        this.layoutInitialized = true;
+        return;
+      }
+      untracked(() => this.scheduleEntranceAnimation('fade'));
+    });
+
+    // Lyrics filter changes: fade only.
+    effect(() => {
+      this.lyricsFilter();
+      if (!this.filterInitialized) {
+        this.filterInitialized = true;
+        return;
+      }
+      untracked(() => {
+        this.catalogSelection.clear();
+        this.applyScrollTop(0);
+        this.scheduleEntranceAnimation('fade');
+      });
+    });
+
+    // Opening a collection via Go to Artist / Go to Album / Search: always stagger.
+    effect(() => {
+      const key = this.library.pendingOpen();
+      if (!key) return;
+      const entry = this.findEntry(key);
+      if (!entry) {
+        if (this.library.loaded()) this.library.pendingOpen.set(null);
+        return;
+      }
+      untracked(() => {
+        if (!this.detail()) {
+          this.detailScrollTop = this.savedScrollTop;
+          this.detailScrollTab = this.tab();
+        }
+        this.catalogSelection.clear();
+        this.toolbarHidden.set(false);
+        this.detail.set(entry);
+        this.library.pendingOpen.set(null);
+        this.initialDataAnimated = true;
+        this.applyScrollTop(0);
+        this.scheduleEntranceAnimation('stagger');
+      });
+    });
+  }
+
+  ngAfterViewInit(): void {
+    const scroller = this.getScrollContainer();
+    if (scroller) {
+      this.lastScrollTop = scroller.scrollTop;
+      this.virtualizer.bind(scroller, this.entriesEl()?.nativeElement ?? null);
+      this.ngZone.runOutsideAngular(() => {
+        scroller.addEventListener('scroll', this.onContainerScroll, { passive: true });
+      });
+    }
+  }
+
+  scrollToTopSmooth(): void {
+    this.toolbarHidden.set(false);
+    this.scrollRestoreSeq++;
+    this.savedScrollTop = 0;
+    this.lastScrollTop = 0;
+
+    const scroller = this.getScrollContainer();
+    if (!scroller || scroller.scrollTop <= 1) return;
+
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
+    scroller.scrollTo({
+      top: 0,
+      behavior: reducedMotion ? 'auto' : 'smooth',
+    });
+  }
+
+  private getScrollContainer(): HTMLElement | null {
+    if (this.scrollContainer?.isConnected) return this.scrollContainer;
+    this.scrollContainer = this.host.nativeElement.closest<HTMLElement>('.content');
+    return this.scrollContainer;
+  }
+
+  private isLibraryUrl(url: string): boolean {
+    return this.router.parseUrl(url).root.children['primary']?.segments[0]?.path === 'library';
+  }
+
+  private applyScrollTop(target: number, immediate = false): void {
+    const seq = ++this.scrollRestoreSeq;
+    const clampedTarget = Math.max(0, Math.round(target));
+    this.savedScrollTop = clampedTarget;
+    this.lastScrollTop = clampedTarget;
+    this.virtualizer.syncScroll(clampedTarget, true);
+
+    const commit = (): void => {
+      if (seq !== this.scrollRestoreSeq || !this.routeActive || !this.host.nativeElement.isConnected) {
+        return;
+      }
+      const scroller = this.getScrollContainer();
+      if (!scroller) return;
+      scroller.scrollTop = clampedTarget;
+      this.lastScrollTop = scroller.scrollTop;
+      this.virtualizer.syncScroll(scroller.scrollTop);
+    };
+
+    if (immediate || clampedTarget === 0) {
+      commit();
+    }
+
+    afterNextRender(
+      () => {
+        this.virtualizer.measureNow();
+        commit();
+        if (clampedTarget > 0) {
+          requestAnimationFrame(() => {
+            if (seq !== this.scrollRestoreSeq || !this.routeActive || !this.host.nativeElement.isConnected) {
+              return;
+            }
+            const scroller = this.getScrollContainer();
+            if (scroller && Math.abs(scroller.scrollTop - clampedTarget) > 4) {
+              scroller.scrollTop = clampedTarget;
+              this.lastScrollTop = scroller.scrollTop;
+              this.virtualizer.syncScroll(scroller.scrollTop);
+            }
+          });
+        }
+      },
+      { injector: this.injector },
+    );
+  }
+
+  /**
+   * 'stagger': GPU-only micro-stagger on visible items (first tab load, route entry, collections).
+   * 'fade': Smooth, non-shifting opacity dissolve on visible items (revisited tabs, layout, filter, sort).
+   */
+  private scheduleEntranceAnimation(mode: 'stagger' | 'fade'): void {
+    if (
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    ) {
+      return;
+    }
+
+    const seq = ++this.animSeq;
+    this.cancelActiveAnimations();
+
+    afterNextRender(
+      () => {
+        if (seq !== this.animSeq || !this.routeActive || !this.host.nativeElement.isConnected) {
+          return;
+        }
+
+        this.ngZone.runOutsideAngular(() => {
+          const container = this.host.nativeElement.querySelector<HTMLElement>('.catalog-view');
+          if (!container) return;
+
+          const allMounted = Array.from(
+            container.querySelectorAll<HTMLElement>('app-library-item, .album-heading'),
+          );
+
+          if (!allMounted.length) {
+            if (mode === 'fade') {
+              const anim = container.animate(
+                [{ opacity: 0 }, { opacity: 1 }],
+                { duration: 300, easing: 'cubic-bezier(0.25, 0.1, 0.25, 1)', fill: 'backwards' },
+              );
+              this.trackAnimation(anim);
+            }
+            return;
+          }
+
+          const scroller = this.getScrollContainer();
+          const scrollerRect = scroller?.getBoundingClientRect() ?? null;
+          const visible = scrollerRect
+            ? allMounted.filter((el) => {
+                const r = el.getBoundingClientRect();
+                return r.bottom > scrollerRect.top && r.top < scrollerRect.bottom;
+              })
+            : allMounted;
+
+          const isGrid = untracked(() => this.effectiveLayout()) === 'grid';
+
+          if (mode === 'fade') {
+            const targets = (visible.length ? visible : allMounted).slice(0, isGrid ? 32 : 24);
+            for (const el of targets) {
+              const anim = el.animate(
+                [
+                  { opacity: 0 },
+                  { opacity: 1 },
+                ],
+                {
+                  duration: 300,
+                  easing: 'cubic-bezier(0.25, 0.1, 0.25, 1)',
+                  fill: 'backwards',
+                },
+              );
+              this.trackAnimation(anim);
+            }
+            return;
+          }
+
+          const itemTargets = (visible.length ? visible : allMounted)
+            .filter((el) => el.tagName === 'APP-LIBRARY-ITEM')
+            .slice(0, isGrid ? 20 : 16);
+          const stepMs = isGrid ? 18 : 14;
+          const offsetY = isGrid ? 12 : 8;
+
+          for (let i = 0; i < itemTargets.length; i++) {
+            const delay = Math.min(i, 12) * stepMs;
+            const anim = itemTargets[i].animate(
+              [
+                {
+                  opacity: 0,
+                  transform: `translate3d(0, ${offsetY}px, 0) scale(0.988)`,
+                },
+                {
+                  opacity: 1,
+                  transform: 'translate3d(0, 0, 0) scale(1)',
+                },
+              ],
+              {
+                duration: 240,
+                delay,
+                easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+                fill: 'backwards',
+              },
+            );
+            this.trackAnimation(anim);
+          }
+        });
+      },
+      { injector: this.injector },
+    );
+  }
+
+  private trackAnimation(anim: Animation): void {
+    this.activeAnimations.push(anim);
+    anim.finished
+      .catch(() => undefined)
+      .finally(() => {
+        const idx = this.activeAnimations.indexOf(anim);
+        if (idx !== -1) this.activeAnimations.splice(idx, 1);
+      });
+  }
+
+  private cancelActiveAnimations(): void {
+    for (const anim of this.activeAnimations) {
+      anim.cancel();
+    }
+    this.activeAnimations = [];
+  }
+
+  private cancelEntranceAnimation(): void {
+    this.animSeq++;
+    this.cancelActiveAnimations();
+  }
 
   albumKey(entry: LibraryEntry): string {
     const song = entry.songs[0];
@@ -270,206 +676,106 @@ export class Library {
       collapsed.delete(key);
     } else {
       collapsed.add(key);
-      const hidden = new Set(this.entries().filter((item) => this.albumKey(item) === key).map((item) => item.key));
-      this.selection.update((selected) => new Set([...selected].filter((item) => !hidden.has(item))));
+      const hidden = new Set(
+        this.entries().filter((item) => this.albumKey(item) === key).map((item) => item.key),
+      );
+      this.catalogSelection.pruneKeys(hidden);
     }
     this.collapsedAlbums.set(collapsed);
-    this.anchorId = null;
   }
 
-  visibleIndex(entry: LibraryEntry): number {
-    return this.visibleIndices().get(entry.key) ?? -1;
-  }
-
-  constructor() {
-    void this.library.load(true);
-    this.playlistsService.refresh();
-
-    this.layoutService.dropCompleted$
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe(() => this.clearSelection());
-
-    this.layoutService.clearLibrarySelection$
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe(() => this.clearSelection());
-
-    this.destroyRef.onDestroy(() => this.marquee.destroy());
-
-    effect(() => {
-      const detail = this.detail();
-      if (detail?.kind === 'artist' && detail.songs[0]) this.artistInfo.request(detail.title, detail.songs[0].artist);
-      else if (!detail && this.tab() === 'artists') {
-        for (const artist of this.library.artists()) this.artistInfo.request(artist.displayArtist, artist.artist);
-      }
-    });
-
-    effect(() => {
-      const active = new Set(this.processingSongs().keys());
-      if (untracked(() => [...this.previousProcessing].some((key) => !active.has(key)))) {
-        void this.library.load(true).catch((error: unknown) => {
-          console.error('Could not refresh library after processing:', error);
-          this.actionError.set('Could not refresh the library after processing.');
-        });
-      }
-      this.previousProcessing = active;
-    });
-
-    effect(() => {
-      this.tab();
-      if (this.skipTabReset) {
-        this.skipTabReset = false;
-        return;
-      }
-      this.detailScrollTop = null;
-      this.detailScrollTab = null;
-      this.detail.set(null);
-      this.clearSelection();
-    });
-
-    effect(() => {
-      this.lyricsFilter();
-      this.clearSelection();
-    });
-
-    effect(() => {
-      const key = this.library.pendingOpen();
-      if (!key) return;
-      const entry = this.findEntry(key);
-      if (!entry) {
-        if (this.library.loaded()) this.library.pendingOpen.set(null);
-        return;
-      }
-      untracked(() => {
-        const tab: LibraryTab =
-          entry.kind === 'album' ? 'albums'
-            : entry.kind === 'artist' ? 'artists'
-              : entry.kind === 'genre' ? 'genres'
-                : 'playlists';
-        if (this.tab() !== tab) {
-          this.skipTabReset = true;
-          this.tab.set(tab);
-        }
-        this.clearSelection();
-        this.detailScrollTop = null;
-        this.detailScrollTab = null;
-        this.detail.set(entry);
-        this.library.pendingOpen.set(null);
-      });
-    });
+  private hasOpenToolbarPopup(): boolean {
+    return (
+      this.popupState.isOpen('library-toolbar', 'library-fit-singer') ||
+      this.popupState.isOpen('library-toolbar', 'library-filter') ||
+      this.popupState.isOpen('library-toolbar', 'library-sort')
+    );
   }
 
   @HostListener('pointerdown', ['$event'])
   startMarquee(event: PointerEvent): void {
-    this.marquee.handlePointerDown(event);
-  }
-
-  clearSelection(): void {
-    this.selection.set(new Set());
-    this.selectedKind.set(null);
-    this.anchorId = null;
-  }
-
-  selectOnly(entry: LibraryEntry): void {
-    this.layoutService.clearQueueSelection$.next();
-    this.layoutService.clearProcessingSelection$.next();
-    this.selection.set(new Set([entry.key]));
-    this.selectedKind.set(entry.kind);
-    this.anchorId = entry.key;
+    this.catalogSelection.startMarquee(event);
   }
 
   setSort(mode: SortMode): void {
     this.library.sorts.update((sorts) => ({ ...sorts, [this.tab()]: mode }));
+    this.scheduleEntranceAnimation('fade');
   }
 
-back(): void {
-  if (this.detail()) {
-    const scrollTop = this.detailScrollTop;
-    const tab = this.detailScrollTab;
-    this.detailScrollTop = null;
-    this.detailScrollTab = null;
-    this.detail.set(null);
-    this.clearSelection();
-    if (scrollTop !== null && tab === this.tab()) {
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
-          const content = this.host.nativeElement.closest<HTMLElement>('.content');
-          if (content?.isConnected && !this.detail() && this.tab() === tab) {
-            content.scrollTop = scrollTop;
-          }
-        });
-      });
+  back(): void {
+    if (this.detail()) {
+      const scrollTop = this.detailScrollTop ?? 0;
+      const targetTab = this.detailScrollTab ?? this.tab();
+      this.detailScrollTop = null;
+      this.detailScrollTab = null;
+      this.detail.set(null);
+      this.toolbarHidden.set(false);
+      this.catalogSelection.clear();
+      if (targetTab !== this.tab()) {
+        this.skipTabReset = true;
+        this.tab.set(targetTab);
+      }
+      this.applyScrollTop(scrollTop);
+
+      const isFirstVisit = !this.visitedTabs.has(targetTab);
+      this.visitedTabs.add(targetTab);
+      this.scheduleEntranceAnimation(isFirstVisit ? 'stagger' : 'fade');
+    } else {
+      void this.router.navigateByUrl('/');
     }
-  } else {
-    void this.router.navigateByUrl('/');
-  }
-}
-
-  isSelected(entry: LibraryEntry): boolean {
-    return this.selection().has(entry.key);
   }
 
-  isCurrent(entry: LibraryEntry): boolean {
-    const song = this.songsService.currentSong();
-    return !!song && entry.kind === 'song' && entry.key === `song:${songKey(song)}`;
-  }
-
-  activate(entry: LibraryEntry, _index: number, event: MouseEvent | KeyboardEvent): void {
-    if (this.entryProcessing(entry)) return;
-    this.layoutService.clearQueueSelection$.next();
-    this.layoutService.clearProcessingSelection$.next();
-
-    if (this.selectedKind() !== null && this.selectedKind() !== entry.kind) {
-      this.clearSelection();
-    }
-
-    const selectableIds = this.visibleEntries()
-      .filter((e) => !this.entryProcessing(e))
-      .map((e) => e.key);
-
-    const result = applyExplorerClick(
-      selectableIds,
-      entry.key,
-      this.selection(),
-      this.anchorId,
-      { ctrl: event.ctrlKey || event.metaKey, shift: event.shiftKey },
-      'clear-and-activate',
-    );
-    this.anchorId = result.anchorId;
-    this.selection.set(result.selection);
-    this.selectedKind.set(result.selection.size ? entry.kind : null);
-
-    if (result.activate && !this.entryUnavailable(entry)) {
+  activate(entry: LibraryEntry, event: MouseEvent | KeyboardEvent): void {
+    if (this.catalogSelection.handleClick(entry, this.visibleEntries(), event)) {
       this.open(entry);
     }
   }
 
-private open(entry: LibraryEntry): void {
-  if (entry.kind === 'song') {
-    void this.run(() => this.actions.playSongs(entry.songs));
-  } else {
-    const content = this.host.nativeElement.closest<HTMLElement>('.content');
-    if (!this.detail()) {
-      this.detailScrollTop = content?.scrollTop ?? null;
-      this.detailScrollTab = this.tab();
-    }
-    this.detail.set(entry);
-    this.clearSelection();
-    requestAnimationFrame(() => {
-      if (content?.isConnected) content.scrollTop = 0;
-    });
+  openEntryMenu(entry: LibraryEntry, event: MouseEvent): void {
+    if (this.processing.isEntryProcessing(entry)) return;
+    this.menuTarget.set(entry);
+    setTimeout(() => {
+      this.sharedMenu()?.openAt(event);
+    }, 0);
   }
-}
+
+  onSharedMenuAction(action: EntryAction): void {
+    const target = this.menuTarget();
+    if (target) this.onAction(target, action);
+  }
+
+  onQuickAction(entry: LibraryEntry, { action, anchor }: QuickEntryAction): void {
+    this.entryActions.setAnchor(anchor);
+    this.onAction(entry, action);
+  }
+
+  private open(entry: LibraryEntry): void {
+    if (entry.kind === 'song') {
+      void this.run(() => this.actions.playSongs(entry.songs));
+    } else {
+      if (!this.detail()) {
+        this.detailScrollTop = this.savedScrollTop;
+        this.detailScrollTab = this.tab();
+      }
+      this.detail.set(entry);
+      this.toolbarHidden.set(false);
+      this.catalogSelection.clear();
+      this.applyScrollTop(0);
+      this.scheduleEntranceAnimation('stagger');
+    }
+  }
 
   @HostListener('document:keydown', ['$event'])
   onKeydown(event: KeyboardEvent): void {
+    if (!this.host.nativeElement.isConnected) return;
     const target = event.target as HTMLElement | null;
     if (target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return;
 
     if (event.key === 'Escape') {
-      if (this.selection().size) {
+      if (this.catalogSelection.selection().size) {
         event.preventDefault();
         event.stopImmediatePropagation();
-        this.clearSelection();
+        this.catalogSelection.clear();
       } else if (this.detail()) {
         event.preventDefault();
         event.stopImmediatePropagation();
@@ -477,69 +783,17 @@ private open(entry: LibraryEntry): void {
       }
     } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') {
       event.preventDefault();
-      const visible = this.visibleEntries().filter((e) => !this.entryProcessing(e));
-      if (visible.length) {
-        this.selection.set(new Set(visible.map((e) => e.key)));
-        this.selectedKind.set(visible[0].kind);
-        this.layoutService.clearQueueSelection$.next();
-        this.layoutService.clearProcessingSelection$.next();
-      }
-    } else if (event.key === 'Enter' && this.selection().size && !event.defaultPrevented) {
-      const songs = this.selectedSongs();
+      this.catalogSelection.selectAll(this.visibleEntries());
+    } else if (event.key === 'Enter' && this.catalogSelection.selection().size && !event.defaultPrevented) {
+      const songs = this.catalogSelection.selectedSongs(this.entries());
       if (songs.length) void this.run(() => this.actions.playSongs(songs));
     }
   }
 
-  onDragStart(event: DragEvent, entry: LibraryEntry): void {
-    if (event.ctrlKey || event.metaKey || this.entryUnavailable(entry)) {
-      event.preventDefault();
-      return;
-    }
-
-    let dragged = this.entries().filter((e) => this.selection().has(e.key));
-    if (!this.selection().has(entry.key)) {
-      dragged = [entry];
-      this.temporaryDragKey = entry.key;
-    } else {
-      this.temporaryDragKey = null;
-    }
-
-    const songs = this.playable(this.uniqueSongs(dragged));
-    if (!songs.length) {
-      event.preventDefault();
-      this.temporaryDragKey = null;
-      return;
-    }
-
-    writeDragPayload(event, songs);
-    setQueueItemDragImage(event, {
-      songs: dragged.map((e) => ({
-        title: e.title,
-        artist: e.kind === 'song' ? songArtist(e.songs[0]) : e.subtitle,
-        coverUrl: e.covers[0] ?? null,
-      })),
-      count: songs.length,
-    });
-    this.layoutService.beginDrag(songs);
-  }
-
-  onDragEnd(): void {
-    this.layoutService.endDrag();
-    if (this.temporaryDragKey) {
-      this.selection.update((set) => {
-        if (!set.has(this.temporaryDragKey!)) return set;
-        const next = new Set(set);
-        next.delete(this.temporaryDragKey!);
-        return next;
-      });
-      this.temporaryDragKey = null;
-    }
-  }
-
   onAction(entry: LibraryEntry, action: EntryAction): void {
-    if (this.entryProcessing(entry)) return;
+    if (this.processing.isEntryProcessing(entry)) return;
     const isPlaybackAction = ['play', 'shuffle', 'play-next', 'queue'].includes(action);
-    if (isPlaybackAction && this.entryUnavailable(entry)) return;
+    if (isPlaybackAction && this.processing.isEntryUnavailable(entry)) return;
 
     if (action === 'rename-playlist' && entry.playlistId) {
       this.playlistDraft.set({ id: entry.playlistId, name: entry.title });
@@ -548,25 +802,25 @@ private open(entry: LibraryEntry): void {
     } else {
       const ownSongsOnly = ['edit', 'open', 'go-album', 'go-artist'].includes(action);
       const allowUnplayable = ['edit', 'open', 'go-album', 'go-artist', 'delete', 'delete-playlist'].includes(action);
-      const source = ownSongsOnly ? entry.songs : this.actionSongs(entry);
-      const songs = allowUnplayable ? source : this.playable(source);
+      const source = ownSongsOnly ? entry.songs : this.catalogSelection.actionSongs(entry, this.entries());
+      const songs = allowUnplayable ? source : this.processing.playable(source);
       if (!songs.length && action !== 'delete-playlist') return;
       const target = { kind: entry.kind, title: entry.title, songs, playlistId: entry.playlistId };
-void this.run(async () => {
-     await this.entryActions.perform(target, action);
-     if (action === 'delete') {
-       this.dropDeletedFromDetail();
-     } else if (['queue', 'play-next', 'play', 'shuffle'].includes(action)) {
-       this.clearSelection();
-     }
-   });
+      void this.run(async () => {
+        await this.entryActions.perform(target, action);
+        if (action === 'delete') {
+          this.dropDeletedFromDetail();
+        } else if (['queue', 'play-next', 'play', 'shuffle'].includes(action)) {
+          this.catalogSelection.clear();
+        }
+      });
     }
   }
 
   detailAction(action: 'play' | 'shuffle' | 'queue' | 'next', anchor?: HTMLElement | void): void {
     const detail = this.detail();
     if (!detail) return;
-    let songs = this.playable(detail.songs);
+    let songs = this.processing.playable(detail.songs);
     const targetAnchor = anchor instanceof HTMLElement ? anchor : null;
     if (action === 'shuffle') songs = [...songs].sort(() => Math.random() - 0.5);
     if (action === 'queue') void this.run(() => this.actions.enqueue(songs, null, false, targetAnchor));
@@ -610,7 +864,7 @@ void this.run(async () => {
     this.detail.update((d) =>
       d ? { ...d, songs: d.songs.filter((song) => index.has(songKey(song))) } : d,
     );
-    this.clearSelection();
+    this.catalogSelection.clear();
   }
 
   private findEntry(key: string): LibraryEntry | null {
@@ -618,15 +872,17 @@ void this.run(async () => {
     if (album) return albumEntry(album);
     const artist = this.library.artists().find((a) => `artist:${a.key}` === key);
     if (artist) return artistEntry(artist);
-    const genre = genreEntries(this.library.songs(), this.settingsService.genreDelimiters()).find((entry) => entry.key === key);
-    if (genre) return genre;
+    const genre = this.library.genres().find((entry) => `genre:${entry.key}` === key);
+    if (genre) return genreGroupEntry(genre);
     const playlist = this.playlists().find((p) => `playlist:${p.id}` === key);
     return playlist ? playlistEntry(playlist, this.library.songByKey()) : null;
   }
 
   private detailSongs(detail: LibraryEntry): LibraryEntry[] {
     const index = this.library.songByKey();
-    const current = detail.songs.map((song) => index.get(songKey(song))).filter((song): song is SongManifest => !!song);
+    const current = detail.songs
+      .map((song) => index.get(songKey(song)))
+      .filter((song): song is SongManifest => !!song);
     const songs = detail.kind === 'artist' || detail.kind === 'genre' ? sortArtistSongs(current) : current;
     if (detail.kind === 'album') {
       songs.sort(
@@ -636,24 +892,6 @@ void this.run(async () => {
       );
     }
     return songs.map(songEntry);
-  }
-
-  private selectedSongs(): SongManifest[] {
-    return this.playable(this.uniqueSongs(this.entries().filter((e) => this.selection().has(e.key))));
-  }
-
-  private actionSongs(entry: LibraryEntry): SongManifest[] {
-    return this.selection().has(entry.key) ? this.uniqueSongs(this.entries().filter((e) => this.selection().has(e.key))) : entry.songs;
-  }
-
-  private uniqueSongs(entries: LibraryEntry[]): SongManifest[] {
-    const seen = new Map<string, SongManifest>();
-    entries.forEach((e) => e.songs.forEach((song) => seen.set(songKey(song), song)));
-    return [...seen.values()];
-  }
-
-  private playable(songs: SongManifest[]): SongManifest[] {
-    return songs.filter((song) => !this.songUnavailable(song));
   }
 
   private async run(task: () => Promise<unknown>): Promise<void> {

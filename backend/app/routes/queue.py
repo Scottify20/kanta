@@ -42,6 +42,7 @@ from app.services.lyrics import (
     max_offset_ms_for_duration,
     save_lyrics_offset_ms,
     saved_lyrics_level,
+    upgrade_lyrics_from_file,
 )
 from app.services.metadata import extract_raw_metadata, sanitize_filename
 from app.services.queue_manager import QueueItem, QueuePriority, queue_manager
@@ -142,6 +143,10 @@ class LyricsTimingRequest(BaseModel):
     offset_ms: int
 
 
+class RefetchLyricsRequest(BaseModel):
+    mode: Literal["auto", "ttml", "lrc"] = "auto"
+
+
 @router.post("/add", status_code=202)
 async def add_to_queue(
     file: UploadFile = File(...),
@@ -211,10 +216,21 @@ async def add_to_queue(
     )
     location = find_song_directory(item.artist, item.album, item.title)
     if location and _has_playable_stems(location[0]):
+        upgraded = False
+        if content is not None and lyrics_path.is_file():
+            upgraded = await asyncio.to_thread(
+                upgrade_lyrics_from_file, location[0] / "lyrics", lyrics_path, item.title
+            )
+            if upgraded:
+                library.invalidate(location[0])
         input_path.unlink(missing_ok=True)
         lyrics_path.unlink(missing_ok=True)
         return {
-            "message": "Skipped; this song is already in the library.",
+            "message": (
+                "Skipped; already in library (upgraded lyrics)."
+                if upgraded
+                else "Skipped; this song is already in the library."
+            ),
             "item": None,
             "skipped": "already_in_library",
         }
@@ -482,11 +498,14 @@ async def list_songs(
 
 
 @songs_router.get("/songs/stream")
-async def stream_songs(request: Request) -> StreamingResponse:
+async def stream_songs(
+    request: Request,
+    refresh: bool = Query(default=False),
+) -> StreamingResponse:
     """NDJSON: one JSON array of songs per line, so the UI can fill in while the library is scanned."""
     base_url = str(request.base_url)
     cancel = threading.Event()
-    batches = library.stream_songs(base_url, cancel=cancel)
+    batches = library.stream_songs(base_url, cancel=cancel, force_refresh=refresh)
 
     async def body():
         try:
@@ -853,7 +872,12 @@ async def upload_song_lyrics(
 
 
 @songs_router.post("/songs/{artist}/{album}/{title}/lyrics/refetch")
-async def refetch_song_lyrics(artist: str, album: str, title: str) -> Dict[str, Any]:
+async def refetch_song_lyrics(
+    artist: str,
+    album: str,
+    title: str,
+    options: RefetchLyricsRequest = Body(default=RefetchLyricsRequest()),
+) -> Dict[str, Any]:
     """Search the enabled providers for lyrics and return the best match without saving it."""
     song_dir, _, _ = _locate(artist, album, title)
     reference = await asyncio.to_thread(library.reference_audio, song_dir)
@@ -865,6 +889,7 @@ async def refetch_song_lyrics(artist: str, album: str, title: str) -> Dict[str, 
         names.get("album") or album,
         names.get("title") or title,
         duration,
+        options.mode,
     )
     return {"found": candidate is not None, **(candidate or {})}
 
@@ -953,15 +978,17 @@ def _validate_analysis_options(options: SongAnalysisOptions) -> None:
         raise HTTPException(status_code=400, detail="Select at least one analysis.")
 
 
-def _find_vocal_stem(song_dir: Path) -> Path | None:
+def _find_vocal_stems(song_dir: Path) -> tuple[Path | None, Path | None]:
+    """Return (primary_vocal_stem, fallback_vocal_stem), preferring Lead Vocals over full Vocals."""
     stems_dir = song_dir / "stems"
     try:
         files = list(stems_dir.iterdir())
     except FileNotFoundError:
-        return None
+        return None, None
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"Could not inspect vocal stems: {exc}") from exc
-    for suffix in ("(lead vocals)", "(vocals)"):
+
+    def _by_suffix(suffix: str) -> Path | None:
         stems = sorted(
             (
                 path for path in files
@@ -971,16 +998,24 @@ def _find_vocal_stem(song_dir: Path) -> Path | None:
             ),
             key=lambda path: path.name.casefold(),
         )
-        if stems:
-            return stems[0]
-    return None
+        return stems[0] if stems else None
+
+    lead = _by_suffix("(lead vocals)")
+    full = _by_suffix("(vocals)")
+    if lead is not None:
+        return lead, full
+    return full, None
 
 
-def _vocal_stem_path(song_dir: Path) -> Path:
-    vocal_stem = _find_vocal_stem(song_dir)
-    if vocal_stem is None:
+def _find_vocal_stem(song_dir: Path) -> Path | None:
+    return _find_vocal_stems(song_dir)[0]
+
+
+def _vocal_stem_paths(song_dir: Path) -> tuple[Path, Path | None]:
+    primary, fallback = _find_vocal_stems(song_dir)
+    if primary is None:
         raise HTTPException(status_code=409, detail="Song has no vocal stem to analyze")
-    return vocal_stem
+    return primary, fallback
 
 
 def _sidecar_has_vocal_range(song_dir: Path) -> bool:
@@ -1066,9 +1101,10 @@ def _run_library_reanalysis(
             )
 
             vocal_path = None
+            vocal_fallback = None
             if analyze_vocals:
                 try:
-                    vocal_path = _vocal_stem_path(song_dir)
+                    vocal_path, vocal_fallback = _vocal_stem_paths(song_dir)
                 except HTTPException as exc:
                     if exc.status_code != 409:
                         raise
@@ -1076,7 +1112,7 @@ def _run_library_reanalysis(
 
             if vocal_path is not None:
                 _audio_analysis_executor.submit(
-                    analyze_and_save_vocal_range, song_dir, vocal_path
+                    analyze_and_save_vocal_range, song_dir, vocal_path, vocal_fallback
                 ).result()
                 library.invalidate(song_dir)
             key_path = _key_analysis_audio_path(song_dir) if analyze_key else None
@@ -1152,13 +1188,14 @@ async def analyze_song_vocal_range(
     changed = False
     try:
         if options.vocal_range:
-            vocal_path = _vocal_stem_path(song_dir)
+            vocal_path, vocal_fallback = _vocal_stem_paths(song_dir)
             try:
                 vocal_range = await asyncio.get_running_loop().run_in_executor(
                     _audio_analysis_executor,
                     analyze_and_save_vocal_range,
                     song_dir,
                     vocal_path,
+                    vocal_fallback,
                 )
             except (OSError, ValueError, RuntimeError) as exc:
                 raise HTTPException(

@@ -1,49 +1,144 @@
-    <div class="color-picker">
-      <div class="color-header">
-        <span class="color-label">{{ label() }}</span>
-        <span class="color-hex" [style.--swatch]="value()">
-          <i class="hex-dot"></i>
-          {{ value().toUpperCase() }}
-        </span>
-      </div>
+<div class="color-picker" [class.is-compact]="compact()" data-keep-open>
+  @if (compact()) {
+    <button
+      type="button"
+      class="compact-trigger"
+      data-keep-open
+      [class.is-open]="customOpen()"
+      [attr.aria-expanded]="customOpen()"
+      (click)="toggleCustom()"
+    >
+      <span class="compact-label">{{ label() }}</span>
+      <span class="compact-chip">
+        <i class="swatch-dot" [style.background]="value()"></i>
+        <span class="compact-hex">{{ value().toUpperCase() }}</span>
+      </span>
+    </button>
+  } @else {
+    <div class="color-header">
+      <span class="color-label">{{ label() }}</span>
+      <span class="color-hex" [style.--swatch]="value()">
+        <i class="hex-dot"></i>
+        {{ value().toUpperCase() }}
+      </span>
+    </div>
 
-      <div class="swatch-grid" role="radiogroup" [attr.aria-label]="label()">
-        @for (color of presets(); track color) {
-          <button
-            type="button"
-            class="swatch"
-            role="radio"
-            [attr.aria-checked]="isSelected(color)"
-            [attr.aria-label]="'Select color ' + color"
-            [style.--swatch]="color"
-            [class.selected]="isSelected(color)"
-            (click)="valueChange.emit(color)"
-          >
-            @if (isSelected(color)) {
-              <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <polyline points="20 6 9 17 4 12" />
-              </svg>
+    <div class="swatch-grid" role="radiogroup" [attr.aria-label]="label()">
+      @for (color of presets(); track color) {
+        <button
+          type="button"
+          class="swatch"
+          role="radio"
+          data-keep-open
+          [attr.aria-checked]="isSelected(color)"
+          [attr.aria-label]="'Select color ' + color"
+          [style.--swatch]="color"
+          [class.selected]="isSelected(color)"
+          (click)="pickPreset(color)"
+        >
+          @if (isSelected(color)) {
+            <svg lucideCheck [size]="13"></svg>
+          }
+        </button>
+      }
+
+      <button
+        type="button"
+        class="swatch custom-swatch"
+        data-keep-open
+        [class.selected]="isCustom() || customOpen()"
+        [attr.aria-expanded]="customOpen()"
+        aria-label="Pick custom color"
+        title="Custom color"
+        (click)="toggleCustom()"
+      >
+        <svg lucidePipette [size]="13"></svg>
+      </button>
+    </div>
+  }
+
+  <div class="custom-collapse" [class.is-open]="customOpen()">
+    <div class="custom-collapse-inner">
+      <div class="custom-panel" data-keep-open>
+        @if (compact() && presets().length) {
+          <div class="compact-presets" role="radiogroup" [attr.aria-label]="label() + ' presets'">
+            @for (color of presets(); track color) {
+              <button
+                type="button"
+                class="swatch mini-swatch"
+                role="radio"
+                data-keep-open
+                [attr.aria-checked]="isSelected(color)"
+                [style.--swatch]="color"
+                [class.selected]="isSelected(color)"
+                (click)="pickPreset(color)"
+              >
+                @if (isSelected(color)) {
+                  <svg lucideCheck [size]="11"></svg>
+                }
+              </button>
             }
-          </button>
+          </div>
         }
 
-        <label
-          class="swatch custom-swatch"
-          [class.selected]="isCustom()"
-          [style.--swatch]="value()"
-          title="Pick custom color"
+        <!-- 2D Saturation / Brightness Canvas -->
+        <div
+          #svPad
+          class="sv-pad"
+          [style.background-color]="hueCssColor()"
+          (pointerdown)="startSvDrag($event)"
+          (pointermove)="moveSvDrag($event)"
+          (pointerup)="endDrag($event)"
+          (pointercancel)="endDrag($event)"
         >
-          <input
-            type="color"
-            [value]="value()"
-            (input)="valueChange.emit($any($event.target).value)"
-            aria-label="Pick custom color"
-          />
-          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M12 20h9" />
-            <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
-          </svg>
-        </label>
+          <span class="sv-white" aria-hidden="true"></span>
+          <span class="sv-black" aria-hidden="true"></span>
+          <span
+            class="sv-thumb"
+            [style.left.%]="saturation() * 100"
+            [style.top.%]="(1 - brightness()) * 100"
+            [style.background]="value()"
+            aria-hidden="true"
+          ></span>
+        </div>
+
+        <!-- Hue Spectrum Bar -->
+        <div
+          #hueTrack
+          class="hue-track"
+          (pointerdown)="startHueDrag($event)"
+          (pointermove)="moveHueDrag($event)"
+          (pointerup)="endDrag($event)"
+          (pointercancel)="endDrag($event)"
+        >
+          <span
+            class="hue-thumb"
+            [style.left.%]="(hue() / 359) * 100"
+            [style.background]="hueCssColor()"
+            aria-hidden="true"
+          ></span>
+        </div>
+
+        <!-- Hex Readout & Manual Input -->
+        <div class="hex-input-row">
+          <span class="preview-pill" [style.background]="value()" aria-hidden="true"></span>
+          <label class="hex-field">
+            <span class="hex-prefix">HEX</span>
+            <input
+              type="text"
+              maxlength="7"
+              spellcheck="false"
+              autocomplete="off"
+              data-keep-open
+              [value]="hexDraft()"
+              (input)="onHexInput($event)"
+              (blur)="onHexBlur()"
+              (keydown)="$event.stopPropagation()"
+              aria-label="Hex color code"
+            />
+          </label>
+        </div>
       </div>
     </div>
-  
+  </div>
+</div>

@@ -18,57 +18,43 @@
     <ol
       #trackListElement
       class="track-list"
-      [class.is-reordering]="drag.active()"
-      [style.padding-bottom.px]="drag.active() ? drag.slotHeight() : null"
-      (dragover)="onExternalDragOver($event)"
+      [class.is-reordering]="drag.active() || overQueue()"
+      [style.padding-bottom.px]="drag.active() ? drag.slotHeight() : (externalDropVisual() ? externalSlotPitch() : null)"
       (dragleave)="onExternalDragLeave($event)"
       (drop)="dropExternal($event)"
     >
       @if (items().length === 0) {
-        @if (overQueue() || pendingDropped()) {
-          @if (phantomSongs().length > 1 && !pendingDropped()) {
-            <li class="phantom-stack" aria-hidden="true">
-              @for (p of phantomItems().slice(0, 3); track p.task_id; let sIdx = $index) {
-                <div class="stack-card" [style.--depth]="sIdx">
-                  <app-queue-track-summary [item]="p" />
+        @if ((overQueue() || pendingDropped()) && phantomItems().length > 0) {
+          <li class="empty-drop-preview" [style.--row-height.px]="externalRowHeight()" aria-hidden="true">
+            <div class="queue-drag-preview external-drop-static">
+              @if (phantomItems().length > 1) {
+                <div class="drag-stack-visual">
+                  @for (p of phantomItems().slice(0, 3); track p.task_id; let depth = $index) {
+                    <div class="drag-stack-card" [style.--depth]="depth">
+                      <app-queue-track-summary [item]="p" />
+                    </div>
+                  }
+                  <span class="drag-stack-badge">{{ phantomItems().length }} songs</span>
+                </div>
+              } @else {
+                <div class="drag-single-card">
+                  <app-queue-track-summary [item]="phantomItems()[0]" />
                 </div>
               }
-              <span class="stack-badge">{{ phantomSongs().length }} tracks</span>
-            </li>
-          } @else {
-            @for (p of phantomItems(); track p.task_id) {
-              <li class="queue-row phantom-row" aria-hidden="true">
-                <app-queue-track-summary [item]="p" />
-              </li>
-            }
-          }
+            </div>
+          </li>
         } @else {
           <li class="drop-zone" [class.is-over]="overQueue()">
-            <span>Drop processed songs here</span>
+            <span class="drop-icon" aria-hidden="true">
+              <svg lucideListMusic [size]="20"></svg>
+            </span>
+            <strong>Queue is empty</strong>
+            <span>Drag songs from your catalog here, or queue them from any menu.</span>
           </li>
         }
       }
 
       @for (item of items(); track item.task_id; let i = $index) {
-        @if (effectiveDropIndex() === i) {
-          @if (phantomSongs().length > 1 && !pendingDropped()) {
-            <li class="phantom-stack" aria-hidden="true">
-              @for (p of phantomItems().slice(0, 3); track p.task_id; let sIdx = $index) {
-                <div class="stack-card" [style.--depth]="sIdx">
-                  <app-queue-track-summary [item]="p" />
-                </div>
-              }
-              <span class="stack-badge">{{ phantomSongs().length }} tracks</span>
-            </li>
-          } @else {
-            @for (p of phantomItems(); track p.task_id) {
-              <li class="queue-row phantom-row" aria-hidden="true">
-                <app-queue-track-summary [item]="p" />
-              </li>
-            }
-          }
-        }
-
         <li
           [attr.data-task-id]="item.task_id"
           class="queue-row"
@@ -76,8 +62,8 @@
           [class.is-current]="activeTaskId() === item.task_id"
           [class.is-paused]="item.status === 'paused'"
           [class.is-dragged-hidden]="drag.draggedIds().has(item.task_id)"
-          [class.is-unstacking]="drag.justDroppedIds().has(item.task_id)"
-          [style.transform]="rowShiftPx(item) ? 'translateY(' + rowShiftPx(item) + 'px)' : null"
+          [class.is-unstacking]="drag.justDroppedIds().has(item.task_id) || justDroppedIds().has(item.task_id)"
+          [style.transform]="rowShiftPx(item, i) ? 'translate3d(0, ' + rowShiftPx(item, i) + 'px, 0)' : null"
           tabindex="0"
           (pointerdown)="drag.handleRowPointerDown(item, $event)"
           (click)="handleRowClick(item, $event)"
@@ -91,10 +77,15 @@
             [current]="activeTaskId() === item.task_id"
             [playbackActive]="playbackActive()"
             [selectedCount]="isItemSelected(item) ? selectedTaskIds().size : 0"
+            [selectedItems]="isItemSelected(item) ? selectedItems() : []"
             [isFirst]="i === 0"
             [isLast]="i === items().length - 1"
+            [canBatchMoveUp]="canMoveSelectedUp()"
+            [canBatchMoveDown]="canMoveSelectedDown()"
             (moveUp)="moveItem(i, 'up')"
             (moveDown)="moveItem(i, 'down')"
+            (batchMoveUp)="moveSelected('up')"
+            (batchMoveDown)="moveSelected('down')"
             (batchRemove)="removeSelectedItems()"
             (pause)="pause.emit(item)"
             (resume)="resume.emit(item)"
@@ -104,29 +95,36 @@
         </li>
       }
 
-      @if (effectiveDropIndex() !== null && items().length > 0 && effectiveDropIndex() === items().length) {
-        @if (phantomSongs().length > 1 && !pendingDropped()) {
-          <li class="phantom-stack" aria-hidden="true">
-            @for (p of phantomItems().slice(0, 3); track p.task_id; let sIdx = $index) {
-              <div class="stack-card" [style.--depth]="sIdx">
-                <app-queue-track-summary [item]="p" />
+      @if (externalDropVisual(); as ext) {
+        <li
+          class="queue-drag-preview external-drop-slot"
+          [class.is-gliding]="overQueue()"
+          [style.transform]="'translate3d(0, ' + ext.top + 'px, 0)'"
+          [style.--row-height.px]="ext.height"
+          aria-hidden="true"
+        >
+          <div class="external-drop-slot-inner">
+            @if (ext.items.length > 1) {
+              <div class="drag-stack-visual">
+                @for (p of ext.items.slice(0, 3); track p.task_id; let depth = $index) {
+                  <div class="drag-stack-card" [style.--depth]="depth">
+                    <app-queue-track-summary [item]="p" />
+                  </div>
+                }
+                <span class="drag-stack-badge">{{ ext.items.length }} songs</span>
+              </div>
+            } @else {
+              <div class="drag-single-card">
+                <app-queue-track-summary [item]="ext.items[0]" />
               </div>
             }
-            <span class="stack-badge">{{ phantomSongs().length }} tracks</span>
-          </li>
-        } @else {
-          @for (p of phantomItems(); track p.task_id) {
-            <li class="queue-row phantom-row" aria-hidden="true">
-              <app-queue-track-summary [item]="p" />
-            </li>
-          }
-        }
+          </div>
+        </li>
       }
     </ol>
   </div>
 
-  <!-- Full-Width Fixed Floating Drag Preview -->
-@if (drag.preview(); as p) {
+  @if (drag.preview(); as p) {
     <div
       class="queue-drag-preview"
       [style.left.px]="p.left"
@@ -142,7 +140,7 @@
               <app-queue-track-summary [item]="s" />
             </div>
           }
-          <span class="drag-stack-badge">{{ p.items.length }} tracks</span>
+          <span class="drag-stack-badge">{{ p.items.length }} songs</span>
         </div>
       } @else {
         <div class="drag-single-card">

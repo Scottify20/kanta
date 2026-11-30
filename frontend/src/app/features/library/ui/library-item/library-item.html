@@ -21,16 +21,31 @@
       <div class="placeholder"></div>
     }
 
-    <span class="check"></span>
-
     @if (progress() !== null) {
       <div class="progress" [style.--progress]="progress() + '%'"></div>
     }
   </div>
 
   <div class="text">
-    <div class="title-row">
-      <strong>{{ entry().title }}</strong>
+    <strong class="title">{{ entry().title }}</strong>
+    @if (entry().kind === 'song' && layout() === 'list') {
+      <small class="subtitle">
+        <span>{{ entry().artist }}</span>
+        @if (showAlbum() && entry().album) {
+          <span class="inline-album"> · {{ entry().album }}</span>
+        }
+      </small>
+    } @else {
+      <small class="subtitle">{{ entry().subtitle }}</small>
+    }
+  </div>
+
+  @if (entry().kind === 'song' && layout() === 'list') {
+    @if (showAlbum()) {
+      <span class="col-album" [attr.title]="entry().album">{{ entry().album }}</span>
+    }
+
+    <div class="col-badges">
       @if (lyricsLevel(); as level) {
         @if (level !== 'none') {
           <span class="lyrics-chip" [class]="'level-' + level">
@@ -38,24 +53,46 @@
           </span>
         }
       }
-      @if (entry().kind === 'song' && entry().songs[0]?.is_duet) {
+      @if (isDuet()) {
         <span class="lyrics-chip duet">Duet</span>
       }
       @if (vocalFitLabel(); as fit) {
         <span class="fit-pill" [class]="'fit-' + vocalFit()?.status">{{ fit }}</span>
       }
     </div>
-    <small>{{ entry().subtitle }}</small>
-  </div>
 
-<app-entry-menu
-    class="menu"
-    [kind]="entry().kind"
-    [popupId]="'entry:' + entry().key"
-    [playlists]="playlists()"
-    [inPlaylist]="inPlaylist()"
-    [selectedCount]="selectedCount()"
-    [playable]="!disabled()"
-    (action)="action.emit($event)"
-  />
+    <span class="col-duration">{{ durationLabel() }}</span>
+  }
+
+  <div class="row-actions">
+    @if (layout() === 'list' && !disabled() && progress() === null) {
+      <button
+        type="button"
+        class="row-action-btn quick-btn"
+        aria-label="Play next"
+        appTooltip="Play next"
+        (click)="onQuickAction('play-next', $event)"
+      >
+        <svg lucideSkipForward [size]="19"></svg>
+      </button>
+      <button
+        type="button"
+        class="row-action-btn quick-btn"
+        aria-label="Add to queue"
+        appTooltip="Add to queue"
+        (click)="onQuickAction('queue', $event)"
+      >
+        <svg lucideListPlus [size]="20"></svg>
+      </button>
+    }
+    <button
+      type="button"
+      class="row-action-btn more-btn"
+      aria-label="More options"
+      appTooltip="More options"
+      (click)="onMoreClick($event)"
+    >
+      <svg lucideMoreHorizontal [size]="20"></svg>
+    </button>
+  </div>
 </div>

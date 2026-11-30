@@ -103,6 +103,7 @@ export class PlaybackActions {
     afterTaskId: string | null = null,
     atFront = false,
     anchor?: AssignmentAnchor,
+    skipRoundRobin = false,
   ): Promise<string[]> {
     if (!songs.length) return [];
 
@@ -137,7 +138,7 @@ export class PlaybackActions {
         first = false;
       }
 
-      if (!atFront) {
+      if (!atFront && !skipRoundRobin) {
         await this.reorderQueueRoundRobin(createdTaskIds);
       }
 

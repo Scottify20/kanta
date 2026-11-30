@@ -1,228 +1,28 @@
+@use '../singer-form' as form;
+
 :host {
   display: contents;
 }
 
 .party-edit-popover {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  width: min(24rem, calc(100vw - 3rem));
-  max-width: 100%;
-  box-sizing: border-box;
-  padding: 1.45rem;
-  gap: 1.35rem;
-  color: #fff;
+  @include form.singer-popover-shell(24.5rem);
+  @include form.singer-form-fields;
 }
 
 .popover-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-
-  strong {
-    font-size: 0.94rem;
-    font-weight: 650;
-  }
-
-  .close-icon-btn {
-    border: 0;
-    background: transparent;
-    color: rgba(255, 255, 255, 0.6);
-    font-size: 1.3rem;
-    line-height: 1;
-    cursor: pointer;
-    padding: 0.1rem;
-
-    &:hover {
-      color: #fff;
-    }
-  }
-
-  .guest-badge {
-    margin-left: 0.45rem;
-    padding: 0.1rem 0.35rem;
-    border-radius: 0.3rem;
-    background: rgba(255, 184, 77, 0.22);
-    color: #ffc97a;
-    font-size: 0.6rem;
-    font-weight: 700;
-    text-transform: uppercase;
-  }
-}
-
-.edit-identity-row {
-  display: flex;
-  align-items: center;
-  gap: 0.85rem;
-}
-
-.avatar-uploader {
-  position: relative;
-  width: 3rem;
-  height: 3rem;
-  border-radius: 50%;
-  display: grid;
-  place-items: center;
-  font-size: 1rem;
-  font-weight: 700;
-  color: #fff;
-  overflow: hidden;
-  border: 1.5px solid rgba(255, 255, 255, 0.22);
-  flex-shrink: 0;
-
-  img {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-  }
-
-  .avatar-file-label {
-    position: absolute;
-    inset: 0;
-    display: grid;
-    place-items: center;
-    background: rgba(0, 0, 0, 0.45);
-    opacity: 0;
-    cursor: pointer;
-    transition: opacity 0.15s ease;
-
-    input {
-      display: none;
-    }
-
-    span {
-      font-size: 0.9rem;
-    }
-  }
-
-  &:hover .avatar-file-label {
-    opacity: 1;
-  }
-}
-
-.input-wrap {
-  display: grid;
-  gap: 0.4rem;
-  min-width: 0;
-
-  span {
-    color: rgba(255, 255, 255, 0.72);
-    font-size: 0.74rem;
-    font-weight: 550;
-  }
-
-  input[type='text'] {
-    width: 100%;
-    height: 2.35rem;
-    box-sizing: border-box;
-    padding: 0 0.75rem;
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    border-radius: 0.65rem;
-    background: rgba(255, 255, 255, 0.06);
-    color: #fff;
-    font-size: 0.82rem;
-    font-family: inherit;
-    transition: border-color 0.15s ease, background 0.15s ease;
-
-    &:focus {
-      outline: none;
-      border-color: rgba(255, 255, 255, 0.42);
-      background: rgba(255, 255, 255, 0.1);
-    }
-  }
-}
-
-.flex-1 {
-  flex: 1;
-}
-
-.voice-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: end;
-  gap: 0.65rem;
+  @include form.singer-popover-header;
 }
 
 .manual-notes-section {
   display: grid;
-  gap: 0.45rem;
-}
-
-.sub-label {
-  display: block;
-  color: rgba(255, 255, 255, 0.72);
-  font-size: 0.74rem;
-  font-weight: 600;
+  gap: 0.55rem;
 }
 
 .manual-pickers-grid {
   display: grid;
-  gap: 0.7rem;
-}
-
-.btn-calibrate {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 2.35rem;
-  padding: 0 0.95rem;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 0.65rem;
-  background: rgba(255, 255, 255, 0.08);
-  color: rgba(255, 255, 255, 0.9);
-  font-size: 0.78rem;
-  font-weight: 600;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
-
-  &:hover {
-    background: rgba(255, 255, 255, 0.16);
-    border-color: rgba(255, 255, 255, 0.24);
-    color: #fff;
-  }
+  gap: 0.65rem;
 }
 
 .edit-popover-footer {
-  display: flex;
-  justify-content: flex-end;
-  gap: 0.65rem;
-  padding-top: 0.35rem;
-}
-
-.btn-action-primary {
-  min-height: 2.4rem;
-  padding: 0 1.05rem;
-  border: 0;
-  border-radius: 0.65rem;
-  background: rgba(255, 255, 255, 0.94);
-  color: #141719;
-  font-size: 0.8rem;
-  font-weight: 700;
-  cursor: pointer;
-  transition: background 0.15s ease, transform 0.15s ease;
-
-  &:hover {
-    background: #fff;
-    transform: translateY(-1px);
-  }
-}
-
-.btn-action-secondary {
-  min-height: 2.4rem;
-  padding: 0 1rem;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 0.65rem;
-  background: rgba(255, 255, 255, 0.08);
-  color: rgba(255, 255, 255, 0.88);
-  font: inherit;
-  font-size: 0.8rem;
-  font-weight: 600;
-  cursor: pointer;
-  transition: background 0.15s ease, color 0.15s ease;
-
-  &:hover {
-    background: rgba(255, 255, 255, 0.15);
-    color: #fff;
-  }
+  @include form.singer-popover-footer;
 }

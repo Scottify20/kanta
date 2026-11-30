@@ -23,7 +23,11 @@ from app.services.metadata import (
     convert_and_tag_stem,
 )
 from app.services.vocal_analysis import analyze_and_save_vocal_range
-from app.services.lyrics import fetch_and_save_lyrics
+from app.services.lyrics import (
+    consolidate_best_lyrics,
+    fetch_and_save_lyrics,
+    lyrics_locked,
+)
 from app.services.paths import (
     configure_environment,
     ffprobe_path,
@@ -37,11 +41,13 @@ from app.services.storage import ensure_output_root_available
 from app.services.settings import (
     audio_extension,
     device_availability,
+    find_song_directory,
     get_inference_device,
     get_keep_original,
     get_model_dir,
     get_output_dir,
 )
+from app.services.tagging import AUDIO_SUFFIXES
 
 
 logger = logging.getLogger(__name__)
@@ -259,27 +265,65 @@ def _apply_inference_device(separator: "Separator") -> None:
         separator.onnx_execution_provider = ["CPUExecutionProvider"]
 
 
-def _preserve_existing_lyrics(existing_song_dir: Path, temp_song_dir: Path) -> None:
-    existing_lyrics_dir = existing_song_dir / "lyrics"
-    if not existing_lyrics_dir.is_dir():
+def _prepare_song_directory(
+    output_root: Path,
+    artist: str,
+    album: str,
+    title: str,
+    temp_song_dir: Path,
+) -> Path:
+    """Merge into an existing incomplete song folder when present, preserving stems, cover & sidecar."""
+    existing = find_song_directory(artist, album, title)
+    if existing and os.access(existing[0], os.W_OK):
+        final_song_dir = existing[0]
+    else:
+        final_song_dir = output_root / artist / album / title
+
+    if final_song_dir.exists():
+        for sub in ("covers", "lyrics", "stems"):
+            (final_song_dir / sub).mkdir(parents=True, exist_ok=True)
+        temp_cover = temp_song_dir / "covers" / "cover.jpg"
+        existing_cover = final_song_dir / "covers" / "cover.jpg"
+        if temp_cover.is_file() and (not existing_cover.is_file() or existing_cover.stat().st_size == 0):
+            shutil.copy2(temp_cover, existing_cover)
+        _rmtree_safe(temp_song_dir)
+    else:
+        final_song_dir.parent.mkdir(parents=True, exist_ok=True)
+        temp_song_dir.rename(final_song_dir)
+    return final_song_dir
+
+
+def _merge_input_lyrics(input_file_path: Path, song_dir: Path, title: str) -> None:
+    """Compare any uploaded lyrics sidecars against existing lyrics and keep the single best file."""
+    lyrics_dir = song_dir / "lyrics"
+    lyrics_dir.mkdir(parents=True, exist_ok=True)
+    uploaded = [
+        input_file_path.with_suffix(suffix)
+        for suffix in (".ttml", ".lrc")
+        if input_file_path.with_suffix(suffix).is_file()
+    ]
+    if lyrics_locked(lyrics_dir) and not uploaded:
         return
-    target_lyrics_dir = temp_song_dir / "lyrics"
-    target_lyrics_dir.mkdir(parents=True, exist_ok=True)
-    for source in existing_lyrics_dir.iterdir():
-        if source.is_file() and (
-            source.suffix.lower() in {".ttml", ".lrc"}
-            or source.name in {"timing.json", ".custom"}
-        ):
-            shutil.copy2(source, target_lyrics_dir / source.name)
+    if uploaded:
+        consolidate_best_lyrics(lyrics_dir, title, extra_candidates=uploaded)
+    else:
+        consolidate_best_lyrics(lyrics_dir, title)
 
 
-def _copy_input_lyrics(input_file_path: Path, song_dir: Path) -> None:
-    for suffix in (".ttml", ".lrc"):
-        source = input_file_path.with_suffix(suffix)
-        if source.is_file():
-            lyrics_dir = song_dir / "lyrics"
-            lyrics_dir.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, lyrics_dir / f"uploaded{suffix}")
+def _prune_stale_stem_variants(stems_dir: Path, stem_label: str, keep_path: Path) -> None:
+    """Remove older stems for the same role with a different extension (e.g. .mp3 vs .flac)."""
+    suffix_tag = f"({stem_label})".casefold()
+    try:
+        for existing in stems_dir.iterdir():
+            if (
+                existing.is_file()
+                and existing != keep_path
+                and existing.suffix.lower() in AUDIO_SUFFIXES
+                and existing.stem.casefold().endswith(suffix_tag)
+            ):
+                existing.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def run_basic_pipeline(input_file_path: Path, task_id: Optional[str] = None) -> Path:
@@ -309,14 +353,8 @@ def _run_basic_pipeline(input_file_path: Path, output_root: Path, temp_dir: Path
         cover_path,
     ) = extract_metadata_and_setup_dirs(input_file_path, temp_song_dir)
 
-    final_song_dir = output_root / artist / album / title
-    final_song_dir.parent.mkdir(parents=True, exist_ok=True)
-
-    if final_song_dir.exists():
-        _preserve_existing_lyrics(final_song_dir, temp_song_dir)
-        _rmtree_safe(final_song_dir)
-    temp_song_dir.rename(final_song_dir)
-    _copy_input_lyrics(input_file_path, final_song_dir)
+    final_song_dir = _prepare_song_directory(output_root, artist, album, title, temp_song_dir)
+    _merge_input_lyrics(input_file_path, final_song_dir, title)
 
     stems_dir = final_song_dir / "stems"
     cover_path = final_song_dir / "covers" / "cover.jpg"
@@ -333,14 +371,16 @@ def _run_basic_pipeline(input_file_path: Path, output_root: Path, temp_dir: Path
 
     check_cancellation_and_update(task_id, "Creating original audio...", 25)
     if get_keep_original():
-        create_compressed_original_with_cover(
-            input_file_path,
-            final_song_dir / f"{title}{ext}",
-            cover_path,
-            raw_artist,
-            raw_album,
-            raw_title,
-        )
+        master_target = final_song_dir / f"{title}{ext}"
+        if not master_target.is_file():
+            create_compressed_original_with_cover(
+                input_file_path,
+                master_target,
+                cover_path,
+                raw_artist,
+                raw_album,
+                raw_title,
+            )
 
     separator: Optional["Separator"] = None
     try:
@@ -353,15 +393,18 @@ def _run_basic_pipeline(input_file_path: Path, output_root: Path, temp_dir: Path
         separator = None
 
     check_cancellation_and_update(task_id, "Converting stems...", 85)
+    inst_stem_path = stems_dir / f"{title} (Instrumental){ext}"
     convert_and_tag_stem(
         pass1_files[0],
-        stems_dir / f"{title} (Instrumental){ext}",
+        inst_stem_path,
         raw_artist,
         raw_album,
         f"{raw_title} (Instrumental)",
         input_file_path,
         cover_path,
     )
+    _prune_stale_stem_variants(stems_dir, "Instrumental", inst_stem_path)
+
     vocal_stem_path = stems_dir / f"{title} (Vocals){ext}"
     convert_and_tag_stem(
         pass1_files[1],
@@ -372,6 +415,8 @@ def _run_basic_pipeline(input_file_path: Path, output_root: Path, temp_dir: Path
         input_file_path,
         cover_path,
     )
+    _prune_stale_stem_variants(stems_dir, "Vocals", vocal_stem_path)
+
     analyze_and_save_vocal_range(final_song_dir, vocal_stem_path)
 
     check_cancellation_and_update(task_id, "Finalizing...", 95)
@@ -405,14 +450,8 @@ def _run_karaoke_pipeline(input_file_path: Path, output_root: Path, temp_dir: Pa
         cover_path,
     ) = extract_metadata_and_setup_dirs(input_file_path, temp_song_dir)
 
-    final_song_dir = output_root / artist / album / title
-    final_song_dir.parent.mkdir(parents=True, exist_ok=True)
-
-    if final_song_dir.exists():
-        _preserve_existing_lyrics(final_song_dir, temp_song_dir)
-        _rmtree_safe(final_song_dir)
-    temp_song_dir.rename(final_song_dir)
-    _copy_input_lyrics(input_file_path, final_song_dir)
+    final_song_dir = _prepare_song_directory(output_root, artist, album, title, temp_song_dir)
+    _merge_input_lyrics(input_file_path, final_song_dir, title)
 
     stems_dir = final_song_dir / "stems"
     cover_path = final_song_dir / "covers" / "cover.jpg"
@@ -429,14 +468,16 @@ def _run_karaoke_pipeline(input_file_path: Path, output_root: Path, temp_dir: Pa
 
     check_cancellation_and_update(task_id, "Creating master original...", 15)
     if get_keep_original():
-        create_compressed_original_with_cover(
-            input_file_path,
-            final_song_dir / f"{title}{ext}",
-            cover_path,
-            raw_artist,
-            raw_album,
-            raw_title,
-        )
+        master_target = final_song_dir / f"{title}{ext}"
+        if not master_target.is_file():
+            create_compressed_original_with_cover(
+                input_file_path,
+                master_target,
+                cover_path,
+                raw_artist,
+                raw_album,
+                raw_title,
+            )
 
     separator: Optional["Separator"] = None
     try:
@@ -451,15 +492,18 @@ def _run_karaoke_pipeline(input_file_path: Path, output_root: Path, temp_dir: Pa
         vocal_pass2_input = temp_dir / "vocal_temp.wav"
         shutil.copy(pass1_files[1], vocal_pass2_input)
 
+        inst_stem_path = stems_dir / f"{title} (Instrumental){ext}"
         convert_and_tag_stem(
             pass1_files[0],
-            stems_dir / f"{title} (Instrumental){ext}",
+            inst_stem_path,
             raw_artist,
             raw_album,
             f"{raw_title} (Instrumental)",
             input_file_path,
             cover_path,
         )
+        _prune_stale_stem_variants(stems_dir, "Instrumental", inst_stem_path)
+
         vocal_stem_path = stems_dir / f"{title} (Vocals){ext}"
         convert_and_tag_stem(
             pass1_files[1],
@@ -470,6 +514,7 @@ def _run_karaoke_pipeline(input_file_path: Path, output_root: Path, temp_dir: Pa
             input_file_path,
             cover_path,
         )
+        _prune_stale_stem_variants(stems_dir, "Vocals", vocal_stem_path)
 
         # Pass 2: Lead/Backing Vocals (40% -> 65%)
         TaskProgressTqdm.set_task_context(task_id, 40, 65, "Pass 2/3 (Karaoke Split)")
@@ -487,16 +532,26 @@ def _run_karaoke_pipeline(input_file_path: Path, output_root: Path, temp_dir: Pa
             input_file_path,
             cover_path,
         )
+        _prune_stale_stem_variants(stems_dir, "Lead Vocals", lead_vocal_stem_path)
+
+        backing_vocal_stem_path = stems_dir / f"{title} (Backing Vocals){ext}"
         convert_and_tag_stem(
             pass2_files[0],
-            stems_dir / f"{title} (Backing Vocals){ext}",
+            backing_vocal_stem_path,
             raw_artist,
             raw_album,
             f"{raw_title} (Backing Vocals)",
             input_file_path,
             cover_path,
         )
-        analyze_and_save_vocal_range(final_song_dir, lead_vocal_stem_path)
+        _prune_stale_stem_variants(stems_dir, "Backing Vocals", backing_vocal_stem_path)
+
+        # Prefer Lead Vocals for monophonic accuracy, falling back to full Vocals if sparse or duet-split.
+        analyze_and_save_vocal_range(
+            final_song_dir,
+            lead_vocal_stem_path,
+            fallback_audio_path=vocal_stem_path,
+        )
         if vocal_pass2_input.exists():
             vocal_pass2_input.unlink()
 
@@ -514,15 +569,17 @@ def _run_karaoke_pipeline(input_file_path: Path, output_root: Path, temp_dir: Pa
             if wav_file.exists():
                 wav_file.unlink()
             continue
+        stem_target = stems_dir / f"{title} ({stem_type}){ext}"
         convert_and_tag_stem(
             wav_file,
-            stems_dir / f"{title} ({stem_type}){ext}",
+            stem_target,
             raw_artist,
             raw_album,
             f"{raw_title} ({stem_type})",
             input_file_path,
             cover_path,
         )
+        _prune_stale_stem_variants(stems_dir, stem_type, stem_target)
 
     check_cancellation_and_update(task_id, "Finalizing files...", 95)
     return final_song_dir

@@ -6,6 +6,17 @@ import { DEFAULT_ARTIST_DELIMITER_LIST, DEFAULT_GENRE_DELIMITER_LIST } from '../
 
 export type DeviceId = 'cuda' | 'mps' | 'directml' | 'vulkan' | 'cpu';
 
+export interface UiDefaults {
+  lyrics_color_mode?: 'white' | 'automatic' | 'custom' | 'singer';
+  lyrics_custom_colors?: [string, string];
+  lyrics_scale?: number;
+  mini_lyrics_scale?: number;
+  lyrics_display_mode?: 'original' | 'transliteration';
+  google_transliteration_enabled?: boolean;
+  auto_adjust_key?: boolean;
+  round_robin_enabled?: boolean;
+}
+
 export interface AppSettings {
   output_dir: string;
   output_dirs: string[];
@@ -18,6 +29,7 @@ export interface AppSettings {
   artist_delimiters: string[];
   genre_delimiters: string[];
   developer_mode?: boolean;
+  ui_defaults?: UiDefaults;
   output_dirs_status?: OutputDirectoryStatus[];
   suggested_output_dir?: string;
 }
@@ -77,6 +89,44 @@ export class SettingsService {
   private readonly http = inject(HttpClient);
   readonly artistDelimiters = signal(DEFAULT_ARTIST_DELIMITER_LIST);
   readonly genreDelimiters = signal(DEFAULT_GENRE_DELIMITER_LIST);
+  private uiDefaultsSeeded = false;
+
+  /** Seeds unset localStorage UI keys from backend/app/default_settings.json without overwriting user choices. */
+  applyUiDefaults(defaults?: UiDefaults): void {
+    if (!defaults || this.uiDefaultsSeeded || typeof localStorage === 'undefined') return;
+    this.uiDefaultsSeeded = true;
+    try {
+      const seed = (key: string, value: string): void => {
+        if (localStorage.getItem(key) === null) localStorage.setItem(key, value);
+      };
+      if (defaults.lyrics_color_mode && defaults.lyrics_custom_colors?.length === 2) {
+        seed(
+          'kanta.lyricsColors',
+          JSON.stringify({ version: 3, mode: defaults.lyrics_color_mode, custom: defaults.lyrics_custom_colors }),
+        );
+      }
+      if (typeof defaults.lyrics_scale === 'number') {
+        seed('kanta.lyricsScale', String(defaults.lyrics_scale));
+      }
+      if (typeof defaults.mini_lyrics_scale === 'number') {
+        seed('kanta.miniLyrics.scale', String(defaults.mini_lyrics_scale));
+      }
+      if (defaults.lyrics_display_mode) {
+        seed('kanta.lyricsDisplayMode', defaults.lyrics_display_mode);
+      }
+      if (typeof defaults.google_transliteration_enabled === 'boolean') {
+        seed('kanta.googleTranslateEnabled', String(defaults.google_transliteration_enabled));
+      }
+      if (typeof defaults.auto_adjust_key === 'boolean') {
+        seed('kanta.party.autoAdjustKey', String(defaults.auto_adjust_key));
+      }
+      if (typeof defaults.round_robin_enabled === 'boolean') {
+        seed('kanta.party.roundRobin', String(defaults.round_robin_enabled));
+      }
+    } catch {
+      // Ignore unavailable storage.
+    }
+  }
 
   getLyricsSettings(): Observable<LyricsSettings> {
     return this.http.get<LyricsSettings>(`${API_URL}/api/settings/lyrics`);
@@ -97,6 +147,17 @@ export class SettingsService {
 
   getSettings(): Observable<AppSettings> {
     return this.http.get<AppSettings>(`${API_URL}/api/settings`);
+  }
+
+  getDefaults(): Observable<Record<string, unknown>> {
+    return this.http.get<Record<string, unknown>>(`${API_URL}/api/settings/defaults`);
+  }
+
+  resetSettings(options: { keep_folders?: boolean; keep_keys?: boolean } = {}): Observable<AppSettings> {
+    return this.http.post<AppSettings>(`${API_URL}/api/settings/reset`, {
+      keep_folders: options.keep_folders ?? true,
+      keep_keys: options.keep_keys ?? true,
+    });
   }
 
   updateSettings(settings: Pick<

@@ -1,3 +1,4 @@
+import copy
 import json
 import sys
 import threading
@@ -12,15 +13,102 @@ DEFAULT_OUTPUT_DIR = DATA_DIR / "separated"
 DEFAULT_MODEL_DIR = DATA_DIR / "models"
 SETTINGS_FILE = DATA_DIR / "settings.json"
 
-
 OUTPUT_MODES = ("basic", "full")
 OUTPUT_QUALITIES = ("high", "standard", "low")
 INFERENCE_DEVICES = ("cuda", "mps", "directml", "vulkan", "cpu")
-DEFAULT_ARTIST_DELIMITERS = ["&", ",", ";", "/", "+", "feat.", "ft."]
-DEFAULT_GENRE_DELIMITERS = [",", ";", "/", "|"]
+
+_FALLBACK_DEFAULTS: dict[str, Any] = {
+    "output_dir": None,
+    "output_dirs": [],
+    "default_output_dir": None,
+    "model_dir": None,
+    "output_mode": "basic",
+    "output_quality": "standard",
+    "inference_device": None,
+    "developer_mode": False,
+    "keep_original": True,
+    "artist_delimiters": ["&", ",", ";", "/", "+", "feat.", "ft."],
+    "genre_delimiters": [",", ";", "/", "|"],
+    "lyrics_auto_fetch": True,
+    "lyrics_providers": {},
+    "lyrics_provider_order": [],
+    "ui": {
+        "lyrics_color_mode": "white",
+        "lyrics_custom_colors": ["#ff89a8", "#83baff"],
+        "lyrics_scale": 1.0,
+        "mini_lyrics_scale": 1.0,
+        "lyrics_display_mode": "transliteration",
+        "google_transliteration_enabled": True,
+        "auto_adjust_key": True,
+        "round_robin_enabled": False,
+    },
+}
 
 _cache_lock = threading.RLock()
+_defaults_cache: dict[str, Any] = {"sig": None, "data": None}
 _cache: dict[str, Any] = {"sig": None, "data": {}, "derived": {}}
+
+
+def _default_settings_file() -> Path:
+    candidates = [
+        Path(__file__).resolve().parents[1] / "default_settings.json",
+        BACKEND_DIR / "app" / "default_settings.json",
+    ]
+    bundle = getattr(sys, "_MEIPASS", None)
+    if bundle:
+        candidates.append(Path(bundle) / "app" / "default_settings.json")
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return candidates[0]
+
+
+def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    merged = copy.deepcopy(base)
+    for key, value in override.items():
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = _deep_merge(merged[key], value)
+        else:
+            merged[key] = copy.deepcopy(value)
+    return merged
+
+
+def get_default_settings() -> dict[str, Any]:
+    """Load predefined defaults from app/default_settings.json, merged over safe fallbacks."""
+    path = _default_settings_file()
+    try:
+        stat = path.stat()
+        sig = (str(path), stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        sig = None
+
+    with _cache_lock:
+        if _defaults_cache["data"] is not None and _defaults_cache["sig"] == sig:
+            return copy.deepcopy(_defaults_cache["data"])
+
+    loaded: dict[str, Any] = {}
+    if sig is not None:
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                loaded = raw
+        except (OSError, json.JSONDecodeError):
+            loaded = {}
+
+    merged = _deep_merge(_FALLBACK_DEFAULTS, loaded)
+    with _cache_lock:
+        _defaults_cache["sig"] = sig
+        _defaults_cache["data"] = merged
+    return copy.deepcopy(merged)
+
+
+DEFAULT_ARTIST_DELIMITERS: list[str] = list(get_default_settings()["artist_delimiters"])
+DEFAULT_GENRE_DELIMITERS: list[str] = list(get_default_settings()["genre_delimiters"])
+
+
+def get_ui_defaults() -> dict[str, Any]:
+    defaults = get_default_settings().get("ui")
+    return dict(defaults) if isinstance(defaults, dict) else copy.deepcopy(_FALLBACK_DEFAULTS["ui"])
 
 
 def suggested_output_dir() -> Path:
@@ -30,7 +118,7 @@ def suggested_output_dir() -> Path:
 
 def is_output_configured() -> bool:
     """True once the user (or setup) has explicitly chosen where processed songs live."""
-    settings = _read_settings()
+    settings = _read_user_settings()
     return bool(settings.get("default_output_dir") or settings.get("output_dir"))
 
 
@@ -99,7 +187,7 @@ def get_model_dir() -> Path:
 
 
 def get_settings_version() -> int:
-    """Changes whenever settings.json content changes (used to invalidate caches)."""
+    """Changes whenever settings.json or default_settings.json content changes."""
     _read_settings()
     with _cache_lock:
         return _cache["version"] if "version" in _cache else 0
@@ -131,11 +219,13 @@ def _metadata_delimiters(key: str, default: list[str]) -> list[str]:
 
 
 def get_artist_delimiters() -> list[str]:
-    return _metadata_delimiters("artist_delimiters", DEFAULT_ARTIST_DELIMITERS)
+    default = get_default_settings().get("artist_delimiters", DEFAULT_ARTIST_DELIMITERS)
+    return _metadata_delimiters("artist_delimiters", list(default))
 
 
 def get_genre_delimiters() -> list[str]:
-    return _metadata_delimiters("genre_delimiters", DEFAULT_GENRE_DELIMITERS)
+    default = get_default_settings().get("genre_delimiters", DEFAULT_GENRE_DELIMITERS)
+    return _metadata_delimiters("genre_delimiters", list(default))
 
 
 def audio_extension(quality: str | None = None) -> str:
@@ -207,17 +297,17 @@ def get_lyrics_provider_order() -> list[str]:
 
 
 def get_lyrics_provider_keys() -> dict[str, dict[str, str]]:
-    stored = _read_settings().get("lyrics_provider_keys")
+    stored = _read_user_settings().get("lyrics_provider_keys")
     return stored if isinstance(stored, dict) else {}
 
 
 def get_google_translate_api_key() -> str | None:
-    value = _read_settings().get("google_translate_api_key")
+    value = _read_user_settings().get("google_translate_api_key")
     return value.strip() if isinstance(value, str) and value.strip() else None
 
 
 def update_google_translate_api_key(api_key: str | None) -> bool:
-    settings = dict(_read_settings())
+    settings = dict(_read_user_settings())
     value = api_key.strip() if api_key else ""
     if value:
         settings["google_translate_api_key"] = value
@@ -246,7 +336,7 @@ def update_lyrics_settings(
     ]
     if unknown:
         raise ValueError(f"Unknown lyrics provider: {', '.join(dict.fromkeys(unknown))}")
-    settings = dict(_read_settings())
+    settings = dict(_read_user_settings())
     if providers is not None:
         settings["lyrics_providers"] = {**get_lyrics_providers(), **providers}
     if order is not None:
@@ -277,9 +367,43 @@ def get_developer_mode() -> bool:
     return _read_settings().get("developer_mode") is True
 
 
+def _find_child_dir_ci(parent: Path, name: str) -> Path | None:
+    exact = parent / name
+    if exact.is_dir():
+        return exact
+    target = name.casefold()
+    try:
+        for entry in parent.iterdir():
+            if entry.is_dir() and entry.name.casefold() == target:
+                return entry
+    except OSError:
+        return None
+    return None
+
+
 def find_song_directory(artist: str, album: str, title: str) -> tuple[Path, Path, int] | None:
-    for index, output_root in enumerate(get_output_dirs()):
+    """Locate a song folder across all configured roots (exact match first, then case-insensitive)."""
+    roots = get_output_dirs()
+    for index, output_root in enumerate(roots):
+        if not storage.is_available(output_root):
+            continue
         song_dir = (output_root / artist / album / title).resolve()
+        if song_dir.is_relative_to(output_root) and song_dir.is_dir():
+            return song_dir, output_root, index
+
+    for index, output_root in enumerate(roots):
+        if not storage.is_available(output_root):
+            continue
+        artist_dir = _find_child_dir_ci(output_root, artist)
+        if artist_dir is None:
+            continue
+        album_dir = _find_child_dir_ci(artist_dir, album)
+        if album_dir is None:
+            continue
+        song_dir_raw = _find_child_dir_ci(album_dir, title)
+        if song_dir_raw is None:
+            continue
+        song_dir = song_dir_raw.resolve()
         if song_dir.is_relative_to(output_root) and song_dir.is_dir():
             return song_dir, output_root, index
     return None
@@ -292,6 +416,22 @@ def set_output_dir(path_value: str) -> Path:
     storage.prepare_output_dir(output_dir)
     update_settings([str(output_dir)], str(output_dir), str(get_model_dir()))
     return output_dir
+
+
+def reset_to_defaults(*, keep_folders: bool = True, keep_keys: bool = True) -> dict[str, Any]:
+    """Reset user preferences back to app/default_settings.json while optionally keeping folders/keys."""
+    current = _read_user_settings()
+    preserved: dict[str, Any] = {}
+    if keep_folders:
+        for key in ("output_dir", "output_dirs", "default_output_dir", "model_dir"):
+            if key in current and current[key]:
+                preserved[key] = current[key]
+    if keep_keys:
+        for key in ("lyrics_provider_keys", "google_translate_api_key"):
+            if key in current and current[key]:
+                preserved[key] = current[key]
+    _write_settings(preserved)
+    return _read_settings()
 
 
 def update_settings(
@@ -348,7 +488,7 @@ def update_settings(
     except OSError as exc:
         raise ValueError(f"Could not use models folder '{model_path}': {exc.strerror or exc}") from exc
 
-    settings = dict(_read_settings())
+    settings = dict(_read_user_settings())
     settings.update(
         {
             "output_dir": str(default_path),
@@ -372,28 +512,47 @@ def update_settings(
     return settings
 
 
-def _read_settings() -> dict[str, Any]:
+def _read_user_settings() -> dict[str, Any]:
+    """Read raw user overrides from settings.json without merging defaults."""
     try:
-        stat = SETTINGS_FILE.stat()
-        sig = (stat.st_mtime_ns, stat.st_size)
+        with SETTINGS_FILE.open(encoding="utf-8") as settings_file:
+            loaded = json.load(settings_file)
+        return loaded if isinstance(loaded, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def _read_settings() -> dict[str, Any]:
+    defaults_path = _default_settings_file()
+    try:
+        d_stat = defaults_path.stat()
+        d_sig = (d_stat.st_mtime_ns, d_stat.st_size)
     except OSError:
-        sig = None
+        d_sig = None
+
+    try:
+        u_stat = SETTINGS_FILE.stat()
+        u_sig = (u_stat.st_mtime_ns, u_stat.st_size)
+    except OSError:
+        u_sig = None
+
+    combined_sig = (d_sig, u_sig)
     with _cache_lock:
-        if _cache["sig"] == sig and "version" in _cache:
+        if _cache["sig"] == combined_sig and "version" in _cache:
             return _cache["data"]
-    data: dict[str, Any] = {}
-    if sig is not None:
-        try:
-            with SETTINGS_FILE.open(encoding="utf-8") as settings_file:
-                loaded = json.load(settings_file)
-            data = loaded if isinstance(loaded, dict) else {}
-        except (OSError, json.JSONDecodeError):
-            data = {}
+
+    defaults = get_default_settings()
+    user_data = _read_user_settings() if u_sig is not None else {}
+    merged = _deep_merge(defaults, user_data)
+
     with _cache_lock:
         _cache.update(
-            sig=sig, data=data, derived={}, version=_cache.get("version", 0) + 1
+            sig=combined_sig,
+            data=merged,
+            derived={},
+            version=_cache.get("version", 0) + 1,
         )
-    return data
+    return merged
 
 
 def _write_settings(settings: dict[str, Any]) -> None:

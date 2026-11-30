@@ -1,14 +1,35 @@
 <div class="toast-stack" role="status" aria-live="polite">
   @for (toast of toastService.toasts(); track toast.id) {
-    <div class="toast" [class]="'toast ' + toast.kind" animate.enter="toast-in" animate.leave="toast-out">
-      @switch (toast.kind) {
-        @case ('success') { <svg lucideCircleCheck [size]="18"></svg> }
-        @case ('error') { <svg lucideCircleAlert [size]="18"></svg> }
-        @default { <svg lucideInfo [size]="18"></svg> }
+    <div
+      class="toast"
+      [class]="'toast ' + toast.kind"
+      [class.is-loading]="toast.loading"
+      animate.enter="toast-in"
+      animate.leave="toast-out"
+    >
+      @if (toast.loading) {
+        <span class="toast-spinner" aria-hidden="true"></span>
+      } @else {
+        @switch (toast.kind) {
+          @case ('success') { <svg lucideCircleCheck [size]="20"></svg> }
+          @case ('error') { <svg lucideCircleAlert [size]="20"></svg> }
+          @default { <svg lucideInfo [size]="20"></svg> }
+        }
       }
-      <span class="message">{{ toast.message }}</span>
-      <button type="button" class="close" appTooltip="Dismiss" aria-label="Dismiss notification" (click)="toastService.dismiss(toast.id)">
-        <svg lucideX [size]="14"></svg>
+      <div class="toast-body">
+        <span class="message">{{ toast.message }}</span>
+        @if (toast.detail) {
+          <small class="detail">{{ toast.detail }}</small>
+        }
+      </div>
+      <button
+        type="button"
+        class="close"
+        appTooltip="Dismiss"
+        aria-label="Dismiss notification"
+        (click)="toastService.dismiss(toast.id)"
+      >
+        <svg lucideX [size]="16"></svg>
       </button>
     </div>
   }

@@ -6,7 +6,10 @@ from pydantic import BaseModel
 from app.services import assets
 from app.services.settings import (
     get_default_output_dir,
+    get_inference_device,
     get_output_mode,
+    get_output_quality,
+    get_ui_defaults,
     is_output_configured,
     suggested_output_dir,
 )
@@ -25,6 +28,9 @@ def _payload() -> dict[str, Any]:
         "output_dir": str(get_default_output_dir()),
         "suggested_output_dir": str(suggested_output_dir()),
         "output_mode": get_output_mode(),
+        "output_quality": get_output_quality(),
+        "inference_device": get_inference_device(),
+        "ui_defaults": get_ui_defaults(),
     }
 
 

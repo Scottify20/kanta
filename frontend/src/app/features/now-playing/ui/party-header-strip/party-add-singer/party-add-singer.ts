@@ -1,21 +1,52 @@
-import { Component, computed, inject, output, signal } from '@angular/core';
-import { ColorPicker } from '../../../../../shared/components/color-picker/color-picker';
-import { Dropdown, DropdownOption } from '../../../../../shared/components/dropdown/dropdown';
-import { PopupPanel } from '../../../../../shared/components/popup-panel/popup-panel';
-import { PopupStateService } from '../../../../../shared/services/popup-state.service';
 import {
+  ChangeDetectionStrategy,
+  Component,
+  ElementRef,
+  NgZone,
+  computed,
+  effect,
+  inject,
+  output,
+  signal,
+  viewChild,
+} from '@angular/core';
+import { LucideCamera, LucideMic, LucidePlus, LucideUserPlus, LucideX } from '@lucide/angular';
+
+import { ColorPicker } from '../../../../../shared/components/color-picker/color-picker';
+import { Dropdown } from '../../../../../shared/components/dropdown/dropdown';
+import { PopupPanel } from '../../../../../shared/components/popup-panel/popup-panel';
+import { Tooltip } from '../../../../../shared/directives/tooltip';
+import {
+  PROFILE_COLOR_PRESETS,
   PartySessionService,
   ProfileVoiceType,
   UserProfile,
-  PROFILE_COLOR_PRESETS,
-  VOCAL_PROFILE_PRESETS,
 } from '../../../../../shared/services/party-session.service';
+import { PopupStateService } from '../../../../../shared/services/popup-state.service';
 import { ToastService } from '../../../../../shared/services/toast.service';
-import { PlaybackActions } from '../../../../../shared/services/playback-actions.service';
+import {
+  CalibratedRange,
+  VOICE_DROPDOWN_OPTIONS,
+  computeInitials,
+  readAvatarImageFile,
+  singerInitial,
+  voicePresetRange,
+} from '../party-singer-form.util';
 
 @Component({
   selector: 'app-party-add-singer',
-  imports: [PopupPanel, Dropdown, ColorPicker],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [
+    PopupPanel,
+    Dropdown,
+    ColorPicker,
+    Tooltip,
+    LucideUserPlus,
+    LucideCamera,
+    LucideMic,
+    LucidePlus,
+    LucideX,
+  ],
   templateUrl: './party-add-singer.html',
   styleUrl: './party-add-singer.scss',
 })
@@ -25,28 +56,21 @@ export class PartyAddSinger {
   protected readonly party = inject(PartySessionService);
   private readonly popups = inject(PopupStateService);
   private readonly toast = inject(ToastService);
+  private readonly ngZone = inject(NgZone);
+  private readonly scrollHost = viewChild<ElementRef<HTMLElement>>('scrollHost');
 
   readonly guestName = signal('');
   readonly guestColor = signal('#4a8f8c');
   readonly guestVoice = signal<ProfileVoiceType>('Uncalibrated');
   readonly guestAvatar = signal<string | null>(null);
   readonly guestColorPresets = PROFILE_COLOR_PRESETS;
-  readonly guestCalibratedRange = signal<{
-    minHz: number | null;
-    maxHz: number | null;
-    minNote: string | null;
-    maxNote: string | null;
-    tessituraMinHz: number | null;
-    tessituraMaxHz: number | null;
-  } | null>(null);
+  readonly guestCalibratedRange = signal<CalibratedRange | null>(null);
+  readonly voiceDropdownOptions = VOICE_DROPDOWN_OPTIONS;
+  readonly singerInitial = singerInitial;
+  readonly headerStuck = signal(false);
+  readonly footerStuck = signal(false);
 
-  readonly voiceOptions: ProfileVoiceType[] = [
-    'Uncalibrated',
-    ...VOCAL_PROFILE_PRESETS.map((preset) => preset.voiceType),
-  ];
-
-  readonly voiceDropdownOptions: readonly DropdownOption<ProfileVoiceType>[] =
-    this.voiceOptions.map((voice) => ({ value: voice, label: voice }));
+  readonly guestInitials = computed(() => computeInitials(this.guestName(), 'G'));
 
   readonly canAddGuest = computed(
     () => this.guestName().trim().length > 0 && this.guestColor().trim().length > 0,
@@ -57,17 +81,39 @@ export class PartyAddSinger {
     return this.party.savedProfiles().filter((p) => !inRoom.has(p.id));
   });
 
-  private readonly playbackActions = inject(PlaybackActions);
+  constructor() {
+    effect((onCleanup) => {
+      this.savedProfilesNotInRoom();
+      const el = this.scrollHost()?.nativeElement;
+      if (!el) {
+        this.headerStuck.set(false);
+        this.footerStuck.set(false);
+        return;
+      }
 
-  toggleRoundRobin(enabled: boolean): void {
-    this.party.setRoundRobinEnabled(enabled);
-    if (enabled) {
-      void this.playbackActions.reorderQueueRoundRobin();
-    }
+      const sync = (): void => this.updateStickyState(el);
+      const observer =
+        typeof ResizeObserver !== 'undefined'
+          ? new ResizeObserver(() => this.ngZone.run(sync))
+          : null;
+
+      this.ngZone.runOutsideAngular(() => {
+        observer?.observe(el);
+        for (const child of Array.from(el.children)) {
+          observer?.observe(child);
+        }
+      });
+
+      const frame = requestAnimationFrame(sync);
+      onCleanup(() => {
+        cancelAnimationFrame(frame);
+        observer?.disconnect();
+      });
+    });
   }
 
-  singerInitial(profile: UserProfile): string {
-    return profile.initials || profile.name.slice(0, 1).toUpperCase() || '?';
+  onScroll(event: Event): void {
+    this.updateStickyState(event.currentTarget as HTMLElement);
   }
 
   addSavedProfile(profileId: string): void {
@@ -89,6 +135,7 @@ export class PartyAddSinger {
         this.guestCalibratedRange(),
       );
       this.guestName.set('');
+      this.guestVoice.set('Uncalibrated');
       this.guestAvatar.set(null);
       this.guestCalibratedRange.set(null);
       this.popups.close('player', 'party-roster-add');
@@ -107,35 +154,23 @@ export class PartyAddSinger {
 
   setGuestVoice(voice: ProfileVoiceType): void {
     this.guestVoice.set(voice);
-    const preset = VOCAL_PROFILE_PRESETS.find((p) => p.voiceType === voice);
-    if (preset?.minHz && preset.maxHz) {
-      this.guestCalibratedRange.set({
-        minHz: preset.minHz,
-        maxHz: preset.maxHz,
-        minNote: preset.minNote,
-        maxNote: preset.maxNote,
-        tessituraMinHz: preset.tessituraMinHz,
-        tessituraMaxHz: preset.tessituraMaxHz,
-      });
-    }
+    this.guestCalibratedRange.set(voicePresetRange(voice));
+  }
+
+  removeGuestPhoto(inputEl: HTMLInputElement): void {
+    this.guestAvatar.set(null);
+    inputEl.value = '';
   }
 
   async chooseGuestPhoto(event: Event): Promise<void> {
     const file = (event.target as HTMLInputElement).files?.[0];
     if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      this.toast.error('Choose an image file.');
+    const { dataUrl, error } = await readAvatarImageFile(file);
+    if (error) {
+      this.toast.error(error);
       return;
     }
-    if (file.size > 2_000_000) {
-      this.toast.error('Image must be smaller than 2 MB.');
-      return;
-    }
-    try {
-      this.guestAvatar.set(await this.readPhoto(file));
-    } catch {
-      this.toast.error('Could not load photo.');
-    }
+    if (dataUrl) this.guestAvatar.set(dataUrl);
   }
 
   openCalibration(): void {
@@ -143,7 +178,7 @@ export class PartyAddSinger {
       id: 'draft-guest',
       name: this.guestName().trim() || 'Guest',
       avatar: this.guestAvatar(),
-      initials: this.guestName().trim().slice(0, 2).toUpperCase() || 'G',
+      initials: computeInitials(this.guestName(), 'G'),
       accentColor: this.guestColor(),
       voiceType: this.guestVoice(),
       minHz: null,
@@ -169,12 +204,11 @@ export class PartyAddSinger {
     });
   }
 
-  private readPhoto(file: File): Promise<string> {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.addEventListener('load', () => resolve(reader.result as string), { once: true });
-      reader.addEventListener('error', () => reject(reader.error), { once: true });
-      reader.readAsDataURL(file);
-    });
+  private updateStickyState(el: HTMLElement): void {
+    const canScroll = el.scrollHeight - el.clientHeight > 2;
+    const topStuck = canScroll && el.scrollTop > 2;
+    const bottomStuck = canScroll && el.scrollTop + el.clientHeight < el.scrollHeight - 2;
+    if (this.headerStuck() !== topStuck) this.headerStuck.set(topStuck);
+    if (this.footerStuck() !== bottomStuck) this.footerStuck.set(bottomStuck);
   }
 }

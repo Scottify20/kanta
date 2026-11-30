@@ -1,0 +1,224 @@
+<section
+  class="player-dock"
+  [class.fullscreen]="fullscreen()"
+  [class.collapsed]="collapsed()"
+  [class.is-announcing]="announcing()"
+  (mouseenter)="dockEnter.emit()"
+  (mouseleave)="dockLeave.emit()"
+  aria-label="Playback controls"
+>
+  <div class="dock-inner">
+    @if (controller.selectedTrackProcessing()) {
+      <div class="player-processing" role="status" aria-live="polite">
+        <span class="player-loading-indicator" aria-hidden="true"></span>
+        <span class="processing-step">{{ processingLabel() }}</span>
+        <span class="processing-progress">{{ controller.selectedTrack()?.progress ?? 0 }}%</span>
+      </div>
+    } @else {
+      <div class="timeline" (mouseenter)="revealRequested.emit()" (focusin)="revealRequested.emit()">
+        <span class="time-label">{{ controller.formattedCurrentTime() }}</span>
+
+        <div
+          class="progress-track"
+          [class.is-seeking]="seeking()"
+          [style.--progress]="controller.timelineProgressRatio()"
+          role="slider"
+          tabindex="0"
+          aria-label="Seek through track"
+          [attr.aria-valuemin]="0"
+          [attr.aria-valuemax]="audioPlayer.duration()"
+          [attr.aria-valuenow]="audioPlayer.currentTime()"
+          (pointermove)="onTimelineHover($event); updateSeek($event)"
+          (pointerleave)="onTimelineLeave()"
+          (pointerdown)="startSeek($event)"
+          (pointerup)="finishSeek($event)"
+          (pointercancel)="finishSeek($event)"
+          (keydown)="seekByKeyboard($event)"
+        >
+          @if (hoverTimeLabel(); as previewTime) {
+            <span
+              class="seek-preview-pill"
+              [style.left.%]="(hoverRatio() ?? 0) * 100"
+              aria-hidden="true"
+            >
+              {{ previewTime }}
+            </span>
+          }
+
+          <span class="progress-rail" aria-hidden="true">
+            <span class="progress-fill"></span>
+          </span>
+          <span class="progress-thumb-track" aria-hidden="true">
+            <span class="progress-thumb"></span>
+          </span>
+        </div>
+
+        <button
+          type="button"
+          class="time-label time-toggle"
+          [appTooltip]="showRemainingTime() ? 'Show total duration' : 'Show time remaining'"
+          (click)="toggleTimeDisplay()"
+        >
+          {{ showRemainingTime() ? controller.formattedRemainingTime() : controller.formattedDuration() }}
+        </button>
+      </div>
+    }
+
+    <div class="dock-footer-wrap">
+      <div class="dock-footer">
+        <div class="track-details">
+          <h1 class="track-title" [attr.title]="trackTitle()">{{ trackTitle() }}</h1>
+          <p class="track-artist-album">
+            @if (trackArtist() && controller.currentSong()) {
+              <button
+                type="button"
+                class="track-link is-artist"
+                (click)="controller.openInLibrary('go-artist')"
+              >
+                {{ trackArtist() }}
+              </button>
+            } @else if (trackArtist()) {
+              <span class="is-artist">{{ trackArtist() }}</span>
+            }
+
+            @if (trackAlbum()) {
+              <span class="meta-sep" aria-hidden="true">·</span>
+              @if (controller.currentSong()) {
+                <button
+                  type="button"
+                  class="track-link is-album"
+                  (click)="controller.openInLibrary('go-album')"
+                >
+                  {{ trackAlbum() }}
+                </button>
+              } @else {
+                <span class="is-album">{{ trackAlbum() }}</span>
+              }
+            }
+          </p>
+        </div>
+
+        <div class="transport-controls">
+          <button
+            class="dock-btn transport-skip"
+            type="button"
+            aria-label="Previous track"
+            appTooltip="Previous"
+            [disabled]="!controller.hasPrevious()"
+            (click)="controller.playPrevious()"
+          >
+            <svg lucideSkipBack [size]="18"></svg>
+          </button>
+
+          <button
+            class="play-button"
+            [class.is-processing]="controller.selectedTrackProcessing()"
+            type="button"
+            (click)="controller.togglePlayback()"
+            [disabled]="controller.selectedTrackProcessing() || !controller.hasTrack()"
+            [attr.aria-label]="
+              controller.selectedTrackProcessing()
+                ? controller.selectedTrackPaused()
+                  ? 'Processing paused'
+                  : 'Processing ' + (controller.selectedTrack()?.progress ?? 0) + ' percent'
+                : audioPlayer.isPlaying()
+                  ? 'Pause'
+                  : 'Play'
+            "
+          >
+            @if (controller.selectedTrackProcessing()) {
+              <span
+                class="player-progress-ring"
+                [style.--progress]="(controller.selectedTrack()?.progress ?? 0) + '%'"
+                aria-hidden="true"
+              ></span>
+              @if (controller.selectedTrackPaused()) {
+                <svg lucidePause [size]="20"></svg>
+              } @else {
+                <span class="player-loading-indicator" aria-hidden="true"></span>
+              }
+            } @else if (audioPlayer.isPlaying()) {
+              <svg lucidePause [size]="23"></svg>
+            } @else {
+              <svg class="play-icon" lucidePlay [size]="23"></svg>
+            }
+          </button>
+
+          <button
+            class="dock-btn transport-skip"
+            type="button"
+            aria-label="Next track"
+            appTooltip="Next"
+            [disabled]="!controller.hasNext()"
+            (click)="controller.playNext()"
+          >
+            <svg lucideSkipForward [size]="18"></svg>
+          </button>
+        </div>
+
+        <div class="track-actions">
+          <div #dockPopupGroup class="dock-popup-group" data-popup-hover-group="dock-actions">
+            <app-popup-panel
+              popupId="add-to-playlist"
+              group="player"
+              hoverGroup="dock-actions"
+              placement="above"
+              align="end"
+              label="Add to playlist"
+              [closeOnContentClick]="true"
+            >
+              <button
+                popup-trigger
+                class="dock-btn"
+                type="button"
+                aria-label="Add to playlist"
+                appTooltip="Add to playlist"
+                [disabled]="!controller.currentSong()"
+                (pointerenter)="hoverGroups.isArmed('dock-actions') && playlistsService.refresh()"
+                (click)="playlistsService.refresh()"
+              >
+                <svg lucideListPlus [size]="18"></svg>
+              </button>
+              <app-playlist-picker
+                popup-content
+                [playlists]="playlistsService.playlists()"
+                (pick)="controller.addToPlaylist($event)"
+                (create)="controller.addToNewPlaylist($event)"
+              />
+            </app-popup-panel>
+
+            <app-lyrics-size-control />
+
+            <app-lyrics-timing-control
+              [disabled]="!(controller.selectedManifest() && controller.lyricsService.lyrics()?.length)"
+              [offsetMs]="controller.lyricsOffsetMs()"
+              [maxOffsetMs]="controller.maxOffsetMs()"
+              (adjust)="controller.adjustLyricsOffset($event)"
+              (offsetChange)="controller.updateLyricsOffset($event)"
+              (save)="controller.saveLyricsOffset()"
+              (reset)="controller.resetLyricsOffset()"
+            />
+
+            <app-stem-volume-control />
+
+            <app-key-adjustment-control [song]="controller.currentSong()" />
+          </div>
+
+          <button
+            class="dock-btn"
+            type="button"
+            aria-label="Toggle full screen"
+            [appTooltip]="fullscreen() ? 'Exit full screen (F)' : 'Full screen (F)'"
+            (click)="toggleFullscreen.emit()"
+          >
+            @if (fullscreen()) {
+              <svg lucideMinimize2 [size]="17"></svg>
+            } @else {
+              <svg lucideMaximize2 [size]="17"></svg>
+            }
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>

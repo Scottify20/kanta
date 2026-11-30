@@ -59,6 +59,10 @@ if os.environ.get("KANTA_BUNDLE_FFMPEG") == "1" and vendor.is_dir():
 
 datas.append((str(ROOT / "models" / "*.yaml"), "models"))
 
+default_settings_file = ROOT / "app" / "default_settings.json"
+if default_settings_file.is_file():
+    datas.append((str(default_settings_file), "app"))
+
 a = Analysis(
     ["run_server.py"],
     pathex=[str(ROOT)],

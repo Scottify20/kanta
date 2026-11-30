@@ -1,65 +1,126 @@
-<nav class="next-tracks" [class.has-up-next]="hasActiveUpNext()" aria-label="Queue preview">
-  @for (track of renderedTracks(); track track.item.task_id) {
-    @let item = track.item;
+<!-- Fixed sibling overlay for exiting chips: completely unaffected by <nav> resizing or masks -->
+<div #exitingLayerRef class="exiting-tracks-layer" aria-hidden="true">
+  @for (ghost of exitingTracks(); track ghost.key) {
+    @let item = ghost.item;
     @let s1 = primarySingerFor(item);
     @let s2 = secondarySingerFor(item);
-    @let activeUpNext = isUpNext(track);
-    @let collapsed = hasActiveUpNext() && !activeUpNext && track.state !== 'leaving';
-
-    <div
-      class="track-slot"
-      [class.is-up-next-slot]="activeUpNext"
-      [class.is-collapsed]="collapsed"
-      [class.is-entering]="track.state === 'entering'"
-      [class.is-leaving]="track.state === 'leaving'"
-      [style.--enter-delay]="track.staggerMs + 'ms'"
+    <span
+      class="next-track exiting-ghost"
+      [class.exit-tuck]="ghost.exitMode === 'tuck'"
+      [class.exit-right]="ghost.exitMode === 'right'"
+      [class.was-up-next]="ghost.wasUpNext"
+      [class.is-neutral]="!s1"
+      [class.is-duet]="isDuetTrack(item)"
+      [style.left.px]="ghost.left"
+      [style.top.px]="ghost.top"
+      [style.width.px]="ghost.width"
+      [style.height.px]="ghost.height"
+      [style.--singer-color]="s1?.accentColor ?? '#eef3fb'"
+      [style.--singer-color-2]="s2?.accentColor ?? s1?.accentColor ?? '#eef3fb'"
     >
-      <div class="track-slot-inner">
+      @if (s1) {
         <span
-          class="next-track"
-          [class.up-next]="activeUpNext"
-          [class.was-up-next]="track.state === 'leaving' && track.wasUpNext"
+          class="singer-badge-morph"
+          [class.expanded]="ghost.wasUpNext"
           [class.is-duet]="isDuetTrack(item)"
-          [style.--singer-color]="s1?.accentColor ?? '#96ecd7'"
-          [style.--singer-color-2]="s2?.accentColor ?? s1?.accentColor ?? '#96ecd7'"
-          [attr.aria-label]="activeUpNext ? 'Up next: ' + upNextSingersLabel(item) + ' — ' + (item.raw_title || item.title) : null"
-          [attr.title]="activeUpNext ? 'Up next: ' + upNextSingersLabel(item) + ' — ' + (item.raw_title || item.title) : null"
         >
-          @if (s1) {
-            <span
-              class="singer-badge-morph"
-              [class.expanded]="activeUpNext || (track.state === 'leaving' && track.wasUpNext)"
-              [class.is-duet]="isDuetTrack(item)"
-              [attr.aria-label]="upNextSingersLabel(item) + '\'s turn'"
-            >
-              <span class="morph-pill-content">
-                <span class="up-next-prefix">Up next</span>
-                <span class="up-next-sep">·</span>
-                @if (s2) {
-                  <span class="duet-names">
-                    <span class="singer-tag">
-                      <i class="mini-dot" [style.background]="s1.accentColor"></i>
-                      <strong class="up-next-name">{{ s1.name }}</strong>
-                    </span>
-                    <span class="up-next-amp">&amp;</span>
-                    <span class="singer-tag">
-                      <i class="mini-dot" [style.background]="s2.accentColor"></i>
-                      <strong class="up-next-name">{{ s2.name }}</strong>
-                    </span>
+          @if (ghost.wasUpNext) {
+            <span class="morph-pill-content">
+              <span class="up-next-prefix">Up next</span>
+              <span class="up-next-sep">·</span>
+              @if (s2) {
+                <span class="duet-names">
+                  <span class="singer-tag">
+                    <i class="mini-dot" [style.background]="s1.accentColor"></i>
+                    <strong class="up-next-name">{{ s1.name }}</strong>
                   </span>
-                } @else {
-                  <strong class="up-next-name">{{ s1.name }}</strong>
-                }
-              </span>
+                  <span class="up-next-amp">&amp;</span>
+                  <span class="singer-tag">
+                    <i class="mini-dot" [style.background]="s2.accentColor"></i>
+                    <strong class="up-next-name">{{ s2.name }}</strong>
+                  </span>
+                </span>
+              } @else {
+                <strong class="up-next-name">{{ s1.name }}</strong>
+              }
             </span>
           }
-
-          <span class="next-track-text">
-            <strong>{{ item.raw_title || item.title }}</strong>
-            <small>{{ item.raw_artist || item.artist }}</small>
+        </span>
+      } @else if (ghost.wasUpNext) {
+        <span class="singer-badge-morph expanded is-neutral">
+          <span class="morph-pill-content">
+            <span class="up-next-prefix">Up next</span>
           </span>
         </span>
-      </div>
-    </div>
+      }
+      <span class="next-track-text">
+        <strong>{{ item.raw_title || item.title }}</strong>
+        <small>{{ item.raw_artist || item.artist }}</small>
+      </span>
+    </span>
+  }
+</div>
+
+<nav #navRef class="next-tracks" [class.has-up-next]="hasActiveUpNext()" aria-label="Queue preview">
+  @for (item of displayedTracks(); track item.task_id) {
+    @let s1 = primarySingerFor(item);
+    @let s2 = secondarySingerFor(item);
+    @let activeUpNext = isUpNext(item);
+
+    <button
+      type="button"
+      class="next-track is-clickable"
+      [attr.data-task-id]="item.task_id"
+      [class.up-next]="activeUpNext"
+      [class.is-neutral]="!s1"
+      [class.is-duet]="isDuetTrack(item)"
+      [style.--singer-color]="s1?.accentColor ?? '#eef3fb'"
+      [style.--singer-color-2]="s2?.accentColor ?? s1?.accentColor ?? '#eef3fb'"
+      [attr.aria-label]="chipTitle(item, activeUpNext)"
+      [attr.title]="chipTitle(item, activeUpNext)"
+      (click)="selectTrack(item, $event)"
+    >
+      @if (s1) {
+        <span
+          class="singer-badge-morph"
+          [class.expanded]="activeUpNext"
+          [class.is-duet]="isDuetTrack(item)"
+          [attr.aria-label]="upNextSingersLabel(item) + '\'s turn'"
+        >
+          @if (activeUpNext) {
+            <span class="morph-pill-content">
+              <span class="up-next-prefix">Up next</span>
+              <span class="up-next-sep">·</span>
+              @if (s2) {
+                <span class="duet-names">
+                  <span class="singer-tag">
+                    <i class="mini-dot" [style.background]="s1.accentColor"></i>
+                    <strong class="up-next-name">{{ s1.name }}</strong>
+                  </span>
+                  <span class="up-next-amp">&amp;</span>
+                  <span class="singer-tag">
+                    <i class="mini-dot" [style.background]="s2.accentColor"></i>
+                    <strong class="up-next-name">{{ s2.name }}</strong>
+                  </span>
+                </span>
+              } @else {
+                <strong class="up-next-name">{{ s1.name }}</strong>
+              }
+            </span>
+          }
+        </span>
+      } @else if (activeUpNext) {
+        <span class="singer-badge-morph expanded is-neutral">
+          <span class="morph-pill-content">
+            <span class="up-next-prefix">Up next</span>
+          </span>
+        </span>
+      }
+
+      <span class="next-track-text">
+        <strong>{{ item.raw_title || item.title }}</strong>
+        <small>{{ item.raw_artist || item.artist }}</small>
+      </span>
+    </button>
   }
 </nav>

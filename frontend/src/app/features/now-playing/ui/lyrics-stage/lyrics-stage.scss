@@ -1,47 +1,95 @@
+@use '../../../../../styles/glass';
+
 :host {
   display: flex;
-  flex: 1;
+  flex: 1 1 0;
+  width: 100%;
+  height: 100%;
   min-height: 0;
 }
 
 .cover-and-lyrics-container {
   display: grid;
-  flex-grow: 1;
-  grid-template-columns: auto 1fr;
-  align-items: end;
+  flex: 1 1 0;
+  width: 100%;
+  height: 100%;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: stretch;
+  gap: clamp(1.5rem, 2.8vw, 3rem);
+  min-height: 0;
 
   .album-art-wrap {
     position: relative;
+    align-self: end;
     justify-self: start;
+    display: grid;
+    justify-items: start;
+    gap: 0.7rem;
+    transform: translate3d(0, 0, 0);
+    transition: transform 320ms cubic-bezier(0.22, 1, 0.36, 1);
+
+    &.is-morph-hidden {
+      opacity: 0;
+      pointer-events: none;
+    }
+  }
+
+  /* In fullscreen, lift only the cover above the fixed dock via GPU transform (never resizes lyrics) */
+  &.fullscreen:not(.collapsed):not(.no-lyrics) .album-art-wrap {
+    transform: translate3d(0, -7.25rem, 0);
   }
 
   .key-shift-badge {
-    position: absolute;
-    bottom: calc(100% + 0.45rem);
-    left: 0;
-    padding: 0.35rem 0.6rem;
-    border: 1px solid rgba(255, 255, 255, 0.16);
-    border-radius: 999px;
-    color: rgba(255, 255, 255, 0.92);
-    background: rgba(22, 26, 29, 0.58);
-    backdrop-filter: blur(14px);
-    box-shadow: 0 0.35rem 1rem rgba(0, 0, 0, 0.18);
-    font-size: 0.72rem;
+    @include glass.liquid-glass-pill(rgba(22, 26, 33, 0.7), blur(18px) saturate(160%), 0 6px 18px rgba(0, 0, 0, 0.28));
+    padding: 0.28rem 0.72rem;
+    color: rgba(255, 255, 255, 0.94);
+    font-size: 0.78rem;
+    font-weight: 650;
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
   }
 
+  .album-art-frame {
+    position: relative;
+    border-radius: 1.15rem;
+    overflow: hidden;
+    box-shadow:
+      0 1.35rem 3.4rem rgba(0, 0, 0, 0.48),
+      0 0 0 1px rgba(255, 255, 255, 0.14);
+    transition: box-shadow 380ms ease;
+
+    /* Specular liquid-glass sheen overlay above the album artwork */
+    &::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      pointer-events: none;
+      background: linear-gradient(
+        145deg,
+        rgba(255, 255, 255, 0.2) 0%,
+        rgba(255, 255, 255, 0.05) 26%,
+        transparent 52%
+      );
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.4),
+        inset 1px 0 0 rgba(255, 255, 255, 0.2),
+        inset 0 -1px 0 rgba(255, 255, 255, 0.08);
+    }
+
+    &.is-playing {
+      box-shadow:
+        0 1.65rem 4rem rgba(0, 0, 0, 0.54),
+        0 0 0 1px rgba(255, 255, 255, 0.18);
+    }
+  }
+
+  /* Consistent cover size across normal & fullscreen modes */
   .album-art,
   .album-art-placeholder {
-    width: 14vw;
-    min-width: 8rem;
-    max-width: 16rem;
+    display: block;
+    width: clamp(9.5rem, 13.5vw, 14rem);
     aspect-ratio: 1;
-    border-radius: 0.75rem;
-    box-shadow: 0 1rem 3rem rgba(0, 0, 0, 0.4);
-    transition:
-      width 0.4s cubic-bezier(0.16, 1, 0.3, 1),
-      transform 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.275);
   }
 
   .album-art {
@@ -49,66 +97,79 @@
   }
 
   .album-art-placeholder {
-    background: rgba(255, 255, 255, 0.1);
+    display: grid;
+    place-items: center;
+    color: rgba(255, 255, 255, 0.34);
+    background: rgba(255, 255, 255, 0.08);
   }
 
-  &.fullscreen {
-    gap: 1rem;
+  &.no-lyrics {
+    grid-template-columns: 1fr;
+    align-items: center;
+    justify-items: center;
+
+    .album-art-wrap {
+      align-self: center;
+      justify-self: center;
+      justify-items: center;
+      gap: 1.15rem;
+    }
+
+    .album-art-frame {
+      border-radius: 1.5rem;
+    }
 
     .album-art,
     .album-art-placeholder {
-      width: 10vw;
-    }
-
-    braccato-lyrics {
-      height: 65vh;
-      padding-left: 2rem;
-      --blyrics-font-size: calc(clamp(2.75rem, 3.2vw, 3.5rem) * var(--lyrics-scale, 1));
-      --blyrics-line-height: 1.5;
+      width: clamp(13.5rem, 23vw, 21rem);
     }
   }
+}
 
-  &.collapsed braccato-lyrics {
-    height: 80vh;
-  }
+.no-lyrics-caption {
+  @include glass.liquid-glass-pill(rgba(255, 255, 255, 0.08), blur(18px), 0 8px 22px rgba(0, 0, 0, 0.2));
+  margin: 0;
+  padding: 0.45rem 1.05rem;
+  color: rgba(255, 255, 255, 0.68);
+  font-size: 0.88rem;
+  font-weight: 500;
 }
 
 .lyrics-stage {
   position: relative;
-  display: grid;
-  align-content: center;
-  justify-items: center;
-  flex: 1;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  height: 100%;
   min-height: 0;
-  gap: clamp(1.5rem, 5vh, 3.5rem);
-  overflow-x: hidden;
-  text-align: center;
-
-  // &.colored braccato-lyrics {
-  //   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
-  // }
+  min-width: 0;
+  overflow: hidden;
+  isolation: isolate;
+  contain: layout style;
 
   braccato-lyrics {
     display: block;
     width: 100%;
-    height: 60vh;
-    max-height: 60rem;
+    height: 100%;
+    flex: 1 1 0;
+    min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
     scrollbar-width: none;
     --no-overlay-scrollbar: 1;
-    padding-left: 3rem;
+    padding: 0 0.5rem 0 1.25rem;
+    box-sizing: border-box;
     text-align: left;
     pointer-events: auto;
     position: relative;
-    mask-image: linear-gradient(to bottom, transparent 0%, black 15%, black 85%, transparent 100%);
-    -webkit-mask-image: linear-gradient(to bottom, transparent 0%, black 15%, black 85%, transparent 100%);
-    --blyrics-font-size: calc(clamp(2.75rem, 2.75vw, 3rem) * var(--lyrics-scale, 1));
-    --blyrics-line-height: 1.25;
+    mask-image: linear-gradient(to bottom, transparent 0%, black 9%, black 88%, transparent 100%);
+    -webkit-mask-image: linear-gradient(to bottom, transparent 0%, black 9%, black 88%, transparent 100%);
+    --blyrics-font-size: calc(clamp(2.05rem, 2.65vw + 0.5rem, 3.95rem) * var(--lyrics-scale, 1));
+    --blyrics-line-height: 1.34;
     --blyrics-font-family: Inter, sans-serif;
     --blyrics-font-weight: 600;
     --blyrics-lyric-active-color: var(--kanta-lyric-primary, rgb(248, 248, 248));
-    --blyrics-lyric-inactive-color: rgba(247, 244, 243, 0.22);
+    --blyrics-lyric-inactive-color: rgba(247, 244, 243, 0.24);
     --blyrics-glow-color: rgba(247, 244, 243, 0.7);
     --kanta-inactive-opacity: var(--kanta-inactive-primary, 0.4);
     --kanta-inactive-color: var(--kanta-inactive-color-primary, rgb(248, 248, 248));
@@ -134,76 +195,83 @@
   }
 
   &.automatic braccato-lyrics::ng-deep .blyrics--line {
-    --blyrics-lyric-inactive-color: color-mix(in srgb, var(--kanta-inactive-color) calc(var(--kanta-inactive-opacity) * 100%), transparent);
-  }
-
-  /*
-   * Uncomment this block for a fixed inactive opacity in every color mode.
-   * Adjust 35% as desired; this replaces automatic readability adjustments.
-   */
-  // braccato-lyrics::ng-deep .blyrics--line,
-  // &.colored braccato-lyrics::ng-deep .blyrics--line,
-  // &.automatic braccato-lyrics::ng-deep .blyrics--line {
-  //   --blyrics-lyric-inactive-color: color-mix(
-  //     in srgb, var(--blyrics-lyric-active-color) 30%, transparent
-  //   );
-  // }
-
-
-  /* White mode: uncomment to set its inactive opacity separately.
-  &:not(.colored) braccato-lyrics::ng-deep .blyrics--line {
     --blyrics-lyric-inactive-color: color-mix(
-      in srgb, var(--blyrics-lyric-active-color) 35%, transparent
+      in srgb,
+      var(--kanta-inactive-color) calc(var(--kanta-inactive-opacity) * 100%),
+      transparent
     );
   }
-  */
 
-  /* Custom mode (including automatic fallback): uncomment to set its opacity. */
   &.colored:not(.automatic) braccato-lyrics::ng-deep .blyrics--line {
-    --blyrics-lyric-inactive-color: color-mix(
-      in srgb, var(--blyrics-lyric-active-color) 30%, transparent
-    );
+    --blyrics-lyric-inactive-color: color-mix(in srgb, var(--blyrics-lyric-active-color) 30%, transparent);
   }
 
-  //  Automatic mode: uncomment to replace its calculated inactive opacity.
   &.automatic braccato-lyrics::ng-deep .blyrics--line {
-    --blyrics-lyric-inactive-color: color-mix(
-      in srgb, var(--blyrics-lyric-active-color) 30%, transparent
-    );
+    --blyrics-lyric-inactive-color: color-mix(in srgb, var(--blyrics-lyric-active-color) 30%, transparent);
   }
-
 
   &.colored braccato-lyrics::ng-deep .blyrics-background-lyric {
     --blyrics-lyric-inactive-color: inherit;
   }
 
-  braccato-lyrics::ng-deep .blyrics--line:is([data-agent="v2"], [data-agent="v3"]) {
+  braccato-lyrics::ng-deep .blyrics--line:is([data-agent='v2'], [data-agent='v3']) {
     --blyrics-lyric-active-color: var(--kanta-lyric-secondary, rgb(248, 248, 248));
     --kanta-inactive-opacity: var(--kanta-inactive-secondary, 0.4);
     --kanta-inactive-color: var(--kanta-inactive-color-secondary, rgb(248, 248, 248));
   }
 
-  braccato-lyrics::ng-deep .blyrics--line[data-agent="v1000"] {
+  braccato-lyrics::ng-deep .blyrics--line[data-agent='v1000'] {
     --blyrics-lyric-active-color: var(--kanta-lyric-combined, rgb(248, 248, 248));
     --kanta-inactive-opacity: var(--kanta-inactive-combined, 0.4);
     --kanta-inactive-color: var(--kanta-inactive-color-combined, rgb(248, 248, 248));
   }
 
-}
-
-@media (max-width: 900px) {
-  .lyrics-stage {
-    padding-right: 30vw;
+  &.colored braccato-lyrics::ng-deep .blyrics--line[data-agent='v1000'] {
+    --kanta-duet-grad: linear-gradient(
+      180deg,
+      var(--kanta-lyric-primary, #f8f8f8) 12%,
+      var(--kanta-lyric-secondary, #f8f8f8) 88%
+    );
+    --kanta-duet-grad-dim: linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--kanta-lyric-primary, #f8f8f8) 34%, transparent) 12%,
+      color-mix(in srgb, var(--kanta-lyric-secondary, #f8f8f8) 34%, transparent) 88%
+    );
   }
-}
 
-@media (max-width: 700px) {
-  .lyrics-stage {
-    gap: 1.5rem;
+  &.colored braccato-lyrics::ng-deep .blyrics--line[data-agent='v1000'] .blyrics-line-main:not(:has(*)),
+  &.colored braccato-lyrics::ng-deep .blyrics--line[data-agent='v1000'] .blyrics-line-main > .blyrics-bidi-run:not(:has(*)),
+  &.colored braccato-lyrics::ng-deep .blyrics--line[data-agent='v1000'] .blyrics-background-line:not(:has(*)),
+  &.colored braccato-lyrics::ng-deep .blyrics--line[data-agent='v1000'] .blyrics-background-line > .blyrics-bidi-run:not(:has(*)),
+  &.colored braccato-lyrics::ng-deep .blyrics--line[data-agent='v1000'] .blyrics--word:not(.blyrics-word-highlight):not(:has(*)),
+  &.colored braccato-lyrics::ng-deep .blyrics--line[data-agent='v1000'] .blyrics--word:not(.blyrics-word-highlight) .blyrics--letter:not(:has(*)) {
+    background-image: var(--kanta-duet-grad-dim);
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
   }
 
-  .album-art {
-    width: 7rem;
+  &.colored braccato-lyrics::ng-deep .blyrics--line[data-agent='v1000'] .blyrics-word-highlight--sweep .blyrics-sweep-text:not(:has(*)),
+  &.colored braccato-lyrics::ng-deep .blyrics--line[data-agent='v1000'] .blyrics-word-highlight--sweep .blyrics-sweep-text .blyrics--letter:not(:has(*)),
+  &.colored braccato-lyrics::ng-deep .blyrics--line[data-agent='v1000'] .blyrics-sweep-clone .blyrics--word.blyrics-sweep-target:not(:has(*)),
+  &.colored braccato-lyrics::ng-deep .blyrics--line[data-agent='v1000'] .blyrics-sweep-clone .blyrics--word.blyrics-sweep-target .blyrics--letter:not(:has(*)),
+  &.colored braccato-lyrics::ng-deep .blyrics--line[data-agent='v1000'].blyrics--active > .blyrics-line-main:not(:has(*)),
+  &.colored braccato-lyrics::ng-deep .blyrics--line[data-agent='v1000'].blyrics--active > .blyrics-line-main > .blyrics-bidi-run:not(:has(*)),
+  &.colored braccato-lyrics::ng-deep .blyrics--line[data-agent='v1000'].blyrics--active > .blyrics-background-line:not(:has(*)),
+  &.colored braccato-lyrics::ng-deep .blyrics--line[data-agent='v1000'].blyrics--active > .blyrics-background-line > .blyrics-bidi-run:not(:has(*)) {
+    background-image: var(--kanta-duet-grad);
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+  }
+
+  &.colored braccato-lyrics::ng-deep .blyrics--line[data-agent='v1000'] .blyrics-sweep-clone .blyrics--word:not(.blyrics-sweep-target),
+  &.colored braccato-lyrics::ng-deep .blyrics--line[data-agent='v1000'] .blyrics-sweep-clone .blyrics--word:not(.blyrics-sweep-target) .blyrics--letter {
+    background-image: none;
+    -webkit-background-clip: border-box;
+    background-clip: border-box;
+    -webkit-text-fill-color: transparent;
+    color: transparent;
   }
 }
 
@@ -212,6 +280,7 @@
   min-width: 0;
   min-height: 0;
   height: 100%;
+  gap: 0;
   container-type: inline-size;
 
   .lyrics-stage {
@@ -222,9 +291,29 @@
   braccato-lyrics {
     height: 100%;
     max-height: none;
-    padding: 0 0.75rem;
+    padding: 0 0.85rem;
     pointer-events: none;
-    --blyrics-font-size: calc(clamp(1rem, 5cqw, 1.6rem) * var(--lyrics-scale, 1));
-    --blyrics-line-height: 1.3;
+    --blyrics-font-size: calc(clamp(1rem, 5cqw, 1.65rem) * var(--lyrics-scale, 1));
+    --blyrics-line-height: 1.32;
+  }
+}
+
+@media (max-width: 900px) {
+  .cover-and-lyrics-container:not(.compact):not(.no-lyrics) {
+    grid-template-columns: 1fr;
+
+    .album-art-wrap {
+      display: none;
+    }
+
+    braccato-lyrics {
+      padding-left: 0;
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cover-and-lyrics-container .album-art-wrap {
+    transition: none;
   }
 }

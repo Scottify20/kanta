@@ -1,6 +1,8 @@
 import { Overlay, OverlayRef } from '@angular/cdk/overlay';
 import { ComponentPortal } from '@angular/cdk/portal';
-import { Component, Directive, ElementRef, OnDestroy, inject, input, signal } from '@angular/core';
+import { Component, Directive, ElementRef, OnDestroy, effect, inject, input, signal } from '@angular/core';
+
+import { PopupHoverGroupService } from '../components/popup-panel/popup-panel';
 
 @Component({
   selector: 'app-tooltip-bubble',
@@ -31,17 +33,35 @@ export class Tooltip implements OnDestroy {
 
   private readonly overlay = inject(Overlay);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly hoverGroups = inject(PopupHoverGroupService);
   private overlayRef: OverlayRef | null = null;
   private showTimer: ReturnType<typeof setTimeout> | null = null;
   private leaveTimer: ReturnType<typeof setTimeout> | null = null;
   private bubble: TooltipBubble | null = null;
 
+  constructor() {
+    effect(() => {
+      if (this.hoverGroups.armedGroup() && this.isSuppressedByHoverGroup()) {
+        this.hide();
+      }
+    });
+  }
+
   schedule(): void {
     this.cancelLeave();
-    if (this.overlayRef?.hasAttached() || this.showTimer || !this.appTooltip()) return;
+    if (
+      this.overlayRef?.hasAttached() ||
+      this.showTimer ||
+      !this.appTooltip() ||
+      this.isSuppressedByHoverGroup()
+    ) {
+      return;
+    }
     this.showTimer = setTimeout(() => {
       this.showTimer = null;
-      this.show();
+      if (!this.isSuppressedByHoverGroup()) {
+        this.show();
+      }
     }, SHOW_DELAY_MS);
   }
 
@@ -62,6 +82,15 @@ export class Tooltip implements OnDestroy {
     this.cancelLeave();
     if (this.showTimer) clearTimeout(this.showTimer);
     this.overlayRef?.dispose();
+  }
+
+  private isSuppressedByHoverGroup(): boolean {
+    const el = this.host.nativeElement;
+    if (el.getAttribute('aria-expanded') === 'true') return true;
+    const armed = this.hoverGroups.armedGroup();
+    if (!armed) return false;
+    const container = el.closest<HTMLElement>('[data-popup-hover-group]');
+    return container?.dataset['popupHoverGroup'] === armed;
   }
 
   private cancelLeave(): void {

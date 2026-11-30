@@ -40,7 +40,11 @@ export class EntryActionsService {
     this.activeAnchor = anchor;
   }
 
-  async perform(target: ActionTarget, action: EntryAction, anchor?: HTMLElement | MouseEvent): Promise<boolean> {
+  async perform(
+    target: ActionTarget,
+    action: EntryAction,
+    anchor?: HTMLElement | MouseEvent,
+  ): Promise<boolean> {
     const effectiveAnchor = anchor ?? this.activeAnchor;
     this.activeAnchor = null;
 
@@ -60,12 +64,15 @@ export class EntryActionsService {
       this.open(`artist:${metadataValueKey(artist)}`);
     } else if (action === 'delete') await this.deleteSongs(target);
     else if (action === 'delete-playlist' && target.playlistId) {
-      const ok = await this.confirmAction(
-        'Delete playlist',
-        `Delete the playlist “${target.title}”?`,
-      );
+      const ok = await this.confirmAction({
+        title: 'Delete playlist?',
+        message: `Remove “${target.title}” from your playlists?`,
+        detail: 'Songs in this playlist will stay untouched in your catalog.',
+        confirmLabel: 'Delete playlist',
+      });
       if (!ok) return true;
       await firstValueFrom(this.playlists.delete(target.playlistId));
+      this.toast.success(`Deleted playlist “${target.title}”.`);
     } else if (action.startsWith('playlist:')) {
       await this.addToPlaylist(action.slice('playlist:'.length), target.songs);
     } else if (action.startsWith('new-playlist:')) {
@@ -105,7 +112,12 @@ export class EntryActionsService {
     return `album:${first?.artist}\u0000${first?.album}`;
   }
 
-  private confirmAction(title: string, message: string, confirmLabel = 'Delete'): Promise<boolean> {
+  private confirmAction(opts: {
+    title: string;
+    message: string;
+    detail?: string;
+    confirmLabel?: string;
+  }): Promise<boolean> {
     return new Promise((resolve) => {
       const overlayRef = this.overlay.create({
         hasBackdrop: true,
@@ -114,28 +126,36 @@ export class EntryActionsService {
         scrollStrategy: this.overlay.scrollStrategies.block(),
       });
       const ref = overlayRef.attach(new ComponentPortal(ConfirmDialog));
-      ref.setInput('title', title);
-      ref.setInput('message', message);
-      ref.setInput('confirmLabel', confirmLabel);
+      ref.setInput('title', opts.title);
+      ref.setInput('message', opts.message);
+      if (opts.detail) ref.setInput('detail', opts.detail);
+      ref.setInput('confirmLabel', opts.confirmLabel ?? 'Delete');
 
+      let resolved = false;
       const finish = (result: boolean): void => {
+        if (resolved) return;
+        resolved = true;
         overlayRef.dispose();
         resolve(result);
       };
       ref.instance.confirmed.subscribe(() => finish(true));
       ref.instance.cancelled.subscribe(() => finish(false));
-      overlayRef.backdropClick().subscribe(() => finish(false));
+      overlayRef.backdropClick().subscribe(() => ref.instance.cancel());
     });
   }
 
   private async deleteSongs(target: ActionTarget): Promise<void> {
     const count = target.songs.length;
     if (!count) return;
-    const what = count === 1 ? `“${target.title}”` : `${count} songs`;
-    const ok = await this.confirmAction(
-      'Delete from disk',
-      `Permanently delete ${what} from disk? This cannot be undone.`,
-    );
+    const isSingle = count === 1;
+    const ok = await this.confirmAction({
+      title: isSingle ? 'Delete song from disk?' : `Delete ${count} songs from disk?`,
+      message: isSingle
+        ? `Permanently delete “${target.title}” from your drive?`
+        : `Permanently delete ${count} songs from your drive?`,
+      detail: 'Separated stems, lyrics, and cover files will be removed. This cannot be undone.',
+      confirmLabel: isSingle ? 'Delete permanently' : `Delete ${count} songs`,
+    });
     if (!ok) return;
 
     const deleted: SongManifest[] = [];

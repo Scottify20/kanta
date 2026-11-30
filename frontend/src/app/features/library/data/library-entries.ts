@@ -1,4 +1,4 @@
-import { AlbumEntry, ArtistEntry, songCover, songKey } from '../../../shared/services/library.service';
+import { AlbumEntry, ArtistEntry, GenreEntry, songCover, songKey } from '../../../shared/services/library.service';
 import { Playlist } from '../../../shared/services/playlists.service';
 import { SongManifest, songAlbum, songArtist, songTitle } from '../../../shared/services/songs.service';
 import { recommendSoloKey, type UserProfile } from '../../../shared/services/party-session.service';
@@ -20,20 +20,19 @@ export type SortMode =
   | 'most-songs';
 
 export const SORT_LABELS: Record<SortMode, string> = {
-  az: 'A → Z',
-  za: 'Z → A',
+  az: 'Title (A–Z)',
+  za: 'Title (Z–A)',
   recent: 'Recently added',
-  'best-fit': 'Best Fit for Voice',
+  'best-fit': 'Voice fit',
   artist: 'Artist',
   album: 'Album',
-  'year-new': 'Year (newest)',
-  'year-old': 'Year (oldest)',
+  'year-new': 'Newest year',
+  'year-old': 'Oldest year',
   longest: 'Longest',
   shortest: 'Shortest',
   'most-songs': 'Most songs',
 };
 
-// Sort options offered per content type; karaoke searches lean on artist and year.
 export const SORT_MODES: Record<LibraryTab, SortMode[]> = {
   songs: ['best-fit', 'az', 'za', 'artist', 'album', 'year-new', 'year-old', 'recent', 'shortest', 'longest'],
   genres: ['az', 'za', 'most-songs', 'year-new', 'year-old', 'recent', 'shortest', 'longest'],
@@ -58,6 +57,10 @@ export interface LibraryEntry {
   count: number;
 }
 
+const BASE_COLLATOR = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
+const VARIANT_COLLATOR = new Intl.Collator(undefined, { sensitivity: 'variant', numeric: true });
+const songEntryCache = new WeakMap<SongManifest, LibraryEntry>();
+
 const yearOf = (song: SongManifest): number => parseInt(String(song.year ?? ''), 10) || 0;
 const stats = (songs: SongManifest[]) => ({
   year: songs.reduce((max, song) => Math.max(max, yearOf(song)), 0),
@@ -68,18 +71,30 @@ const stats = (songs: SongManifest[]) => ({
 const newest = (songs: SongManifest[]): number =>
   songs.reduce((max, song) => Math.max(max, Number(song.date_added ?? 0)), 0);
 
-export const songEntry = (song: SongManifest): LibraryEntry => ({
-  key: `song:${songKey(song)}`,
-  kind: 'song',
-  title: songTitle(song),
-  subtitle: `${songArtist(song)} • ${songAlbum(song)}`,
-  covers: [songCover(song)].filter((c): c is string => !!c),
-  songs: [song],
-  added: Number(song.date_added ?? 0),
-  artist: songArtist(song),
-  album: songAlbum(song),
-  ...stats([song]),
-});
+export const songEntry = (song: SongManifest): LibraryEntry => {
+  const cached = songEntryCache.get(song);
+  if (cached) return cached;
+
+  const artist = songArtist(song);
+  const album = songAlbum(song);
+  const cover = songCover(song);
+  const entry: LibraryEntry = {
+    key: `song:${songKey(song)}`,
+    kind: 'song',
+    title: songTitle(song),
+    subtitle: `${artist} • ${album}`,
+    covers: cover ? [cover] : [],
+    songs: [song],
+    added: Number(song.date_added ?? 0),
+    artist,
+    album,
+    year: yearOf(song),
+    duration: Number(song.duration_seconds ?? 0),
+    count: 1,
+  };
+  songEntryCache.set(song, entry);
+  return entry;
+};
 
 export const albumEntry = (album: AlbumEntry): LibraryEntry => ({
   key: `album:${album.key}`,
@@ -123,6 +138,19 @@ export const genreEntry = (genre: string, songs: SongManifest[]): LibraryEntry =
   ...stats(songs),
 });
 
+export const genreGroupEntry = (genre: GenreEntry): LibraryEntry => ({
+  key: `genre:${genre.key}`,
+  kind: 'genre',
+  title: genre.displayGenre,
+  subtitle: `${genre.songs.length} ${genre.songs.length === 1 ? 'song' : 'songs'}`,
+  covers: genre.coverUrls,
+  songs: genre.songs,
+  added: newest(genre.songs),
+  artist: '',
+  album: '',
+  ...stats(genre.songs),
+});
+
 export function genreEntries(
   songs: SongManifest[],
   delimiters: string | readonly string[] = DEFAULT_GENRE_DELIMITERS,
@@ -160,13 +188,12 @@ export function playlistEntry(playlist: Playlist, all: Map<string, SongManifest>
 }
 
 export function sortEntries(entries: LibraryEntry[], mode: SortMode): LibraryEntry[] {
-  const text = (a: string, b: string): number =>
-    a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true });
-  const byTitle = (a: LibraryEntry, b: LibraryEntry): number => text(a.title, b.title);
-  // Entries without a value (e.g. no year tag) always sink to the end.
+  const compareText = BASE_COLLATOR.compare;
+  const byTitle = (a: LibraryEntry, b: LibraryEntry): number => compareText(a.title, b.title);
   const byNumber = (pick: (e: LibraryEntry) => number, desc: boolean) =>
     (a: LibraryEntry, b: LibraryEntry): number => {
-      const [x, y] = [pick(a), pick(b)];
+      const x = pick(a);
+      const y = pick(b);
       if (!x !== !y) return x ? -1 : 1;
       return (desc ? y - x : x - y) || byTitle(a, b);
     };
@@ -175,8 +202,8 @@ export function sortEntries(entries: LibraryEntry[], mode: SortMode): LibraryEnt
     za: (a, b) => byTitle(b, a),
     recent: byNumber((e) => e.added, true),
     'best-fit': byTitle,
-    artist: (a, b) => text(a.artist, b.artist) || text(a.album, b.album) || byTitle(a, b),
-    album: (a, b) => text(a.album, b.album) || byTitle(a, b),
+    artist: (a, b) => compareText(a.artist, b.artist) || compareText(a.album, b.album) || byTitle(a, b),
+    album: (a, b) => compareText(a.album, b.album) || byTitle(a, b),
     'year-new': byNumber((e) => e.year, true),
     'year-old': byNumber((e) => e.year, false),
     longest: byNumber((e) => e.duration, true),
@@ -190,31 +217,46 @@ export function sortSongsByVocalFit(
   songs: SongManifest[],
   singer: UserProfile | null,
 ): SongManifest[] {
-  const text = (a: string, b: string): number =>
-    a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true });
-  if (!singer) return [...songs].sort((a, b) => text(songTitle(a), songTitle(b)));
+  const compareText = BASE_COLLATOR.compare;
+  if (!singer) return [...songs].sort((a, b) => compareText(songTitle(a), songTitle(b)));
+
   const rank = { natural: 0, adjusted: 1, reach: 2, uncalibrated: 3, unanalyzed: 4 } as const;
-  return [...songs].sort((a, b) => {
-    const fitA = recommendSoloKey(a, singer);
-    const fitB = recommendSoloKey(b, singer);
-    return rank[fitA.status] - rank[fitB.status]
-      || Math.abs(fitA.semitones) - Math.abs(fitB.semitones)
-      || text(songTitle(a), songTitle(b));
+  const scored = songs.map((song) => {
+    const fit = recommendSoloKey(song, singer);
+    return {
+      song,
+      rank: rank[fit.status],
+      absShift: Math.abs(fit.semitones),
+      title: songTitle(song),
+    };
   });
+
+  scored.sort(
+    (a, b) => a.rank - b.rank || a.absShift - b.absShift || compareText(a.title, b.title),
+  );
+  return scored.map((item) => item.song);
 }
 
 export function sortArtistSongs(songs: SongManifest[]): SongManifest[] {
   return [...songs].sort(
     (a, b) =>
-      songAlbum(a).localeCompare(songAlbum(b), undefined, { sensitivity: 'base', numeric: true }) ||
-      a.album.localeCompare(b.album, undefined, { sensitivity: 'variant', numeric: true }) ||
+      BASE_COLLATOR.compare(songAlbum(a), songAlbum(b)) ||
+      VARIANT_COLLATOR.compare(a.album, b.album) ||
       (a.disc_number ?? 1) - (b.disc_number ?? 1) ||
       (a.track_number ?? 0) - (b.track_number ?? 0) ||
-      songTitle(a).localeCompare(songTitle(b), undefined, { sensitivity: 'base', numeric: true }),
+      BASE_COLLATOR.compare(songTitle(a), songTitle(b)),
   );
 }
 
 export const formatRuntime = (seconds: number): string => {
   const minutes = Math.round(seconds / 60);
   return minutes >= 60 ? `${Math.floor(minutes / 60)} hr ${minutes % 60} min` : `${minutes} min`;
+};
+
+export const formatTrackDuration = (seconds: number | null | undefined): string => {
+  if (!seconds || !Number.isFinite(seconds) || seconds <= 0) return '';
+  const total = Math.round(seconds);
+  const mins = Math.floor(total / 60);
+  const secs = (total % 60).toString().padStart(2, '0');
+  return `${mins}:${secs}`;
 };

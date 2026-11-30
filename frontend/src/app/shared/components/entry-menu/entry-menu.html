@@ -1,80 +1,211 @@
 <app-popup-panel [popupId]="popupId()" [group]="group()" placement="below" [closeOnContentClick]="true" label="Options">
-  <button popup-trigger class="entry-menu-trigger" type="button" aria-label="More options" (click)="menu.reset()">
-    <svg lucideMoreHorizontal [size]="18"></svg>
-  </button>
-  <app-context-menu #menu="contextMenu" popup-content minWidth="12rem" ariaLabel="Entry options">
-    @if (menu.isView('playlists')) {
-      <app-playlist-picker
-        [playlists]="playlists()"
-        (pick)="pickPlaylist($event, menu)"
-        (create)="createPlaylist($event, menu)"
-      />
-    } @else {
-      @if (selectedCount() > 1) {
-        <button type="button" role="menuitem" (click)="triggerAction('play', $event)">
-          Play selection ({{ selectedCount() }})
-        </button>
-        <button type="button" role="menuitem" (click)="triggerAction('play-next', $event)">Play next</button>
-        <button type="button" role="menuitem" (click)="triggerAction('queue', $event)">
-          Add {{ selectedCount() }} to queue
-        </button>
-        <button type="button" role="menuitem" class="submenu" data-keep-open (click)="menu.openSubmenu('playlists', 'Add to playlist')">
-          <span>Add to playlist</span><svg lucideChevronRight [size]="16"></svg>
-        </button>
-        <hr />
-        <button type="button" role="menuitem" class="danger" (click)="triggerAction('delete', $event)">
-          Delete {{ selectedCount() }} items
-        </button>
-     } @else {
-        <button type="button" role="menuitem" [disabled]="!playable()" (click)="triggerAction('play', $event)">Play</button>
-        @if (kind() !== 'song') {
-          <button type="button" role="menuitem" [disabled]="!playable()" (click)="triggerAction('shuffle', $event)">Shuffle</button>
-        }
-        <button type="button" role="menuitem" [disabled]="!playable()" (click)="triggerAction('play-next', $event)">Play next</button>
-        <button type="button" role="menuitem" [disabled]="!playable()" (click)="triggerAction('queue', $event)">Add to queue</button>
+  @if (!headless()) {
+    <button popup-trigger class="entry-menu-trigger" type="button" aria-label="More options" (click)="menu.reset()">
+      <svg lucideMoreHorizontal [size]="19"></svg>
+    </button>
+  }
 
-        @if (kind() !== 'playlist') {
-          <button type="button" role="menuitem" class="submenu" data-keep-open [disabled]="!playable()" (click)="menu.openSubmenu('playlists', 'Add to playlist')">
-            <span>Add to playlist</span><svg lucideChevronRight [size]="16"></svg>
+  <app-context-menu #menu="contextMenu" popup-content minWidth="15rem" ariaLabel="Item options">
+    @if (selectedCount() > 1) {
+      <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('play', $event)">
+        <svg lucidePlay [size]="17"></svg>
+        <span>Play {{ selectedCount() }} songs</span>
+      </button>
+      <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('play-next', $event)">
+        <svg lucideSkipForward [size]="17"></svg>
+        <span>Play next</span>
+      </button>
+      <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('queue', $event)">
+        <svg lucideListPlus [size]="17"></svg>
+        <span>Add {{ selectedCount() }} to queue</span>
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        class="submenu"
+        data-keep-open
+        cdkOverlayOrigin
+        #playlistOrigin="cdkOverlayOrigin"
+        aria-haspopup="menu"
+        [attr.aria-expanded]="submenuOpen()"
+        [class.submenu-open]="submenuOpen()"
+        (pointerenter)="onSubmenuTriggerEnter(playlistOrigin)"
+        (pointerleave)="onSubmenuTriggerLeave()"
+        (click)="onSubmenuTriggerClick($event, playlistOrigin)"
+        (keydown)="onSubmenuTriggerKeydown($event, playlistOrigin)"
+      >
+        <span class="submenu-lead">
+          <svg lucideListMusic [size]="17"></svg>
+          <span>Add to playlist</span>
+        </span>
+        <svg class="submenu-chevron" lucideChevronRight [size]="16"></svg>
+      </button>
+
+      <hr />
+      <button type="button" role="menuitem" class="danger" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('delete', $event)">
+        <svg lucideTrash2 [size]="17"></svg>
+        <span>Delete {{ selectedCount() }} items</span>
+      </button>
+    } @else {
+      <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('play', $event)">
+        <svg lucidePlay [size]="17"></svg>
+        <span>Play now</span>
+      </button>
+
+      @if (kind() !== 'song') {
+        <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('shuffle', $event)">
+          <svg lucideShuffle [size]="17"></svg>
+          <span>Shuffle play</span>
+        </button>
+      }
+
+      <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('play-next', $event)">
+        <svg lucideSkipForward [size]="17"></svg>
+        <span>Play next</span>
+      </button>
+
+      <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('queue', $event)">
+        <svg lucideListPlus [size]="17"></svg>
+        <span>Add to queue</span>
+      </button>
+
+      @if (kind() !== 'playlist') {
+        <button
+          type="button"
+          role="menuitem"
+          class="submenu"
+          data-keep-open
+          cdkOverlayOrigin
+          #playlistOrigin="cdkOverlayOrigin"
+          aria-haspopup="menu"
+          [attr.aria-expanded]="submenuOpen()"
+          [class.submenu-open]="submenuOpen()"
+          [disabled]="!playable()"
+          (pointerenter)="onSubmenuTriggerEnter(playlistOrigin)"
+          (pointerleave)="onSubmenuTriggerLeave()"
+          (click)="onSubmenuTriggerClick($event, playlistOrigin)"
+          (keydown)="onSubmenuTriggerKeydown($event, playlistOrigin)"
+        >
+          <span class="submenu-lead">
+            <svg lucideListMusic [size]="17"></svg>
+            <span>Add to playlist</span>
+          </span>
+          <svg class="submenu-chevron" lucideChevronRight [size]="16"></svg>
+        </button>
+      }
+
+      @switch (kind()) {
+        @case ('song') {
+          <hr />
+          <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('go-album', $event)">
+            <svg lucideDisc [size]="17"></svg>
+            <span>Go to album</span>
+          </button>
+          <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('go-artist', $event)">
+            <svg lucideUser [size]="17"></svg>
+            <span>Go to artist</span>
+          </button>
+          <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('edit', $event)">
+            <svg lucidePencil [size]="17"></svg>
+            <span>Edit song info</span>
+          </button>
+          @if (inPlaylist()) {
+            <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('remove-from-playlist', $event)">
+              <svg lucideX [size]="17"></svg>
+              <span>Remove from playlist</span>
+            </button>
+          }
+          <hr />
+          <button type="button" role="menuitem" class="danger" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('delete', $event)">
+            <svg lucideTrash2 [size]="17"></svg>
+            <span>Delete song</span>
           </button>
         }
-
-        @switch (kind()) {
-          @case ('song') {
-            <hr />
-            <button type="button" role="menuitem" (click)="triggerAction('go-album', $event)">Go to album</button>
-            <button type="button" role="menuitem" (click)="triggerAction('go-artist', $event)">Go to artist</button>
-            <button type="button" role="menuitem" (click)="triggerAction('edit', $event)">Edit metadata</button>
-            @if (inPlaylist()) {
-              <button type="button" role="menuitem" (click)="triggerAction('remove-from-playlist', $event)">Remove from playlist</button>
-            }
-            <button type="button" role="menuitem" class="danger" (click)="triggerAction('delete', $event)">Delete song</button>
+        @case ('album') {
+          <hr />
+          <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('open', $event)">
+            <svg lucideFolderOpen [size]="17"></svg>
+            <span>View album</span>
+          </button>
+          <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('go-artist', $event)">
+            <svg lucideUser [size]="17"></svg>
+            <span>Go to artist</span>
+          </button>
+          <hr />
+          <button type="button" role="menuitem" class="danger" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('delete', $event)">
+            <svg lucideTrash2 [size]="17"></svg>
+            <span>Delete album</span>
+          </button>
+        }
+        @case ('artist') {
+          <hr />
+          <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('open', $event)">
+            <svg lucideFolderOpen [size]="17"></svg>
+            <span>View artist</span>
+          </button>
+          <hr />
+          <button type="button" role="menuitem" class="danger" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('delete', $event)">
+            <svg lucideTrash2 [size]="17"></svg>
+            <span>Delete artist’s songs</span>
+          </button>
+        }
+        @case ('genre') {
+          <hr />
+          <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('open', $event)">
+            <svg lucideFolderOpen [size]="17"></svg>
+            <span>View genre</span>
+          </button>
+        }
+        @case ('playlist') {
+          <hr />
+          <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('open', $event)">
+            <svg lucideFolderOpen [size]="17"></svg>
+            <span>View playlist</span>
+          </button>
+          @if (canRename()) {
+            <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('rename-playlist', $event)">
+              <svg lucidePencil [size]="17"></svg>
+              <span>Rename playlist</span>
+            </button>
           }
-          @case ('album') {
-            <hr />
-            <button type="button" role="menuitem" (click)="triggerAction('open', $event)">View album</button>
-            <button type="button" role="menuitem" (click)="triggerAction('go-artist', $event)">Go to artist</button>
-            <button type="button" role="menuitem" class="danger" (click)="triggerAction('delete', $event)">Delete album</button>
-          }
-          @case ('artist') {
-            <hr />
-            <button type="button" role="menuitem" (click)="triggerAction('open', $event)">View artist</button>
-            <button type="button" role="menuitem" class="danger" (click)="triggerAction('delete', $event)">Delete artist’s songs</button>
-          }
-          @case ('genre') {
-            <hr />
-            <button type="button" role="menuitem" (click)="triggerAction('open', $event)">View genre</button>
-          }
-          @case ('playlist') {
-            <hr />
-            <button type="button" role="menuitem" (click)="triggerAction('open', $event)">View playlist</button>
-            @if (canRename()) {
-              <button type="button" role="menuitem" (click)="triggerAction('rename-playlist', $event)">Rename</button>
-            }
-            <button type="button" role="menuitem" class="danger" (click)="triggerAction('delete-playlist', $event)">Delete playlist</button>
-          }
+          <hr />
+          <button type="button" role="menuitem" class="danger" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('delete-playlist', $event)">
+            <svg lucideTrash2 [size]="17"></svg>
+            <span>Delete playlist</span>
+          </button>
         }
       }
+    }
+
+    @if (submenuOrigin(); as origin) {
+      <ng-template
+        cdkConnectedOverlay
+        [cdkConnectedOverlayOrigin]="origin"
+        [cdkConnectedOverlayOpen]="submenuOpen()"
+        [cdkConnectedOverlayPositions]="submenuPositions"
+        [cdkConnectedOverlayPush]="true"
+        [cdkConnectedOverlayViewportMargin]="14"
+        [cdkConnectedOverlayPanelClass]="'kanta-submenu-pane'"
+        (positionChange)="onSubmenuPositionChange($event)"
+      >
+        <div
+          class="submenu-flyout"
+          [class.from-left]="submenuFromLeft()"
+          [class.is-leaving]="submenuLeaving()"
+          role="menu"
+          aria-label="Add to playlist"
+          (pointerenter)="onSubmenuPanelEnter()"
+          (pointerleave)="onSubmenuPanelLeave()"
+          (click)="$event.stopPropagation()"
+          (keydown)="onSubmenuKeydown($event)"
+        >
+          <app-playlist-picker
+            [playlists]="playlists()"
+            (pick)="pickPlaylist($event)"
+            (create)="createPlaylist($event)"
+          />
+        </div>
+      </ng-template>
     }
   </app-context-menu>
 </app-popup-panel>

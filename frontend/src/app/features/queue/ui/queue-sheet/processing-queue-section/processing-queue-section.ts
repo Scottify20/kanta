@@ -1,4 +1,5 @@
 import {
+  ChangeDetectionStrategy,
   Component,
   DestroyRef,
   ElementRef,
@@ -11,6 +12,7 @@ import {
   viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { LucideFolderPlus } from '@lucide/angular';
 
 import { QueueItem } from '../../../interfaces/queue.models';
 import { QueueTrackSummary } from '../../queue-track-summary/queue-track-summary';
@@ -18,10 +20,13 @@ import { QueueItemActions } from '../../queue-item-actions/queue-item-actions';
 import { LayoutService } from '../../../../../shared/services/layout.service';
 import { MarqueeBox, MarqueeController, applyExplorerClick } from '../../../../../shared/util/explorer-selection';
 import { VerticalQueueDragController } from '../../../../../shared/util/queue-reorder';
+import { extractDroppedFiles } from '../../../data-access/import-files';
+import { UPLOAD_TASK_PREFIX } from '../../../data-access/queue-import.service';
 
 @Component({
   selector: 'app-processing-queue-section',
-  imports: [QueueTrackSummary, QueueItemActions],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [QueueTrackSummary, QueueItemActions, LucideFolderPlus],
   templateUrl: './processing-queue-section.html',
   styleUrl: './processing-queue-section.scss',
 })
@@ -52,12 +57,38 @@ export class ProcessingQueueSection {
   readonly marqueeBox = signal<MarqueeBox | null>(null);
   private anchorId: string | null = null;
 
+  readonly selectedItems = computed(() => {
+    const selected = this.selectedTaskIds();
+    return this.items().filter((item) => selected.has(item.task_id));
+  });
+
+  readonly canMoveSelectedUp = computed(() => {
+    const minSlot = this.firstPendingIndex();
+    if (minSlot < 0) return false;
+    const selected = this.selectedTaskIds();
+    const firstIdx = this.items().findIndex((item) => selected.has(item.task_id));
+    return firstIdx > minSlot;
+  });
+
+  readonly canMoveSelectedDown = computed(() => {
+    const selected = this.selectedTaskIds();
+    const all = this.items();
+    let lastIdx = -1;
+    for (let i = all.length - 1; i >= 0; i--) {
+      if (selected.has(all[i].task_id)) {
+        lastIdx = i;
+        break;
+      }
+    }
+    return lastIdx >= 0 && lastIdx < all.length - 1;
+  });
+
   readonly drag = new VerticalQueueDragController<QueueItem>({
     getItems: () => this.items(),
     getId: (item) => item.task_id,
     canDrag: (item) => this.canDragProcessing(item),
     getMinSlot: () => {
-      // Pin non-pending items (processing/paused/cancelling) at the top
+      // Pin non-pending items (processing/paused/cancelling) at the top.
       const items = this.items();
       let pinned = 0;
       while (pinned < items.length && items[pinned].status !== 'pending') pinned++;
@@ -78,7 +109,7 @@ export class ProcessingQueueSection {
       this.layout.clearQueueSelection$.next();
     },
     onCommit: (orderedIds) => {
-      this.reordered.emit(orderedIds.filter((id) => !id.startsWith('upload:')));
+      this.reordered.emit(orderedIds.filter((id) => !id.startsWith(UPLOAD_TASK_PREFIX)));
     },
   });
 
@@ -145,7 +176,7 @@ export class ProcessingQueueSection {
   }
 
   isUpload(item: QueueItem): boolean {
-    return item.task_id.startsWith('upload:');
+    return item.task_id.startsWith(UPLOAD_TASK_PREFIX);
   }
 
   rowShiftPx(item: QueueItem): number {
@@ -198,6 +229,39 @@ export class ProcessingQueueSection {
     this.reordered.emit(all.filter((item) => !this.isUpload(item)).map((i) => i.task_id));
   }
 
+  moveSelected(direction: 'up' | 'down'): void {
+    const minSlot = this.firstPendingIndex();
+    if (minSlot < 0) return;
+    const selected = this.selectedTaskIds();
+    const all = [...this.items()];
+    if (direction === 'up') {
+      for (let i = minSlot + 1; i < all.length; i++) {
+        if (selected.has(all[i].task_id) && !selected.has(all[i - 1].task_id)) {
+          [all[i - 1], all[i]] = [all[i], all[i - 1]];
+        }
+      }
+    } else {
+      for (let i = all.length - 2; i >= minSlot; i--) {
+        if (selected.has(all[i].task_id) && !selected.has(all[i + 1].task_id)) {
+          [all[i], all[i + 1]] = [all[i + 1], all[i]];
+        }
+      }
+    }
+    this.reordered.emit(all.filter((item) => !this.isUpload(item)).map((i) => i.task_id));
+  }
+
+  pauseSelectedItems(): void {
+    for (const item of this.selectedItems()) {
+      if (item.status === 'pending' || item.status === 'processing') this.pause.emit(item);
+    }
+  }
+
+  resumeSelectedItems(): void {
+    for (const item of this.selectedItems()) {
+      if (item.status === 'paused') this.resume.emit(item);
+    }
+  }
+
   removeSelectedItems(): void {
     const selected = this.selectedTaskIds();
     for (const item of this.items()) {
@@ -241,10 +305,13 @@ export class ProcessingQueueSection {
 
   onDropFiles(event: DragEvent): void {
     event.preventDefault();
-    event.stopPropagation();
     this.isOver.set(false);
-    if (event.dataTransfer?.files?.length) {
-      this.droppedFiles.emit(Array.from(event.dataTransfer.files));
-    }
+    void extractDroppedFiles(event.dataTransfer).then((files) => {
+      if (files.length) this.droppedFiles.emit(files);
+    });
+  }
+
+  private firstPendingIndex(): number {
+    return this.items().findIndex((item) => item.status === 'pending');
   }
 }

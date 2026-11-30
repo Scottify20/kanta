@@ -4,13 +4,48 @@
   min-width: 0;
 }
 
+/* Headless popup hosts (no trigger element) must not consume flex/grid gap slots */
+:host:not(:has(> .popup-anchor > *)) {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+
 .popup-anchor {
   position: relative;
   display: inline-flex;
 }
 
 .popup-content {
-  background: var(--popup-bg, var(--popup-panel-bg, var(--popup-menu-bg, rgba(18, 22, 28, 0.88))));
-  backdrop-filter: var(--popup-blur, blur(24px));
-  -webkit-backdrop-filter: var(--popup-blur, blur(24px));
+  position: relative;
+  border: 0;
+  border-radius: var(--radius-lg, 1.35rem);
+  color: #fff;
+  background: var(--popup-bg, var(--liquid-glass-menu, rgba(26, 31, 39, 0.66)));
+  backdrop-filter: var(--popup-blur, blur(32px) saturate(180%));
+  -webkit-backdrop-filter: var(--popup-blur, blur(32px) saturate(180%));
+  box-shadow:
+    var(--liquid-glass-sheen, inset 0 1px 0 rgba(255, 255, 255, 0.26), inset 0 -1px 0 rgba(255, 255, 255, 0.06)),
+    var(--liquid-glass-shadow, 0 22px 54px rgba(0, 0, 0, 0.46));
+
+  /* Invisible hover bridge across the 12px gap to the dock button */
+  &.is-hover-popup::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    right: 0;
+    height: 16px;
+    pointer-events: auto;
+  }
+
+  &.is-hover-popup[data-placement='above']::before {
+    bottom: -16px;
+  }
+
+  &.is-hover-popup[data-placement='below']::before {
+    top: -16px;
+  }
 }

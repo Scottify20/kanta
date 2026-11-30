@@ -114,7 +114,6 @@ function albumBackgroundSamples(canvas: HTMLCanvasElement): number[][] {
         }
       }
       if (!count) continue;
-      // Approximate the backdrop's brightness, saturation and scrim over bright regions.
       const rgb = sums.map((channel) => channel / count * 0.65);
       const gray = 0.213 * rgb[0] + 0.715 * rgb[1] + 0.072 * rgb[2];
       const background = rgb.map((channel, i) => (gray * 0.15 + channel * 0.85) * 0.55 + [20, 24, 27][i] * 0.45);
@@ -144,7 +143,6 @@ function inactiveOpacity(hex: string, backgrounds: number[][]): number {
     }).sort((a, b) => a - b);
     return ratios[Math.floor((ratios.length - 1) * 0.1)];
   };
-  // Balance large-text readability against a visible active/inactive difference.
   let low = 0.35;
   let high = 0.5;
   for (let i = 0; i < 12; i++) {
@@ -223,6 +221,43 @@ export function tuneAlbumColor(hex: string, target: number): string {
   return rgbToHex(atLightness((low + high) / 2));
 }
 
+/** Preserves singer hue & saturation while gently lifting dark accents for dark-backdrop legibility. */
+export function tuneSingerColor(hex: string): string {
+  if (!/^#[0-9a-f]{6}$/i.test(hex)) return hex;
+  const r = parseInt(hex.slice(1, 3), 16) / 255;
+  const g = parseInt(hex.slice(3, 5), 16) / 255;
+  const b = parseInt(hex.slice(5, 7), 16) / 255;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const d = max - min;
+  let h = 0;
+  if (d > 0) {
+    if (max === r) h = ((g - b) / d + (g < b ? 6 : 0)) / 6;
+    else if (max === g) h = ((b - r) / d + 2) / 6;
+    else h = ((r - g) / d + 4) / 6;
+  }
+  const l = (max + min) / 2;
+  const s = d === 0 ? 0 : d / (1 - Math.abs(2 * l - 1));
+
+  const nextS = s > 0.06 ? Math.max(0.58, Math.min(0.88, s * 1.25)) : s;
+  const nextL = Math.max(0.58, Math.min(0.70, l < 0.58 ? 0.58 + l * 0.14 : l));
+
+  const hue2rgb = (p: number, q: number, t: number): number => {
+    const tt = t < 0 ? t + 1 : t > 1 ? t - 1 : t;
+    if (tt < 1 / 6) return p + (q - p) * 6 * tt;
+    if (tt < 1 / 2) return q;
+    if (tt < 2 / 3) return p + (q - p) * (2 / 3 - tt) * 6;
+    return p;
+  };
+  const q = nextL < 0.5 ? nextL * (1 + nextS) : nextL + nextS - nextL * nextS;
+  const p = 2 * nextL - q;
+  return rgbToHex([
+    hue2rgb(p, q, h + 1 / 3) * 255,
+    hue2rgb(p, q, h) * 255,
+    hue2rgb(p, q, h - 1 / 3) * 255,
+  ]);
+}
+
 export function mixLyricsColors(first: string, second: string): string {
   const channels = [1, 3, 5].map((index) =>
     (parseInt(first.slice(index, index + 2), 16) + parseInt(second.slice(index, index + 2), 16)) / 2,
@@ -241,21 +276,35 @@ export class LyricsColorService {
   readonly automaticInactiveColors = signal<LyricsPalette>(WHITE);
   readonly automaticInactiveCombined = computed(() => mixLyricsColors(...this.automaticInactiveColors()));
   readonly automaticInactiveOpacities = signal<LyricsOpacities>([0.4, 0.4, 0.4]);
+
+  /** True when Auto mode is active on a duet song with assigned singers. */
+  readonly automaticUsesSingers = computed(() => {
+    if (this.mode() !== 'automatic') return false;
+    const primary = this.party.currentSinger();
+    const secondary = this.party.currentDuetSinger();
+    return Boolean(primary && secondary);
+  });
+
   readonly singerColors = computed<LyricsPalette>(() => {
-    const active = this.party.activeSinger();
-    if (!active) return this.custom();
-    const duetSinger = this.party.duetSinger()
-      ?? this.party.roster().find((singer) => singer.id !== active.id);
-    const first = tuneAlbumColor(active.accentColor, 0.76);
-    const second = tuneAlbumColor(duetSinger?.accentColor ?? this.custom()[1], 0.76);
+    const primary = this.party.currentSinger();
+    if (!primary) return this.custom();
+    const secondary = this.party.currentDuetSinger()
+      ?? this.party.roster().find((singer) => singer.id !== primary.id);
+    const first = tuneSingerColor(primary.accentColor);
+    const second = secondary ? tuneSingerColor(secondary.accentColor) : this.custom()[1];
     return [first, second];
   });
+
   readonly colors = computed<LyricsPalette>(() => {
     if (this.mode() === 'white') return WHITE;
-    if (this.mode() === 'automatic') return this.automaticUsesCustom() ? this.custom() : this.automatic();
+    if (this.mode() === 'automatic') {
+      if (this.automaticUsesSingers()) return this.singerColors();
+      return this.automaticUsesCustom() ? this.custom() : this.automatic();
+    }
     if (this.mode() === 'singer') return this.singerColors();
     return this.custom();
   });
+
   readonly combined = computed(() => mixLyricsColors(...this.colors()));
 
   setMode(mode: LyricsColorMode): void {

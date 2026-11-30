@@ -1,12 +1,13 @@
-import { Component, ViewEncapsulation, input, output, signal } from '@angular/core';
-import { LucidePlus } from '@lucide/angular';
+import { ChangeDetectionStrategy, Component, ViewEncapsulation, input, output, signal } from '@angular/core';
+import { LucideListMusic, LucidePlus } from '@lucide/angular';
 
 import { Playlist } from '../../services/playlists.service';
 
-/** "New playlist" field plus a scrollable list of existing playlists; used inside popup menus. */
+/** "New playlist" field plus a scrollable list of existing playlists; used inside popup & flyout menus. */
 @Component({
   selector: 'app-playlist-picker',
-  imports: [LucidePlus],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [LucideListMusic, LucidePlus],
   templateUrl: './playlist-picker.html',
   styleUrl: './playlist-picker.scss',
   encapsulation: ViewEncapsulation.None,

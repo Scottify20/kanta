@@ -382,7 +382,7 @@ export class PartySessionService {
     } catch {}
   }
 
-recommendQueueItem(taskId: string, song: SongManifest): KeyRecommendation | null {
+  recommendQueueItem(taskId: string, song: SongManifest): KeyRecommendation | null {
     const assignment = this.queueAssignment(taskId);
     const primary = this.roster().find((singer) => singer.id === assignment.primarySingerId);
     if (!primary) return null;
@@ -427,19 +427,19 @@ recommendQueueItem(taskId: string, song: SongManifest): KeyRecommendation | null
     if (this.primaryHostId && removedIds.has(this.primaryHostId)) {
       this.primaryHostId = remaining[0]?.id ?? null;
     }
-    this.updateRoster(remaining, removedIds);
+    this.updateRoster(remaining, removedIds, true);
     return removedIds.size;
   }
 
-  // Allows removing any singer, including the session host
-  removeSinger(singerId: string): boolean {
+  /** Removes a singer from the session. When unassignSongs is true, their queue slots become unassigned (null). */
+  removeSinger(singerId: string, unassignSongs = false): boolean {
     const roster = this.roster();
     if (!roster.some((singer) => singer.id === singerId)) return false;
     const remaining = roster.filter((singer) => singer.id !== singerId);
     if (singerId === this.primaryHostId) {
       this.primaryHostId = remaining[0]?.id ?? null;
     }
-    this.updateRoster(remaining, new Set([singerId]));
+    this.updateRoster(remaining, new Set([singerId]), unassignSongs);
     return true;
   }
 
@@ -505,17 +505,13 @@ recommendQueueItem(taskId: string, song: SongManifest): KeyRecommendation | null
       return changed ? next : assignments;
     });
   }
-private nextSingerId(): string | null {
+
+  private nextSingerId(): string | null {
     const singers = this.roster();
     if (!singers.length) return null;
     return this.activeSingerId() ?? singers[0]?.id ?? null;
   }
 
-  /**
-   * Interleaves upcoming karaoke queue items by singer turns (preserving each singer's
-   * relative song order and keeping the currently playing track locked in place).
-   * Returns the new ordered task_id list, or null if no reorder is needed.
-   */
   computeRoundRobinOrder(
     items: readonly { task_id: string }[],
     currentTaskId: string | null,
@@ -539,7 +535,6 @@ private nextSingerId(): string | null {
     }
     if (buckets.size < 2) return null;
 
-    // Order turn rotation following the roster, starting after the currently playing singer.
     const rosterIds = this.roster().map((s) => s.id).filter((id) => buckets.has(id));
     const extraKeys = [...buckets.keys()].filter((k) => !rosterIds.includes(k));
     let turnOrder = [...rosterIds, ...extraKeys];
@@ -569,7 +564,7 @@ private nextSingerId(): string | null {
     return changed ? finalOrder : null;
   }
 
-  private updateRoster(roster: UserProfile[], removedIds: Set<string>): void {
+  private updateRoster(roster: UserProfile[], removedIds: Set<string>, unassignSongs = false): void {
     this._roster.set(roster);
     this._queueAssignments.update((assignments) =>
       Object.fromEntries(Object.entries(assignments).map(([taskId, assignment]) => [
@@ -577,7 +572,7 @@ private nextSingerId(): string | null {
         {
           ...assignment,
           primarySingerId: removedIds.has(assignment.primarySingerId ?? '')
-            ? roster[0]?.id ?? null
+            ? (unassignSongs ? null : roster[0]?.id ?? null)
             : assignment.primarySingerId,
           secondarySingerId: removedIds.has(assignment.secondarySingerId ?? '')
             ? null

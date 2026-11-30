@@ -114,17 +114,20 @@ export class QueueService {
     }
   }
 
-  addTrack(
+addTrack(
     file: File,
-    priority: QueuePriority = 2,
+    priority: 1 | 2 = 2,
     lyrics?: File,
-  ): Observable<{ item: QueueItem | null; skipped?: 'already_in_library' | 'already_queued' | null }> {
-    const formData = new FormData();
-    formData.append('file', file, file.name);
-    formData.append('priority', String(priority));
-    if (lyrics) formData.append('lyrics', lyrics, lyrics.name);
+  ): Observable<{ item: QueueItem | null; skipped?: 'already_in_library' | 'already_queued' | null; message?: string }> {
+    const form = new FormData();
+    form.append('file', file);
+    form.append('priority', String(priority));
+    if (lyrics) form.append('lyrics', lyrics);
     return this.http
-      .post<{ item: QueueItem | null; skipped?: 'already_in_library' | 'already_queued' | null }>(`${API_URL}/api/queue/add`, formData)
+      .post<{ item: QueueItem | null; skipped?: 'already_in_library' | 'already_queued' | null; message?: string }>(
+        `${API_URL}/api/queue/add`,
+        form,
+      )
       .pipe(
         map((res) => (res.item ? { ...res, item: sanitizeQueueItem(res.item) } : res)),
         tap(({ item }) => {

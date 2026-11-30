@@ -1,90 +1,132 @@
-@use '../popover-range';
-
-.volume-popover {
-  display: grid;
-  width: min(15rem, calc(100vw - 3rem));
-  padding: 1.5rem;
-  gap: 1.5rem;
-}
+@use '../player-controls' as controls;
 
 .volume-toggle {
+  @include controls.dock-icon-button(2.95rem);
   position: relative;
+  display: inline-grid;
+  place-items: center;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.meter-split {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  border-radius: 50%;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.meter-col {
+  position: relative;
+  height: 100%;
+  overflow: hidden;
+
+  & + & {
+    box-shadow: inset 1px 0 0 rgba(255, 255, 255, 0.08);
+  }
+}
+
+.meter-fill {
+  position: absolute;
+  inset: 0;
+  background: rgba(255, 255, 255, 0.22);
+  transform-origin: bottom center;
+  will-change: transform;
+  transition: transform 90ms linear;
+}
+
+.volume-icons {
+  position: relative;
+  z-index: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 0.05rem;
-  flex: 0 0 auto;
-  width: 2.85rem;
-  height: 2.85rem;
-  padding: 0;
-  overflow: hidden;
-  border: 0;
-  border-radius: 50%;
-  color: rgba(255, 255, 255, 0.9);
-  background-color: rgba(0, 0, 0, 0.12);
-  background-image:
-    linear-gradient(to top, rgba(255, 255, 255, 0.2) calc(var(--vol-v) * 100%), transparent 0),
-    linear-gradient(to top, rgba(255, 255, 255, 0.2) calc(var(--vol-i) * 100%), transparent 0);
-  background-size:
-    50.0274% 100%,
-    50.0274% 100%;
-  background-position:
-    left bottom,
-    right bottom;
-  background-repeat: no-repeat;
-  backdrop-filter: blur(8px);
-  box-shadow: 0 0.5rem 1.5rem rgba(0, 0, 0, 0.1);
-  cursor: pointer;
-  -webkit-mask-image: -webkit-radial-gradient(white, black);
-  transform: translateZ(0);
-  transition:
-    background 0.2s ease,
-    transform 0.15s cubic-bezier(0.2, 0, 0.2, 1),
-    box-shadow 0.2s ease;
+  gap: 0.08rem;
+  pointer-events: none;
+}
 
-  &:hover {
-    background-color: rgba(255, 255, 255, 0.22);
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
-  }
+.volume-popover {
+  @include controls.popover-shell(19.5rem);
+  gap: 1rem;
+}
 
-  &:active {
-    transform: scale(0.92);
-  }
+.popover-section {
+  display: grid;
+  gap: 0.65rem;
+}
 
-  svg {
-    position: relative;
-    z-index: 2;
-    flex-shrink: 0;
-    width: 0.95rem !important;
-    height: 0.95rem !important;
-  }
+.section-header strong {
+  @include controls.popover-section-title;
+}
+
+.preset-segment {
+  @include controls.segmented-control(3);
+}
+
+.sliders-stack {
+  display: grid;
+  gap: 0.95rem;
 }
 
 .volume-slider {
   display: grid;
   gap: 0.5rem;
-  color: rgba(255, 255, 255, 0.9);
-  font-size: 0.8rem;
-  font-weight: 500;
 
   input {
-    @include popover-range.slider;
+    @include controls.slider;
+  }
+}
+
+.slider-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.55rem;
+
+  output {
+    color: rgba(255, 255, 255, 0.68);
+    font-size: 0.8rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.mute-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.2rem 0.5rem 0.2rem 0.35rem;
+  margin-left: -0.35rem;
+  border: 0;
+  border-radius: 0.55rem;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.92);
+  font: inherit;
+  font-size: 0.86rem;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease, opacity 150ms ease;
+
+  &:hover {
+    background: rgba(255, 255, 255, 0.12);
+    color: #fff;
+  }
+
+  &.is-muted {
+    color: rgba(255, 255, 255, 0.48);
   }
 }
 
 .boost-slider {
-  padding-top: 1rem;
-  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  padding-top: 0.95rem;
+  border-top: 1px solid rgba(255, 255, 255, 0.09);
 
-  span {
-    display: flex;
-    justify-content: space-between;
-    gap: 0.5rem;
-  }
-
-  output,
-  small {
-    color: rgba(255, 255, 255, 0.58);
-    font-size: 0.72rem;
+  .boost-label {
+    color: rgba(255, 255, 255, 0.86);
+    font-size: 0.86rem;
+    font-weight: 550;
   }
 }

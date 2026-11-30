@@ -1,45 +1,65 @@
-<div class="queue-party-controls" [style.--singer-color]="primarySinger()?.accentColor ?? 'transparent'">
-  <div class="assignment-content">
-    <button
-      type="button"
-      class="singer-buttons"
-      [class.has-conflict]="hasVocalConflict()"
-      [attr.aria-label]="
-        hasVocalConflict()
-          ? 'Vocal range conflict for ' + item().raw_title + '. Click to resolve.'
-          : 'Assign singers for ' + item().raw_title
-      "
-      [title]="hasVocalConflict() ? 'Key gap conflict — click to resolve' : (primarySinger()?.name ?? 'Assign singer')"
-      (click)="openAssignment($event)"
-    >
-      <span
+<button
+  type="button"
+  class="singer-pill-btn"
+  [class.has-conflict]="hasVocalConflict()"
+  [class.is-unassigned]="!primarySinger()"
+  [style.--singer-color]="primarySinger()?.accentColor ?? '#ffffff'"
+  [style.--singer-color-2]="secondarySinger()?.accentColor ?? primarySinger()?.accentColor ?? '#ffffff'"
+  [appTooltip]="tooltipText()"
+  [attr.aria-label]="tooltipText()"
+  (click)="openAssignment($event)"
+>
+  <span class="avatars-stack" aria-hidden="true">
+    @if (primarySinger(); as s1) {
+      <i
         class="singer-avatar"
-        [style.background]="primarySinger()?.accentColor ?? '#444'"
+        [style.background]="s1.accentColor"
+        [style.--avatar-color]="s1.accentColor"
       >
-        {{ singerInitial(primarySinger()) }}
-      </span>
-      @if (isDuetMode()) {
-        <span
-          class="singer-avatar secondary"
-          [style.background]="secondarySinger()?.accentColor ?? '#444'"
-        >
-          {{ singerInitial(secondarySinger()) }}
-        </span>
-      }
-      @if (hasVocalConflict()) {
-        <span class="conflict-badge" aria-hidden="true">!</span>
-      }
-    </button>
+        @if (s1.avatar) {
+          <img [src]="s1.avatar" alt="" />
+        } @else {
+          {{ singerInitial(s1) }}
+        }
+      </i>
+    } @else {
+      <i class="singer-avatar is-empty">
+        <svg lucideUserPlus [size]="12"></svg>
+      </i>
+    }
 
-    <div class="queue-fit-row">
-      @if (keyShiftLabel(); as shift) {
-        <span class="key-shift">{{ shift }}</span>
-      }
-      @if (rangeFit(); as fit) {
-        <span class="fit-indicator" [class]="'fit-indicator fit-' + fit" [attr.aria-label]="'Vocal range fit: ' + fit"></span>
+    @if (isDuetMode()) {
+      @if (secondarySinger(); as s2) {
+        <i
+          class="singer-avatar secondary"
+          [style.background]="s2.accentColor"
+          [style.--avatar-color]="s2.accentColor"
+        >
+          @if (s2.avatar) {
+            <img [src]="s2.avatar" alt="" />
+          } @else {
+            {{ singerInitial(s2) }}
+          }
+        </i>
       } @else {
-        <span class="fit-indicator fit-unknown" aria-label="Vocal range not analyzed"></span>
+        <i class="singer-avatar secondary is-empty">
+          <svg lucideUserPlus [size]="11"></svg>
+        </i>
       }
-    </div>
-  </div>
-</div>
+    }
+  </span>
+
+  @if (hasVocalConflict()) {
+    <span class="conflict-indicator" aria-hidden="true">
+      <svg lucideCircleAlert [size]="13"></svg>
+      @if (keyShiftLabel(); as shift) {
+        <span>{{ shift }}</span>
+      }
+    </span>
+  } @else if (keyShiftLabel(); as shift) {
+    <span class="fit-meta" aria-hidden="true">
+      <i class="fit-dot" [class]="'fit-dot fit-' + (rangeFit() ?? 'unknown')"></i>
+      <span class="key-shift">{{ shift }}</span>
+    </span>
+  }
+</button>

@@ -1,13 +1,23 @@
-<div class="popup-anchor" [class.popup-open]="isOpen()">
+<div
+  class="popup-anchor"
+  [class.popup-open]="isOpen()"
+  (pointerenter)="onTriggerPointerEnter($event)"
+  (pointerleave)="onTriggerPointerLeave()"
+>
   <ng-content select="[popup-trigger]"></ng-content>
 </div>
 <ng-template #panel>
   <div
     class="popup-content"
     [class.leaving]="leaving()"
+    [class.is-hover-popup]="!!hoverGroup()"
+    [attr.data-placement]="resolvedPlacement()"
+    [attr.data-align]="resolvedAlign()"
     [style.background]="background()"
     role="dialog"
     [attr.aria-label]="label()"
+    (pointerdown)="onPanelPointerDown()"
+    (focusout)="onPanelFocusOut($event)"
     (click)="onContentClick($event)"
   >
     <ng-content select="[popup-content]"></ng-content>

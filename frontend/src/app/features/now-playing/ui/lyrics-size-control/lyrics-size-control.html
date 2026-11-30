@@ -1,42 +1,90 @@
-<app-popup-panel popupId="lyrics-size" label="Lyrics appearance">
-  <button popup-trigger class="circle-button" type="button" aria-label="Adjust lyrics appearance">
-    <svg lucideALargeSmall [size]="20"></svg>
+<app-popup-panel popupId="lyrics-size" group="player" hoverGroup="dock-actions" placement="above" align="end" label="Lyrics display">
+  <button
+    popup-trigger
+    class="dock-btn"
+    type="button"
+    aria-label="Lyrics display settings"
+    appTooltip="Lyrics display"
+  >
+    <svg lucideALargeSmall [size]="19"></svg>
   </button>
+
   <section popup-content class="lyrics-size-popover">
-    <header>
-      <strong>Size</strong>
-      <output>{{ size.scale() * 100 | number: '1.0-0' }}%</output>
-    </header>
-    <input
-      type="range"
-      [min]="size.min"
-      [max]="size.max"
-      [step]="size.step"
-      [value]="size.scale()"
-      (input)="update($event)"
-      aria-label="Lyrics size slider"
-    />
-    <button class="lyrics-size-reset" type="button" [disabled]="size.scale() === 1" (click)="size.set(1)">
-      <svg lucideRotateCcw [size]="14"></svg>
-      Reset size
-    </button>
-    <div class="lyrics-display-settings">
-      <strong>Transliteration</strong>
-      <div role="group" aria-label="Lyrics display">
+    <div class="popover-section">
+      <header class="section-header">
+        <strong>Text size</strong>
+        <output>{{ size.scale() * 100 | number: '1.0-0' }}%</output>
+      </header>
+      <div class="scale-row">
+        <button
+          type="button"
+          class="step-btn"
+          aria-label="Decrease lyrics size"
+          [disabled]="size.scale() <= size.min"
+          (click)="nudgeScale(-size.step)"
+        >
+          <svg lucideMinus [size]="14"></svg>
+        </button>
+        <input
+          type="range"
+          [min]="size.min"
+          [max]="size.max"
+          [step]="size.step"
+          [value]="size.scale()"
+          (input)="update($event)"
+          aria-label="Lyrics text size"
+        />
+        <button
+          type="button"
+          class="step-btn"
+          aria-label="Increase lyrics size"
+          [disabled]="size.scale() >= size.max"
+          (click)="nudgeScale(size.step)"
+        >
+          <svg lucidePlus [size]="14"></svg>
+        </button>
+      </div>
+      @if (size.scale() !== 1) {
+        <button class="reset-btn" type="button" (click)="size.set(1)">
+          <svg lucideRotateCcw [size]="13"></svg>
+          <span>Reset to 100%</span>
+        </button>
+      }
+    </div>
+
+    <div class="popover-section divided">
+      <header class="section-header">
+        <strong>Script</strong>
+        @if (lyricDisplay.transliterationStatus() === 'embedded') {
+          <small class="status-tag">Embedded</small>
+        } @else if (lyricDisplay.transliterationStatus() === 'loading') {
+          <small class="status-tag">Converting…</small>
+        } @else if (lyricDisplay.transliterationStatus() === 'transliterated') {
+          <small class="status-tag">Translated</small>
+        }
+      </header>
+
+      <div class="segment-2" role="group" aria-label="Lyrics script">
         <button
           type="button"
           [class.active]="lyricDisplay.mode() === 'original'"
           [attr.aria-pressed]="lyricDisplay.mode() === 'original'"
           (click)="lyricDisplay.setMode('original')"
-        >Original</button>
+        >
+          Original
+        </button>
         <button
           type="button"
           [class.active]="lyricDisplay.mode() === 'transliteration'"
           [attr.aria-pressed]="lyricDisplay.mode() === 'transliteration'"
           (click)="lyricDisplay.setMode('transliteration')"
-        >Romanized</button>
+        >
+          Romanized
+        </button>
       </div>
-      <label class="google-transliteration-toggle">
+
+      <label class="toggle-row">
+        <span>Auto-romanize via Google Translate</span>
         <input
           class="switch"
           type="checkbox"
@@ -44,38 +92,77 @@
           [checked]="lyricDisplay.googleTransliterationEnabled()"
           (change)="lyricDisplay.setGoogleTransliterationEnabled($any($event.target).checked)"
         />
-        <span>Use Google Translate when missing</span>
       </label>
-      @if (lyricDisplay.transliterationStatus() === 'embedded') {
-        <small class="transliteration-status">Embedded transliteration</small>
-      } @else if (lyricDisplay.transliterationStatus() === 'loading') {
-        <small class="transliteration-status">Transliterating…</small>
-      } @else if (lyricDisplay.transliterationStatus() === 'transliterated') {
-        <small class="transliteration-status">Google transliteration</small>
-      } @else if (lyricDisplay.transliterationStatus() === 'rate-limited') {
-        <p class="transliteration-warning" role="alert">Google transliteration is rate-limited.</p>
+
+      @if (lyricDisplay.transliterationStatus() === 'rate-limited') {
+        <p class="status-warning" role="alert">Google Translate is temporarily rate-limited.</p>
       } @else if (lyricDisplay.transliterationStatus() === 'error') {
-        <p class="transliteration-warning" role="alert">Google transliteration unavailable.</p>
+        <p class="status-warning" role="alert">Romanization is currently unavailable.</p>
       }
     </div>
-    <div class="color-settings">
-      <strong>Color</strong>
-      <div class="color-modes" role="group" aria-label="Lyrics color">
-        <button type="button" [class.active]="colors.mode() === 'white'" [attr.aria-pressed]="colors.mode() === 'white'" (click)="colors.setMode('white')">White</button>
-        <button type="button" [class.active]="colors.mode() === 'automatic'" [attr.aria-pressed]="colors.mode() === 'automatic'" (click)="colors.setMode('automatic')">Auto</button>
-        <button type="button" [class.active]="colors.mode() === 'singer'" [attr.aria-pressed]="colors.mode() === 'singer'" (click)="colors.setMode('singer')">Singer</button>
-        <button type="button" [class.active]="colors.mode() === 'custom'" [attr.aria-pressed]="colors.mode() === 'custom'" (click)="colors.setMode('custom')">Custom</button>
+
+    <div class="popover-section divided">
+      <header class="section-header">
+        <strong>Highlight color</strong>
+      </header>
+
+      <div class="segment-4" role="group" aria-label="Lyrics highlight color">
+        <button
+          type="button"
+          [class.active]="colors.mode() === 'white'"
+          [attr.aria-pressed]="colors.mode() === 'white'"
+          (click)="colors.setMode('white')"
+        >
+          White
+        </button>
+        <button
+          type="button"
+          [class.active]="colors.mode() === 'automatic'"
+          [attr.aria-pressed]="colors.mode() === 'automatic'"
+          (click)="colors.setMode('automatic')"
+        >
+          Auto
+        </button>
+        <button
+          type="button"
+          [class.active]="colors.mode() === 'singer'"
+          [attr.aria-pressed]="colors.mode() === 'singer'"
+          (click)="colors.setMode('singer')"
+        >
+          Singer
+        </button>
+        <button
+          type="button"
+          [class.active]="colors.mode() === 'custom'"
+          [attr.aria-pressed]="colors.mode() === 'custom'"
+          (click)="colors.setMode('custom')"
+        >
+          Custom
+        </button>
       </div>
+
       @if (colors.mode() === 'singer') {
-        <p>Using the active singer's profile color, adjusted for readable lyrics.</p>
+        <p class="hint-copy">Tinted from the active singer’s accent color for dark-stage contrast.</p>
+      } @else if (colors.mode() === 'automatic' && colors.automaticUsesCustom()) {
+        <p class="hint-copy">Using custom duet colors when cover hues are too similar.</p>
       }
-      @if (colors.mode() === 'automatic' && colors.automaticUsesCustom()) {
-        <p>Using custom duet colors when album colors are unavailable or not distinct enough.</p>
-      }
+
       @if (colors.mode() === 'custom') {
-        <div class="color-pickers">
-          <label><span>Singer 1</span><input type="color" [value]="colors.custom()[0]" (input)="setColor(0, $event)" /></label>
-          <label><span>Singer 2</span><input type="color" [value]="colors.custom()[1]" (input)="setColor(1, $event)" /></label>
+        <div class="custom-color-stack">
+          <app-color-picker
+            label="Part 1 · Lead"
+            [compact]="true"
+            [value]="colors.custom()[0]"
+            [presets]="lyricColorPresets"
+            (valueChange)="setColor(0, $event)"
+          />
+          <app-color-picker
+            label="Part 2 · Partner"
+            [compact]="true"
+            [value]="colors.custom()[1]"
+            [presets]="lyricColorPresets"
+            (valueChange)="setColor(1, $event)"
+          />
         </div>
       }
     </div>

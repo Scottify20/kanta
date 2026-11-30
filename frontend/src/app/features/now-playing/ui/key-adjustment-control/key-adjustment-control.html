@@ -1,16 +1,18 @@
-<app-popup-panel popupId="key-adjustment" group="player" label="Adjust Key">
+<app-popup-panel popupId="key-adjustment" group="player" hoverGroup="dock-actions" placement="above" align="end" label="Key & pitch">
   <button
     popup-trigger
-    class="circle-button key-trigger"
+    class="key-trigger"
+    [class.is-active]="audioPlayer.effectiveSemitones() !== 0"
     type="button"
-    aria-label="Adjust Key"
-    appTooltip="Adjust Key"
+    aria-label="Adjust key"
+    appTooltip="Key & pitch"
   >
-    <span aria-hidden="true">♭/♯</span>
+    <span #triggerValueEl class="trigger-value" aria-hidden="true">{{ triggerLabel() }}</span>
   </button>
+
   <section popup-content class="key-adjustment-popover">
-    <header>
-      <strong>Adjust Key</strong>
+    <header class="popover-header">
+      <strong>Key &amp; pitch</strong>
       @if (partySession.currentSinger(); as singer) {
         @if (song()?.is_duet && partySession.currentDuetSinger(); as duetSinger) {
           <span>Matched to {{ singer.name }} &amp; {{ duetSinger.name }}</span>
@@ -18,11 +20,12 @@
           <span>Matched to {{ singer.name }}</span>
         }
       } @else {
-        <span>Original Pitch</span>
+        <span>Original pitch</span>
       }
     </header>
+
     <label class="key-toggle">
-      <span>Apply Key Change</span>
+      <span>Auto-match singer range</span>
       <input
         class="switch"
         type="checkbox"
@@ -31,12 +34,13 @@
         (change)="partySession.setAutoAdjustKey($any($event.target).checked)"
       />
     </label>
+
     <div
       class="key-adjustment-controls"
       [class.disabled]="!audioPlayer.isKeyShiftEnabled()"
       [attr.aria-disabled]="!audioPlayer.isKeyShiftEnabled()"
     >
-      <div class="key-quick-steps" aria-label="Quick key adjustments">
+      <div class="key-quick-steps" role="group" aria-label="Quick semitone shifts">
         @for (step of quickSteps; track step) {
           <button
             type="button"
@@ -45,39 +49,54 @@
             [attr.aria-pressed]="audioPlayer.semitoneShift() === step"
             (click)="setSemitoneShift(step)"
           >
-            {{ step > 0 ? '+' : '' }}{{ step }} ST
+            {{ step > 0 ? '+' : '' }}{{ step }}
           </button>
         }
       </div>
-      <label class="key-slider-label">
-        <span>Fine-tune</span>
-        <output>{{ audioPlayer.semitoneShift() > 0 ? '+' : '' }}{{ audioPlayer.semitoneShift() }} ST</output>
-      </label>
-      <div class="key-range-wrap">
-        <input
-          type="range"
-          min="-6"
-          max="6"
-          step="1"
-          [value]="audioPlayer.semitoneShift()"
-          [disabled]="!audioPlayer.isKeyShiftEnabled()"
-          (input)="updateSemitoneShift($event)"
-          aria-label="Fine-tune key"
-        />
-        <span class="key-center-detent" aria-hidden="true"></span>
-      </div>
-      <div class="key-slider-ends" aria-hidden="true">
-        <span>Lower</span><span>Original</span><span>Higher</span>
+
+      <div class="slider-group">
+        <div class="key-slider-label">
+          <span>Semitones</span>
+          <output>{{ audioPlayer.semitoneShift() > 0 ? '+' : '' }}{{ audioPlayer.semitoneShift() }} st</output>
+        </div>
+
+        <div class="key-range-wrap">
+          <input
+            type="range"
+            min="-6"
+            max="6"
+            step="1"
+            [value]="audioPlayer.semitoneShift()"
+            [disabled]="!audioPlayer.isKeyShiftEnabled()"
+            (input)="updateSemitoneShift($event)"
+            aria-label="Fine-tune key in semitones"
+          />
+          <span class="key-center-detent" aria-hidden="true"></span>
+        </div>
+
+        <div class="key-slider-ends" aria-hidden="true">
+          <span>Lower</span>
+          <span>Original</span>
+          <span>Higher</span>
+        </div>
       </div>
     </div>
-    
-    <div class="key-results">
-      @if (keyTransition(); as transition) {
-        <p class="key-result"><span>Key</span><strong>{{ transition }}</strong></p>
-      }
-      @if (rangeTransition(); as range) {
-        <p class="key-result"><span>Vocal range</span><strong>{{ range }}</strong></p>
-      }
-    </div>
+
+    @if (keyTransition() || rangeTransition()) {
+      <div class="key-results">
+        @if (keyTransition(); as transition) {
+          <p class="key-result">
+            <span>Song key</span>
+            <strong>{{ transition }}</strong>
+          </p>
+        }
+        @if (rangeTransition(); as range) {
+          <p class="key-result">
+            <span>Vocal range</span>
+            <strong>{{ range }}</strong>
+          </p>
+        }
+      </div>
+    }
   </section>
 </app-popup-panel>

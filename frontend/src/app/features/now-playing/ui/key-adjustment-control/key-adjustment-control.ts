@@ -1,10 +1,22 @@
-import { Component, computed, inject, input } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  DestroyRef,
+  ElementRef,
+  computed,
+  effect,
+  inject,
+  input,
+  untracked,
+  viewChild,
+} from '@angular/core';
+
 import { PopupPanel } from '../../../../shared/components/popup-panel/popup-panel';
 import { Tooltip } from '../../../../shared/directives/tooltip';
 import { AudioPlayerService } from '../../../../shared/services/audio-player.service';
 import { PartySessionService } from '../../../../shared/services/party-session.service';
-import { ToastService } from '../../../../shared/services/toast.service';
 import type { SongManifest } from '../../../../shared/services/songs.service';
+import { ToastService } from '../../../../shared/services/toast.service';
 
 const PITCH_CLASSES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 const PITCH_INDEX: Record<string, number> = {
@@ -32,6 +44,7 @@ function transposeNote(note: string, semitones: number): string {
 
 @Component({
   selector: 'app-key-adjustment-control',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [PopupPanel, Tooltip],
   templateUrl: './key-adjustment-control.html',
   styleUrl: './key-adjustment-control.scss',
@@ -40,18 +53,49 @@ export class KeyAdjustmentControl {
   readonly audioPlayer = inject(AudioPlayerService);
   readonly partySession = inject(PartySessionService);
   private readonly toast = inject(ToastService);
+  private readonly destroyRef = inject(DestroyRef);
+
+  private readonly triggerValueEl = viewChild<ElementRef<HTMLElement>>('triggerValueEl');
+  private previousSemitones: number | null = null;
+  private valueAnim: Animation | null = null;
+
   readonly quickSteps = [-2, -1, 0, 1, 2];
   readonly song = input<SongManifest | null>(null);
+
+  readonly triggerLabel = computed(() => {
+    const st = this.audioPlayer.effectiveSemitones();
+    if (st === 0) return '♭/♯';
+    return `${st > 0 ? '+' : '−'}${Math.abs(st)}`;
+  });
+
   readonly keyTransition = computed(() => {
     const key = this.song()?.musical_key;
-    return key ? `${key}   →   ${transposeKey(key, this.audioPlayer.effectiveSemitones())}` : null;
+    return key ? `${key} → ${transposeKey(key, this.audioPlayer.effectiveSemitones())}` : null;
   });
+
   readonly rangeTransition = computed(() => {
     const song = this.song();
     if (!song?.vocal_min_note || !song.vocal_max_note) return null;
     const shift = this.audioPlayer.effectiveSemitones();
     return `${song.vocal_min_note}–${song.vocal_max_note} → ${transposeNote(song.vocal_min_note, shift)}–${transposeNote(song.vocal_max_note, shift)}`;
   });
+
+  constructor() {
+    effect(() => {
+      const next = this.audioPlayer.effectiveSemitones();
+      untracked(() => {
+        const prev = this.previousSemitones;
+        this.previousSemitones = next;
+        if (prev === null || prev === next) return;
+        this.animateValueSwap(next > prev ? 1 : -1);
+      });
+    });
+
+    this.destroyRef.onDestroy(() => {
+      this.valueAnim?.cancel();
+      this.valueAnim = null;
+    });
+  }
 
   updateSemitoneShift(event: Event): void {
     this.handleKeyChange(
@@ -63,9 +107,23 @@ export class KeyAdjustmentControl {
     this.handleKeyChange(this.audioPlayer.setSemitoneShift(semitones));
   }
 
-  setKeyShiftEnabled(event: Event): void {
-    this.handleKeyChange(
-      this.audioPlayer.setKeyShiftEnabled((event.target as HTMLInputElement).checked),
+  private animateValueSwap(direction: 1 | -1): void {
+    if (
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    ) {
+      return;
+    }
+    const el = this.triggerValueEl()?.nativeElement;
+    if (!el || !el.isConnected || el.offsetParent === null) return;
+
+    this.valueAnim?.cancel();
+    this.valueAnim = el.animate(
+      [
+        { opacity: 0, transform: `translate3d(0, ${direction * 7}px, 0) scale(0.86)` },
+        { opacity: 1, transform: 'translate3d(0, 0, 0) scale(1)' },
+      ],
+      { duration: 220, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
     );
   }
 

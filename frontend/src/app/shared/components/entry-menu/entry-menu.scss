@@ -1,28 +1,45 @@
 app-entry-menu {
   display: inline-flex;
+
+  &.is-headless {
+    position: fixed;
+    inset: 0 auto auto 0;
+    width: 0;
+    height: 0;
+    overflow: hidden;
+    pointer-events: none;
+  }
 }
 
 .entry-menu-trigger {
   display: grid;
   place-items: center;
-  width: 2rem;
-  height: 2rem;
+  width: 2.55rem;
+  height: 2.55rem;
+  padding: 0;
   border: 0;
   border-radius: 50%;
-  color: #fff;
+  color: rgba(255, 255, 255, 0.8);
   background: transparent;
   cursor: pointer;
   transition:
-    opacity var(--motion-fast),
-    background var(--motion-fast);
+    opacity 180ms var(--ease-out),
+    color 160ms var(--ease-out),
+    background-color 180ms var(--ease-out),
+    box-shadow 180ms var(--ease-out),
+    transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
 
-  &:hover {
-    background: rgba(255, 255, 255, 0.2);
+  &:hover,
+  &:focus-visible {
+    color: #fff;
+    background: rgba(255, 255, 255, 0.16);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24);
+    outline: none;
   }
-}
 
-app-library-item.grid .entry-menu-trigger {
-  background: rgba(0, 0, 0, 0.5);
+  &:active {
+    transform: scale(0.92);
+  }
 }
 
 @media (hover: hover) {

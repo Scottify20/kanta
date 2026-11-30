@@ -316,9 +316,9 @@ export class VerticalQueueDragController<T> {
     this.pendingRowEl = null;
     this.draggedItemsList = [];
     this.remainingItemsList = [];
-    this.active.set(false);
-    this.draggedIds.set(new Set());
-    this.preview.set(null);
+    if (this.active()) this.active.set(false);
+    if (this.draggedIds().size > 0) this.draggedIds.set(new Set());
+    if (this.preview() !== null) this.preview.set(null);
     this.stopAutoScrollLoop();
     window.removeEventListener('pointermove', this.onPointerMove);
     window.removeEventListener('pointerup', this.onPointerUp);

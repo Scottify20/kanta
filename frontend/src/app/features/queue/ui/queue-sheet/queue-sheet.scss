@@ -1,116 +1,412 @@
+@use '../../../../../styles/glass';
+
 :host {
   display: block;
   height: 100%;
+  pointer-events: none;
 }
 
-.queue-panel {
+.queue-drawer-shell {
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  right: 0;
+  z-index: 60;
+  display: flex;
+  align-items: stretch;
+  padding: 0.9rem 0.9rem 0.9rem 0;
+  box-sizing: border-box;
+  pointer-events: none;
+
+  &.is-open {
+    pointer-events: auto;
+  }
+}
+
+/* Distinct frosted right-edge drawer peek tab with directional chevron */
+.queue-edge-tab {
+  position: fixed;
+  top: 50%;
+  right: 0;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 1.1rem;
+  height: 3.4rem;
+  padding: 0 0 0 0.1rem;
+  border: 0;
+  border-radius: 0.8rem 0 0 0.8rem;
+  color: rgba(255, 255, 255, 0.48);
+  background: rgba(255, 255, 255, 0.08);
+  box-shadow:
+    inset 1px 0 0 rgba(255, 255, 255, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    0 6px 18px rgba(0, 0, 0, 0.2);
+  transform: translate3d(0.22rem, -50%, 0);
+  opacity: 0.72;
+  cursor: pointer;
+  pointer-events: auto;
+  transition:
+    transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    width 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 200ms ease,
+    color 180ms ease,
+    background-color 180ms ease;
+
+  svg {
+    transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  &.has-activity {
+    color: rgba(186, 230, 253, 0.92);
+    background: rgba(56, 189, 248, 0.16);
+    box-shadow:
+      inset 1px 0 0 rgba(125, 211, 252, 0.35),
+      inset 0 1px 0 rgba(186, 230, 253, 0.28),
+      0 6px 20px rgba(14, 165, 233, 0.24);
+  }
+
+  .edge-activity-dot {
+    position: absolute;
+    top: 0.45rem;
+    width: 0.32rem;
+    height: 0.32rem;
+    border-radius: 50%;
+    background: #7dd3fc;
+    box-shadow: 0 0 8px rgba(56, 189, 248, 0.85);
+  }
+}
+
+.queue-drawer-shell.is-approaching .queue-edge-tab,
+.queue-edge-tab:hover {
+  width: 1.45rem;
+  opacity: 1;
+  color: rgba(255, 255, 255, 0.94);
+  background: rgba(255, 255, 255, 0.16);
+  transform: translate3d(0, -50%, 0);
+
+  svg {
+    transform: translateX(-1px);
+  }
+}
+
+.queue-drawer-shell.is-open .queue-edge-tab {
+  opacity: 0;
+  transform: translate3d(100%, -50%, 0) scaleY(0.7);
+  pointer-events: none;
+}
+
+/* Floating borderless liquid-glass Queue Drawer */
+.queue-drawer {
+  @include glass.liquid-glass-panel(rgba(20, 24, 31, 0.7), 1.65rem, blur(34px) saturate(185%));
   position: relative;
+  z-index: 2;
   display: flex;
   flex-direction: column;
-  width: 100%;
+  width: var(--panel-width-queue, min(32rem, calc(100vw - 2rem)));
   height: 100%;
   overflow: hidden;
   box-sizing: border-box;
-  border-radius: 1.5rem 0 0 1.5rem;
-  background: rgba(14, 17, 22, 0.76);
-  backdrop-filter: var(--glass-blur, blur(28px));
-  -webkit-backdrop-filter: var(--glass-blur, blur(28px));
-  color: rgba(255, 255, 255, 0.9);
+  opacity: 0;
+  transform: translate3d(calc(100% + 1.5rem), 0, 0) scale(0.97);
+  pointer-events: none;
+  will-change: transform, opacity;
+  transition:
+    transform 340ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 220ms ease,
+    box-shadow 220ms ease;
+}
+
+.queue-drawer-shell.is-open .queue-drawer {
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
+  pointer-events: auto;
+}
+
+.queue-drawer-shell.is-dragging .queue-drawer {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.34),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.08),
+    0 26px 64px rgba(0, 0, 0, 0.56);
 }
 
 .queue-sheet-header {
   flex: 0 0 auto;
+  display: grid;
+  gap: 0.7rem;
+  padding: 1rem 1.05rem 0.75rem;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.header-top-row,
+.header-sub-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.75rem;
-  padding: 1.15rem 1.15rem 0.85rem;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-  background: rgba(18, 22, 28, 0.55);
+  gap: 0.65rem;
 }
 
+/* Liquid-glass segmented tab bar with gliding active pill */
 .queue-tabs-nav {
+  position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 0.25rem;
-  padding: 0.25rem;
+  padding: 0.24rem;
   border-radius: 99rem;
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.09);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+.queue-tab-indicator {
+  position: absolute;
+  top: 0.24rem;
+  bottom: 0.24rem;
+  left: 0;
+  z-index: 0;
+  border-radius: 99rem;
+  background: var(--liquid-glass-active);
+  box-shadow: var(--liquid-glass-active-sheen);
+  pointer-events: none;
+  will-change: transform, width;
+
+  &.animate {
+    transition:
+      transform 300ms cubic-bezier(0.22, 1, 0.36, 1),
+      width 300ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
 }
 
 .queue-tab-btn {
+  position: relative;
+  z-index: 1;
   display: inline-flex;
   align-items: center;
   gap: 0.45rem;
-  height: 2rem;
-  padding: 0 0.85rem;
+  height: 2.25rem;
+  padding: 0 1rem;
   border: 0;
   border-radius: 99rem;
   background: transparent;
-  color: rgba(255, 255, 255, 0.65);
+  color: rgba(255, 255, 255, 0.76);
   font: inherit;
-  font-size: 0.82rem;
-  font-weight: 600;
+  font-size: 0.9rem;
+  font-weight: 550;
+  white-space: nowrap;
   cursor: pointer;
-  transition: background 0.15s ease, color 0.15s ease;
+  transition:
+    color 200ms var(--ease-out),
+    background-color 170ms var(--ease-out),
+    box-shadow 170ms var(--ease-out);
 
-  &:hover {
+  &:not(.active):hover {
     color: #fff;
-    background: rgba(255, 255, 255, 0.08);
+    background: rgba(255, 255, 255, 0.1);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
   }
 
   &.active {
-    background: rgba(255, 255, 255, 0.16);
     color: #fff;
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
-  }
+    font-weight: 650;
 
-  .tab-count-pill {
-    padding: 0.08rem 0.4rem;
-    border-radius: 99rem;
-    background: rgba(255, 255, 255, 0.12);
-    font-size: 0.68rem;
-    font-weight: 700;
-    color: rgba(255, 255, 255, 0.85);
+    .tab-count {
+      background: rgba(255, 255, 255, 0.18);
+      color: #fff;
 
-    &.pulse {
-      background: rgba(56, 189, 248, 0.25);
-      color: #7dd3fc;
+      &.is-live {
+        background: rgba(56, 189, 248, 0.26);
+        color: #bae6fd;
+      }
     }
   }
+
+  /* Flat, balanced non-interactive counter badge */
+  .tab-count {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 1.25rem;
+    height: 1.25rem;
+    padding: 0 0.38rem;
+    box-sizing: border-box;
+    border-radius: 99rem;
+    background: rgba(255, 255, 255, 0.12);
+    box-shadow: none;
+    font-size: 0.72rem;
+    font-weight: 650;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+    color: rgba(255, 255, 255, 0.88);
+    transition: background-color 180ms ease, color 180ms ease;
+
+    &.is-live {
+      background: rgba(56, 189, 248, 0.2);
+      color: #bae6fd;
+    }
+  }
+}
+
+.pin-button {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 2.35rem;
+  height: 2.35rem;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  color: rgba(255, 255, 255, 0.68);
+  background: transparent;
+  box-shadow: none;
+  cursor: pointer;
+  transition:
+    background-color 170ms var(--ease-out),
+    color 170ms ease,
+    box-shadow 170ms var(--ease-out),
+    transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+
+  &:hover {
+    color: #fff;
+    background: rgba(255, 255, 255, 0.16);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.3),
+      inset 0 -1px 0 rgba(255, 255, 255, 0.06),
+      0 6px 16px rgba(0, 0, 0, 0.22);
+  }
+
+  &:active {
+    transform: scale(0.92);
+  }
+
+  &.is-pinned {
+    color: #fff;
+    background: rgba(255, 255, 255, 0.26);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.48),
+      inset 0 -1px 0 rgba(255, 255, 255, 0.1),
+      0 6px 18px rgba(0, 0, 0, 0.26);
+
+    svg {
+      fill: currentColor;
+    }
+
+    &:hover {
+      background: rgba(255, 255, 255, 0.34);
+    }
+  }
+}
+
+.sub-meta {
+  min-width: 0;
+}
+
+.queue-duration-badge {
+  color: rgba(255, 255, 255, 0.56);
+  font-size: 0.82rem;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .queue-header-actions {
   display: flex;
   align-items: center;
-  gap: 0.4rem;
+  gap: 0.35rem;
 }
 
-.queue-duration-badge {
-  color: rgba(255, 255, 255, 0.55);
-  font-size: 0.74rem;
-  font-variant-numeric: tabular-nums;
-  margin-right: 0.25rem;
+.round-robin-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.42rem;
+  height: 2.15rem;
+  padding: 0 0.45rem 0 0.7rem;
+  border-radius: 99rem;
+  background: rgba(255, 255, 255, 0.08);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  cursor: pointer;
+  transition:
+    background-color 160ms var(--ease-out),
+    box-shadow 160ms var(--ease-out);
+
+  &:hover {
+    background: rgba(255, 255, 255, 0.16);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.3),
+      inset 0 -1px 0 rgba(255, 255, 255, 0.06),
+      0 6px 16px rgba(0, 0, 0, 0.22);
+  }
+
+  .rr-label {
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: rgba(255, 255, 255, 0.82);
+    white-space: nowrap;
+  }
+
+  .rr-switch {
+    transform: scale(0.84);
+    transform-origin: center;
+  }
 }
 
 .icon-button {
   display: grid;
   place-items: center;
-  width: 2rem;
-  height: 2rem;
+  width: 2.15rem;
+  height: 2.15rem;
+  padding: 0;
   border: 0;
   border-radius: 50%;
-  color: rgba(255, 255, 255, 0.85);
+  color: rgba(255, 255, 255, 0.8);
   background: transparent;
+  box-shadow: none;
   cursor: pointer;
-  transition: background-color 0.15s ease, opacity 0.15s ease;
+  transition:
+    background-color 160ms var(--ease-out),
+    box-shadow 160ms var(--ease-out),
+    color 160ms ease,
+    opacity 150ms ease,
+    transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
 
   &:hover:not(:disabled) {
-    background: rgba(255, 255, 255, 0.15);
+    color: #fff;
+    background: rgba(255, 255, 255, 0.16);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.3),
+      inset 0 -1px 0 rgba(255, 255, 255, 0.06),
+      0 6px 16px rgba(0, 0, 0, 0.22);
   }
+
+  &.is-active {
+    color: #fff;
+    background: rgba(255, 255, 255, 0.26);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.48),
+      inset 0 -1px 0 rgba(255, 255, 255, 0.1),
+      0 6px 18px rgba(0, 0, 0, 0.26);
+
+    svg {
+      fill: currentColor;
+    }
+
+    &:hover:not(:disabled) {
+      background: rgba(255, 255, 255, 0.34);
+    }
+  }
+
+  &.danger-hover:hover:not(:disabled) {
+    color: #ff9a90;
+    background: rgba(255, 92, 92, 0.22);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 175, 168, 0.3),
+      0 6px 16px rgba(0, 0, 0, 0.22);
+  }
+
+  &:active:not(:disabled) {
+    transform: scale(0.91);
+  }
+
   &:disabled {
-    opacity: 0.35;
+    opacity: 0.32;
     cursor: default;
   }
 }
@@ -122,49 +418,66 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  padding: 0.5rem 0.65rem 0.75rem;
+  padding: 0.45rem 0.5rem 0.5rem;
 }
 
 .queue-floating-pill {
+  @include glass.liquid-glass-panel(var(--liquid-glass-menu, rgba(26, 31, 39, 0.84)), 99rem);
   position: absolute;
-  bottom: 1.25rem;
+  bottom: 1.15rem;
   left: 50%;
   transform: translateX(-50%);
   z-index: 200;
   display: inline-flex;
   align-items: center;
   gap: 0.55rem;
-  padding: 0.45rem 1.15rem;
-  border-radius: 99rem;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  background: rgba(18, 22, 28, 0.94);
-  backdrop-filter: blur(32px);
-  -webkit-backdrop-filter: blur(32px);
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
-  color: rgba(255, 255, 255, 0.95);
-  font-size: 0.8rem;
-  animation: pill-pop-in 0.2s cubic-bezier(0.16, 1, 0.3, 1) both;
+  padding: 0.5rem 1.15rem;
+  font-size: 0.84rem;
+  white-space: nowrap;
+  animation: pill-pop-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
   pointer-events: auto;
 
-  .pill-bold { font-weight: 700; color: #fff; }
-  .pill-sep { opacity: 0.4; }
-  .pill-text { opacity: 0.78; font-size: 0.76rem; }
+  .pill-bold {
+    font-weight: 700;
+    color: #fff;
+  }
+
+  .pill-sep {
+    opacity: 0.4;
+  }
+
+  .pill-text {
+    opacity: 0.8;
+    font-size: 0.8rem;
+  }
+
   .pill-clear-btn {
     border: 0;
-    background: transparent;
-    color: rgba(255, 255, 255, 0.7);
+    background: rgba(255, 255, 255, 0.14);
+    color: #fff;
     font: inherit;
-    font-size: 0.76rem;
+    font-size: 0.78rem;
+    font-weight: 600;
     cursor: pointer;
-    padding: 0.15rem 0.45rem;
-    border-radius: 0.4rem;
-    &:hover { color: #fff; background: rgba(255, 255, 255, 0.12); }
+    padding: 0.18rem 0.55rem;
+    border-radius: 99rem;
+    transition: background-color 150ms ease;
+
+    &:hover {
+      background: rgba(255, 255, 255, 0.24);
+    }
   }
 }
 
 @keyframes pill-pop-in {
-  from { opacity: 0; transform: translate(-50%, 8px) scale(0.96); }
-  to { opacity: 1; transform: translate(-50%, 0) scale(1); }
+  from {
+    opacity: 0;
+    transform: translate(-50%, 10px) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
 }
 
 .visually-hidden {
@@ -174,4 +487,14 @@
   overflow: hidden;
   clip-path: inset(50%);
   white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .queue-drawer,
+  .queue-edge-tab,
+  .queue-tab-indicator,
+  .queue-floating-pill {
+    animation: none;
+    transition: none;
+  }
 }

@@ -1,20 +1,29 @@
-<app-popup-panel popupId="lyrics-timing" label="Lyrics timing">
-  <button popup-trigger class="circle-button" type="button" aria-label="Adjust lyrics timing" appTooltip="Adjust lyrics timing">
-    <svg lucideTimer [size]="18"></svg>
+<app-popup-panel popupId="lyrics-timing" group="player" hoverGroup="dock-actions" placement="above" align="end" label="Lyrics timing">
+  <button
+    popup-trigger
+    class="dock-btn"
+    [class.is-active]="!disabled() && offsetMs() !== 0"
+    [class.has-offset]="!disabled() && !!triggerLabel()"
+    [disabled]="disabled()"
+    type="button"
+    aria-label="Adjust lyrics timing"
+    [appTooltip]="disabled() ? 'No synced lyrics' : 'Lyrics sync'"
+  >
+    <span #triggerValueEl class="trigger-value" aria-hidden="true">
+      @if (!disabled() && triggerLabel(); as label) {
+        {{ label }}
+      } @else {
+        <svg lucideTimer [size]="18"></svg>
+      }
+    </span>
   </button>
+
   <section popup-content class="lyrics-timing-popover">
-    <header>
-      <strong>Lyrics timing</strong>
-      <output>
-        @if (offsetMs() > 0) {
-          +{{ offsetMs() / 1000 }}s · Delay
-        } @else if (offsetMs() < 0) {
-          {{ offsetMs() / 1000 }}s · Advance
-        } @else {
-          Aligned
-        }
-      </output>
+    <header class="section-header">
+      <strong>Lyrics sync</strong>
+      <output [class.is-shifted]="offsetMs() !== 0">{{ statusLabel() }}</output>
     </header>
+
     <div class="lyrics-timing-stepper">
       <button type="button" (click)="adjust.emit(-1)">−1s</button>
       <button type="button" (click)="adjust.emit(-0.1)">−0.1s</button>
@@ -23,33 +32,35 @@
         [min]="-maxOffsetMs() / 1000"
         [max]="maxOffsetMs() / 1000"
         step="0.1"
-        [value]="offsetMs() / 1000"
+        [value]="offsetSeconds()"
         (input)="updateOffset($event)"
         (change)="save.emit()"
-        aria-label="Lyrics timing adjustment in seconds"
+        aria-label="Lyrics offset in seconds"
       />
       <button type="button" (click)="adjust.emit(0.1)">+0.1s</button>
       <button type="button" (click)="adjust.emit(1)">+1s</button>
     </div>
+
     <input
       class="lyrics-timing-range"
       type="range"
       [min]="-maxOffsetMs() / 1000"
       [max]="maxOffsetMs() / 1000"
       step="0.1"
-      [value]="offsetMs() / 1000"
+      [value]="offsetSeconds()"
       (input)="updateOffset($event)"
       (change)="save.emit()"
       aria-label="Lyrics timing slider"
     />
+
     <button
-      class="lyrics-timing-reset"
+      class="reset-btn"
       type="button"
       [disabled]="offsetMs() === 0"
       (click)="reset.emit()"
     >
-      <svg lucideRotateCcw [size]="14"></svg>
-      Reset timing
+      <svg lucideRotateCcw [size]="13"></svg>
+      <span>Reset sync</span>
     </button>
   </section>
 </app-popup-panel>

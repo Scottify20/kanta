@@ -55,6 +55,6 @@ node_modules/
 backend/logs/
 
 commits.txt
-previous commits.txt
+previous commit.txt
 backend/cache/
 changes.diff
