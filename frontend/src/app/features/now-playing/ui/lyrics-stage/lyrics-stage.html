@@ -1,4 +1,5 @@
 <div
+  #containerEl
   class="cover-and-lyrics-container"
   [class.fullscreen]="fullscreen()"
   [class.collapsed]="collapsed()"
@@ -24,29 +25,37 @@
         }
       </div>
 
-      @if (!hasLyrics() && !lyricsLoading()) {
-        <p class="no-lyrics-caption">
+      @if (!hasLyrics()) {
+        <div class="no-lyrics-status" role="status">
           @if (processing()) {
-            Preparing stems · {{ processingProgress() }}%
+            <strong>Preparing stems</strong>
+            <span>{{ processingProgress() }}% complete</span>
+          } @else if (lyricsLoading()) {
+            <strong>Loading lyrics…</strong>
           } @else {
-            Instrumental · No synchronized lyrics
+            <strong>No lyrics available</strong>
+            <span>This song doesn’t have synchronized lyrics yet.</span>
           }
-        </p>
+        </div>
       }
     </section>
   }
 
   @if (compact() || hasLyrics()) {
     <section
+      #stageEl
       class="lyrics-stage"
+      [class.is-idle-reset]="idleReset()"
       [class.colored]="colors.mode() !== 'white'"
       [class.automatic]="colors.mode() === 'automatic' && !colors.automaticUsesCustom() && !colors.automaticUsesSingers()"
       aria-label="Lyrics"
     >
       <braccato-lyrics
+        #lyricsHost
+        [lyricsOptions]="lyricsOptions()"
         [lyrics]="displayLyrics() ?? []"
-        [currentTime]="currentTime()"
-        [playing]="playing()"
+        [currentTime]="effectiveBraccatoTime()"
+        [playing]="effectiveBraccatoPlaying()"
         [style.--kanta-lyric-primary]="colors.colors()[0]"
         [style.--kanta-lyric-secondary]="colors.colors()[1]"
         [style.--kanta-lyric-combined]="colors.combined()"
@@ -56,9 +65,21 @@
         [style.--kanta-inactive-primary]="colors.automaticInactiveOpacities()[0]"
         [style.--kanta-inactive-secondary]="colors.automaticInactiveOpacities()[1]"
         [style.--kanta-inactive-combined]="colors.automaticInactiveOpacities()[2]"
-        (click)="onStageClick($event)"
       >
       </braccato-lyrics>
     </section>
+  }
+
+  @if (!compact() && hasLyrics()) {
+    <app-lyrics-countdown-cue
+      [lyricsEl]="lyricsEl()"
+      [targets]="cueTargets()"
+      [active]="!idleReset() && !announcing()"
+      [playing]="playing()"
+      [currentTime]="currentTime()"
+      [prePlayClock]="prePlayClock()"
+      [tempo]="tempo()"
+      [songKey]="songKey()"
+    />
   }
 </div>

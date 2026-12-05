@@ -8,14 +8,22 @@
       decoding="async"
     />
   } @else {
-    <span class="cover-placeholder" aria-hidden="true"></span>
+    <span class="cover-placeholder" [class.is-midi]="isMidiOnly()" aria-hidden="true">
+      @if (isMidiOnly()) {
+        <svg lucideMusic [size]="17"></svg>
+      }
+    </span>
   }
-  @if (item().status === 'processing' || item().status === 'paused') {
+  @if (showProgressOverlay()) {
     <span
       class="cover-progress-overlay"
-      [style.--progress]="item().progress + '%'"
+      [class.is-cancelling]="item().status === 'cancelling'"
+      [style.--progress]="progressPercent() + '%'"
       role="progressbar"
-      [attr.aria-label]="'Processing ' + item().progress + ' percent'"
+      [attr.aria-valuenow]="progressPercent()"
+      aria-valuemin="0"
+      aria-valuemax="100"
+      [attr.aria-label]="'Processing ' + progressPercent() + ' percent'"
     ></span>
   }
 </span>
@@ -23,16 +31,56 @@
 <div class="track-info">
   <div class="track-title-row">
     <strong>{{ item().raw_title }}</strong>
-    @if (lyricsLevelLabel(); as label) {
-      <span class="lyrics-chip" [class]="'level-' + lyricsLevel()">
-        {{ label }}
+    @if (pipelineBadge(); as badge) {
+      <span class="stage-chip" [class]="'tone-' + badge.tone">
+        @if (badge.pulsing) {
+          <span class="stage-dot" aria-hidden="true"></span>
+        }
+        <span>{{ badge.label }}</span>
       </span>
-    }
-    @if (isDuet()) {
-      <span class="lyrics-chip duet">Duet</span>
+    } @else {
+      @if (isMidiOnly()) {
+        <span class="lyrics-chip midi-only" appTooltip="Playable MIDI Karaoke track">MIDI</span>
+      } @else if (isHybridMidi()) {
+        <span
+          class="lyrics-chip midi-hybrid"
+          appTooltip="Includes both Original Audio and Karaoke MIDI"
+        >
+          MIDI+
+        </span>
+      }
+      @if (lyricsLevelLabel(); as label) {
+        <span class="lyrics-chip" [class]="'level-' + lyricsLevel()">
+          {{ label }}
+        </span>
+      }
+      @if (isDuet()) {
+        <span class="lyrics-chip duet">Duet</span>
+      }
     }
   </div>
+
   <small>{{ subtitle() }}</small>
+
+  @if (telemetryLine(); as detail) {
+    <small class="telemetry-line" [title]="detail">{{ detail }}</small>
+  }
+
+  @if (variant() === 'processing' && showProgressOverlay()) {
+    <div
+      class="row-progress-track"
+      [class.is-paused]="item().status === 'paused'"
+      [class.is-cancelling]="item().status === 'cancelling'"
+      [class.is-downloading]="item().pipeline?.stage === 'downloading_model'"
+      [class.is-indeterminate]="isIndeterminateProgress()"
+      aria-hidden="true"
+    >
+      <span
+        class="row-progress-fill"
+        [style.width.%]="isIndeterminateProgress() ? 38 : progressPercent()"
+      ></span>
+    </div>
+  }
 </div>
 
 @if (variant() === 'karaoke') {

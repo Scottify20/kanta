@@ -22,6 +22,7 @@ import {
   LucideLayoutGrid,
   LucideList,
   LucideMic,
+  LucideMusic,
   LucidePlus,
   LucideX,
 } from '@lucide/angular';
@@ -40,6 +41,8 @@ import {
   UserProfile,
 } from '../../../../shared/services/party-session.service';
 
+export type SourceFilter = 'all' | 'audio' | 'midi' | 'hybrid' | 'melody';
+
 @Component({
   selector: 'app-library-toolbar',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -53,6 +56,7 @@ import {
     LucideLayoutGrid,
     LucideList,
     LucideMic,
+    LucideMusic,
     LucidePlus,
     LucideX,
   ],
@@ -67,6 +71,7 @@ export class LibraryToolbar implements AfterViewInit {
   readonly sort = model.required<SortMode>();
   readonly layout = model.required<'grid' | 'list'>();
   readonly lyricsFilter = model.required<LyricsFilter>();
+  readonly sourceFilter = model<SourceFilter>('all');
   readonly showNewPlaylist = input(true);
   readonly createPlaylist = output<void>();
   readonly tabDoubleClick = output<LibraryTab>();
@@ -102,11 +107,28 @@ export class LibraryToolbar implements AfterViewInit {
     { value: 'none', label: 'No lyrics', shortLabel: 'No lyrics', hint: 'Instrumental or audio only' },
   ];
 
+  readonly sourceFilters: readonly {
+    value: SourceFilter;
+    label: string;
+    shortLabel: string;
+    hint: string;
+  }[] = [
+    { value: 'all', label: 'All sources', shortLabel: 'All', hint: 'Studio audio & MIDI karaoke' },
+    { value: 'audio', label: 'Studio audio', shortLabel: 'Audio', hint: 'Separated original recordings' },
+    { value: 'midi', label: 'Karaoke MIDI', shortLabel: 'MIDI', hint: 'Tracks with playable .mid / .kar' },
+    { value: 'hybrid', label: 'Audio + MIDI', shortLabel: 'Hybrid', hint: 'Switchable original & MIDI' },
+    { value: 'melody', label: 'Has melody guide', shortLabel: 'Melody', hint: 'Symbolic MIDI melody & scoring' },
+  ];
+
   readonly sortModes = computed(() => SORT_MODES[this.tab()]);
   readonly sortLabel = computed(() => SORT_LABELS[this.sort()]);
   readonly filterLabel = computed(
     () =>
       this.lyricsFilters.find((option) => option.value === this.lyricsFilter())?.shortLabel ?? 'All',
+  );
+  readonly sourceFilterLabel = computed(
+    () =>
+      this.sourceFilters.find((option) => option.value === this.sourceFilter())?.shortLabel ?? 'All',
   );
   readonly labelOf = (mode: SortMode): string => SORT_LABELS[mode];
   readonly showLayoutToggle = computed(() => this.tab() !== 'songs');
@@ -188,5 +210,14 @@ export class LibraryToolbar implements AfterViewInit {
   clearFilter(event: MouseEvent): void {
     event.stopPropagation();
     this.lyricsFilter.set('all');
+  }
+
+  selectSourceFilter(value: SourceFilter): void {
+    this.sourceFilter.set(value);
+  }
+
+  clearSourceFilter(event: MouseEvent): void {
+    event.stopPropagation();
+    this.sourceFilter.set('all');
   }
 }

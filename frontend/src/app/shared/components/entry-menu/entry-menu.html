@@ -5,7 +5,7 @@
     </button>
   }
 
-  <app-context-menu #menu="contextMenu" popup-content minWidth="15rem" ariaLabel="Item options">
+  <app-context-menu #menu="contextMenu" popup-content minWidth="15.5rem" ariaLabel="Item options">
     @if (selectedCount() > 1) {
       <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('play', $event)">
         <svg lucidePlay [size]="17"></svg>
@@ -39,6 +39,16 @@
           <span>Add to playlist</span>
         </span>
         <svg class="submenu-chevron" lucideChevronRight [size]="16"></svg>
+      </button>
+
+      <hr />
+      <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('analyze', $event)">
+        <svg lucideSparkles [size]="17"></svg>
+        <span>Analyze {{ selectedCount() }} songs</span>
+      </button>
+      <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('upgrade-stems', $event)">
+        <svg lucideLayers [size]="17"></svg>
+        <span>Split Lead &amp; Backing ({{ selectedCount() }})</span>
       </button>
 
       <hr />
@@ -97,6 +107,15 @@
       @switch (kind()) {
         @case ('song') {
           <hr />
+          <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('analyze', $event)">
+            <svg lucideSparkles [size]="17"></svg>
+            <span>Analyze vocals &amp; melody</span>
+          </button>
+          <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('upgrade-stems', $event)">
+            <svg lucideLayers [size]="17"></svg>
+            <span>Split Lead &amp; Backing</span>
+          </button>
+          <hr />
           <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('go-album', $event)">
             <svg lucideDisc [size]="17"></svg>
             <span>Go to album</span>
@@ -123,6 +142,15 @@
         }
         @case ('album') {
           <hr />
+          <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('analyze', $event)">
+            <svg lucideSparkles [size]="17"></svg>
+            <span>Analyze album</span>
+          </button>
+          <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('upgrade-stems', $event)">
+            <svg lucideLayers [size]="17"></svg>
+            <span>Split Lead &amp; Backing</span>
+          </button>
+          <hr />
           <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('open', $event)">
             <svg lucideFolderOpen [size]="17"></svg>
             <span>View album</span>
@@ -139,6 +167,15 @@
         }
         @case ('artist') {
           <hr />
+          <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('analyze', $event)">
+            <svg lucideSparkles [size]="17"></svg>
+            <span>Analyze artist’s songs</span>
+          </button>
+          <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('upgrade-stems', $event)">
+            <svg lucideLayers [size]="17"></svg>
+            <span>Split Lead &amp; Backing</span>
+          </button>
+          <hr />
           <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('open', $event)">
             <svg lucideFolderOpen [size]="17"></svg>
             <span>View artist</span>
@@ -151,12 +188,30 @@
         }
         @case ('genre') {
           <hr />
+          <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('analyze', $event)">
+            <svg lucideSparkles [size]="17"></svg>
+            <span>Analyze genre</span>
+          </button>
+          <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('upgrade-stems', $event)">
+            <svg lucideLayers [size]="17"></svg>
+            <span>Split Lead &amp; Backing</span>
+          </button>
+          <hr />
           <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('open', $event)">
             <svg lucideFolderOpen [size]="17"></svg>
             <span>View genre</span>
           </button>
         }
         @case ('playlist') {
+          <hr />
+          <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('analyze', $event)">
+            <svg lucideSparkles [size]="17"></svg>
+            <span>Analyze playlist</span>
+          </button>
+          <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('upgrade-stems', $event)">
+            <svg lucideLayers [size]="17"></svg>
+            <span>Split Lead &amp; Backing</span>
+          </button>
           <hr />
           <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('open', $event)">
             <svg lucideFolderOpen [size]="17"></svg>

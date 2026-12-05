@@ -202,18 +202,22 @@
   }
 }
 
+/* +25% expanded outer aura, smooth fade-in, 75% pulse duration (1.425s) */
 .next-track.up-next::before {
+  will-change: opacity;
   box-shadow:
-    0 8px 26px -2px color-mix(in srgb, var(--singer-color, #ffffff) 58%, transparent),
-    0 0 18px color-mix(in srgb, var(--singer-color, #ffffff) 32%, transparent);
-  animation: up-next-aura 1.9s ease-in-out infinite alternate;
+    0 10px 33px 2px color-mix(in srgb, var(--singer-color, #ffffff) 62%, transparent),
+    0 0 24px 3px color-mix(in srgb, var(--singer-color, #ffffff) 36%, transparent);
+  animation:
+    up-next-aura-in 380ms cubic-bezier(0.22, 1, 0.36, 1) forwards,
+    up-next-aura 1.425s ease-in-out 380ms infinite alternate;
 }
 
 .next-track.up-next.is-duet::before {
   box-shadow:
-    -8px 8px 24px -2px color-mix(in srgb, var(--singer-color, #ffffff) 54%, transparent),
-    8px 8px 24px -2px color-mix(in srgb, var(--singer-color-2, #ffffff) 54%, transparent);
-  animation: up-next-aura 1.9s ease-in-out infinite alternate;
+    -10px 10px 30px 2px color-mix(in srgb, var(--singer-color, #ffffff) 58%, transparent),
+    10px 10px 30px 2px color-mix(in srgb, var(--singer-color-2, #ffffff) 58%, transparent),
+    0 0 22px 2px color-mix(in srgb, var(--singer-color, #ffffff) 24%, transparent);
 }
 
 .next-track.up-next::after,
@@ -224,8 +228,7 @@
     color-mix(in srgb, var(--singer-color, #ffffff) 85%, #fff 15%) 50%,
     transparent 100%
   );
-  box-shadow: 0 0 10px 1px color-mix(in srgb, var(--singer-color, #ffffff) 75%, transparent);
-  animation: up-next-reflection 1.9s ease-in-out infinite alternate;
+  box-shadow: 0 0 13px 2px color-mix(in srgb, var(--singer-color, #ffffff) 78%, transparent);
 }
 
 .next-track.up-next.is-duet::after,
@@ -238,19 +241,39 @@
     transparent 100%
   );
   box-shadow:
-    -6px 0 10px 1px color-mix(in srgb, var(--singer-color, #ffffff) 68%, transparent),
-    6px 0 10px 1px color-mix(in srgb, var(--singer-color-2, #ffffff) 68%, transparent);
-  animation: up-next-reflection 1.9s ease-in-out infinite alternate;
+    -8px 0 13px 2px color-mix(in srgb, var(--singer-color, #ffffff) 70%, transparent),
+    8px 0 13px 2px color-mix(in srgb, var(--singer-color-2, #ffffff) 70%, transparent);
 }
 
-@keyframes up-next-aura {
-  from { opacity: 0.42; }
+.next-track.up-next::after {
+  will-change: opacity;
+  animation:
+    up-next-reflection-in 360ms cubic-bezier(0.22, 1, 0.36, 1) forwards,
+    up-next-reflection 1.425s ease-in-out 360ms infinite alternate;
+}
+
+.next-track.was-up-next::after {
+  opacity: 0.85;
+}
+
+@keyframes up-next-aura-in {
+  from { opacity: 0; }
   to { opacity: 0.96; }
 }
 
-@keyframes up-next-reflection {
-  from { opacity: 0.55; }
+@keyframes up-next-aura {
+  from { opacity: 0.96; }
+  to { opacity: 0.42; }
+}
+
+@keyframes up-next-reflection-in {
+  from { opacity: 0; }
   to { opacity: 1; }
+}
+
+@keyframes up-next-reflection {
+  from { opacity: 1; }
+  to { opacity: 0.55; }
 }
 
 .singer-badge-morph {
@@ -402,5 +425,13 @@
   .morph-pill-content {
     animation: none !important;
     transition: none !important;
+  }
+
+  .next-track.up-next::before {
+    opacity: 0.72;
+  }
+
+  .next-track.up-next::after {
+    opacity: 0.85;
   }
 }

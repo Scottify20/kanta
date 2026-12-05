@@ -5,24 +5,29 @@ python-multipart>=0.0.9
 httpx>=0.27
 pydantic>=2.7
 
-# Audio / imaging
-audio-separator>=0.44
+# Audio / imaging / neural pitch analysis
+# >=0.48.0: patches CVE-2026-134172 and adds native fp16, torch.compile & DirectML support
+audio-separator>=0.48.0
+audioread>=3.0
+standard-aifc; python_version >= "3.13"
+standard-sunau; python_version >= "3.13"
+swift-f0>=0.2
+librosa>=0.10
 mutagen>=1.47
 pillow>=10.0
 numpy
 soundfile
 tqdm
 
-# ONNX Runtime: pick the accelerator build per platform (only one may be installed)
-# <1.24: later GPU wheels need CUDA 13 and would duplicate the CUDA 12 libs that torch (cu121) ships (~1.7 GB)
-onnxruntime-gpu>=1.18,<1.24; sys_platform == "linux"
-onnxruntime-directml>=1.18; sys_platform == "win32"
-onnxruntime>=1.18; sys_platform == "darwin"
-
-# PyTorch is installed separately with the right index for your hardware, e.g.
-#   Linux/Windows + NVIDIA: pip install torch --index-url https://download.pytorch.org/whl/cu121
-#   macOS / CPU-only:       pip install torch
-# torch-directml; sys_platform == "win32"   # optional: DirectML for torch
-
 # Packaging (sidecar build)
 pyinstaller>=6.6
+
+# PyTorch and ONNX Runtime are intentionally installed by `npm run setup` (scripts/kanta.mjs)
+# so only the exact accelerator wheel for your hardware is downloaded (never duplicated or replaced):
+#   CUDA 13.2 (default): torch (--index-url .../whl/cu132) + onnxruntime-gpu>=1.27
+#   CUDA 13.4:           torch (--index-url .../whl/cu134) + onnxruntime-gpu>=1.27
+#   CUDA 13.0:           torch (--index-url .../whl/cu130) + onnxruntime-gpu>=1.27
+#   CUDA 12.8:           torch (--index-url .../whl/cu128) + onnxruntime-gpu>=1.21,<1.27
+#   CUDA 12.6 (legacy):  torch (--index-url .../whl/cu126) + onnxruntime-gpu>=1.18,<1.24
+#   Windows DirectML:    torch (--index-url .../whl/cpu)   + onnxruntime-directml>=1.18
+#   macOS / CPU-only:    torch                             + onnxruntime>=1.18

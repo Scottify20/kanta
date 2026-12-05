@@ -1,47 +1,801 @@
-<div class="analysis-options">
-  <label class="analysis-option">
-    <input type="checkbox" [checked]="options().vocal_range" [disabled]="running() || starting()" (change)="setOption('vocal_range', $any($event.target).checked)" />
-    <span><strong>Vocal pitch range from vocal stems</strong><small>Find each song's lowest and highest vocal notes.</small></span>
-  </label>
-  <label class="analysis-option">
-    <input type="checkbox" [checked]="options().musical_key" [disabled]="running() || starting()" (change)="setOption('musical_key', $any($event.target).checked)" />
-    <span><strong>Musical key</strong><small>Estimate the song's key from master or instrumental audio.</small></span>
-  </label>
-  <label class="analysis-option">
-    <input type="checkbox" [checked]="options().bpm" [disabled]="running() || starting()" (change)="setOption('bpm', $any($event.target).checked)" />
-    <span><strong>BPM</strong><small>Estimate the song's tempo from master or instrumental audio.</small></span>
-  </label>
-  <label class="analysis-option">
-    <input type="checkbox" [checked]="options().replaygain" [disabled]="running() || starting()" (change)="setOption('replaygain', $any($event.target).checked)" />
-    <span><strong>ReplayGain</strong><small>Measure loudness from the master audio.</small></span>
-  </label>
-</div>
-
-<label class="missing-only">
-  <input class="switch" type="checkbox" role="switch" [checked]="options().missing_only" [disabled]="running() || starting()" (change)="setOption('missing_only', $any($event.target).checked)" />
-  <span><strong>Missing songs only (recommended)</strong><small>Turn off to overwrite existing analysis results.</small></span>
-</label>
-
-<div class="analysis-actions">
-  <button class="analysis-button primary" type="button" [disabled]="!canStart()" (click)="start()">
-    {{ starting() ? 'Starting…' : running() ? 'Analysis running' : 'Start analysis' }}
-  </button>
-  @if (running()) {
-    <button class="analysis-button" type="button" [disabled]="cancelling()" (click)="cancel()">
-      {{ cancelling() ? 'Cancelling…' : 'Cancel' }}
+<!-- Compact Library Stats & Maintenance -->
+<div class="stats-header">
+  <span class="sub-label">Catalog health</span>
+  <div class="maint-actions">
+    <button
+      class="pill-btn"
+      type="button"
+      appTooltip="Re-index folders on disk"
+      [disabled]="tools.rescanning()"
+      (click)="tools.rescanLibrary()"
+    >
+      <svg lucideRefreshCw [size]="13" [class.spin]="tools.rescanning()" aria-hidden="true"></svg>
+      <span>{{ tools.rescanning() ? 'Rescanning…' : 'Rescan' }}</span>
     </button>
-  }
+    <button
+      class="pill-btn"
+      type="button"
+      appTooltip="Remove unused temp stems and cached thumbnails"
+      [disabled]="tools.cleaning()"
+      (click)="tools.cleanupCaches({ clear_work_dirs: true, clear_image_cache: true })"
+    >
+      <svg lucideTrash2 [size]="13" aria-hidden="true"></svg>
+      <span>{{ tools.cleaning() ? 'Cleaning…' : 'Clean cache' }}</span>
+    </button>
+  </div>
 </div>
 
-@if (task(); as currentTask) {
-  <section class="task-progress" aria-live="polite">
-    <div class="progress-heading"><strong>{{ currentTask.status | titlecase }}</strong><span>{{ currentTask.progress }}%</span></div>
-    <progress [value]="currentTask.progress" max="100" aria-label="Library analysis progress"></progress>
-    <p>{{ currentTask.step }}</p>
-    @if (currentTask.total !== undefined) {
-      <small>{{ currentTask.processed ?? 0 }} / {{ currentTask.total }} songs · {{ currentTask.analyzed ?? 0 }} analyzed · {{ currentTask.skipped ?? 0 }} skipped</small>
-    }
-  </section>
+@if (tools.stats(); as stats) {
+  <div class="stats-strip">
+    <div class="stat-tile">
+      <span class="stat-num">{{ stats.total_songs }}</span>
+      <span class="stat-name">Songs</span>
+      <small>{{ stats.duet_songs }} duets</small>
+    </div>
+    <div class="stat-tile">
+      <span class="stat-num">{{ stats.total_artists }}</span>
+      <span class="stat-name">Artists</span>
+      <small>{{ stats.total_albums }} albums</small>
+    </div>
+    <div class="stat-tile">
+      <span class="stat-num">{{ formatBytes(stats.total_bytes) }}</span>
+      <span class="stat-name">Storage</span>
+      <small>{{ formatSummary(stats.formats) }}</small>
+    </div>
+    <div class="stat-tile">
+      <span class="stat-num">{{ formatDuration(stats.total_duration_seconds) }}</span>
+      <span class="stat-name">Runtime</span>
+      <small>
+        {{ stats.health.missing_covers }} no cover
+        @if (stats.health.missing_stems > 0) { · {{ stats.health.missing_stems }} incomplete }
+      </small>
+    </div>
+  </div>
+
+  @if (stats.total_songs > 0) {
+    <div class="coverage-block">
+      <div class="coverage-head">
+        <span class="coverage-title">Lyrics coverage</span>
+        <span class="coverage-legend">
+          <i class="dot dot-word"></i>{{ stats.lyrics.word }} word
+          <i class="dot dot-line"></i>{{ stats.lyrics.line }} line
+          <i class="dot dot-none"></i>{{ stats.lyrics.none }} none
+        </span>
+      </div>
+      <div class="coverage-bar" aria-hidden="true">
+        <span class="seg-word" [style.width.%]="lyricsCoverage().wordPct"></span>
+        <span class="seg-line" [style.width.%]="lyricsCoverage().linePct"></span>
+        <span class="seg-none" [style.width.%]="lyricsCoverage().nonePct"></span>
+      </div>
+
+      <div class="cov-chips">
+        <span class="cov-chip">Range {{ stats.analysis.vocal_range }}/{{ stats.total_songs }}</span>
+        @if (stats.analysis.midi_karaoke !== undefined) {
+          <span class="cov-chip is-midi">MIDI {{ stats.analysis.midi_karaoke }}/{{ stats.total_songs }}</span>
+        }
+        @if (stats.analysis.melody_guide !== undefined) {
+          <span class="cov-chip">Melody {{ stats.analysis.melody_guide }}/{{ stats.total_songs }}</span>
+        }
+        <span class="cov-chip">Key {{ stats.analysis.musical_key }}/{{ stats.total_songs }}</span>
+        <span class="cov-chip">BPM {{ stats.analysis.bpm }}/{{ stats.total_songs }}</span>
+        <span class="cov-chip">RG {{ stats.analysis.replaygain }}/{{ stats.total_songs }}</span>
+      </div>
+    </div>
+  }
+} @else if (tools.loadingStats()) {
+  <p class="muted-note">Calculating library stats…</p>
 }
 
-@if (error()) { <p class="analysis-error" role="alert">{{ error() }}</p> }
+<div class="hairline"></div>
+
+<!-- Batch Tools Segmented Bar -->
+<div class="batch-head">
+  <span class="sub-label">Batch actions</span>
+  <div class="batch-tabs" role="tablist" aria-label="Batch library tools">
+    <button
+      type="button"
+      role="tab"
+      [class.active]="activeTab() === 'analysis'"
+      [attr.aria-selected]="activeTab() === 'analysis'"
+      (click)="activeTab.set('analysis')"
+    >
+      <svg lucideSparkles [size]="13" aria-hidden="true"></svg>
+      <span>Analysis</span>
+      @if (tools.analysisRunning()) { <i class="live-dot"></i> }
+    </button>
+    <button
+      type="button"
+      role="tab"
+      [class.active]="activeTab() === 'lyrics'"
+      [attr.aria-selected]="activeTab() === 'lyrics'"
+      (click)="activeTab.set('lyrics')"
+    >
+      <svg lucideMusic [size]="13" aria-hidden="true"></svg>
+      <span>Lyrics</span>
+      @if (tools.lyricsRunning()) { <i class="live-dot"></i> }
+    </button>
+    <button
+      type="button"
+      role="tab"
+      [class.active]="activeTab() === 'metadata'"
+      [attr.aria-selected]="activeTab() === 'metadata'"
+      (click)="activeTab.set('metadata')"
+    >
+      <svg lucideTag [size]="13" aria-hidden="true"></svg>
+      <span>Tags &amp; Covers</span>
+      @if (tools.metadataRunning()) { <i class="live-dot"></i> }
+    </button>
+    <button
+      type="button"
+      role="tab"
+      [class.active]="activeTab() === 'midi_archive'"
+      [attr.aria-selected]="activeTab() === 'midi_archive'"
+      (click)="activeTab.set('midi_archive')"
+    >
+      <svg lucideFileAudio [size]="13" aria-hidden="true"></svg>
+      <span>MIDI Archive</span>
+      @if (tools.midiArchiveRunning()) { <i class="live-dot"></i> }
+    </button>
+  </div>
+</div>
+
+<!-- Tab 1: Audio Analysis & 3-Stem Upgrade -->
+@if (activeTab() === 'analysis') {
+  <div class="tool-panel" role="tabpanel">
+    <div class="check-grid" role="group" aria-label="Analysis metrics">
+      @for (item of analysisChoices; track item.key) {
+        <div
+          class="check-pill"
+          role="checkbox"
+          [attr.tabindex]="tools.analysisRunning() ? -1 : 0"
+          [attr.aria-checked]="analysisOptions()[item.key]"
+          [attr.aria-disabled]="tools.analysisRunning() || null"
+          [class.checked]="analysisOptions()[item.key]"
+          [class.is-disabled]="tools.analysisRunning()"
+          (click)="toggleAnalysisField(item.key)"
+          (keydown.enter)="onAnalysisKeyToggle($event, item.key)"
+          (keydown.space)="onAnalysisKeyToggle($event, item.key)"
+        >
+          <span class="check-box" aria-hidden="true">
+            @if (analysisOptions()[item.key]) {
+              <svg lucideCheck [size]="11"></svg>
+            }
+          </span>
+          <span class="check-label">{{ item.label }}</span>
+          <app-info-tip [text]="item.tip" [ariaLabel]="'About ' + item.label" />
+        </div>
+      }
+    </div>
+
+    <div class="switch-row">
+      <span class="row-label">
+        <label for="batch-analysis-save-karaoke">Save Lead &amp; Backing stems</label>
+        <app-info-tip
+          text="Splits (Vocals) into (Lead Vocals) and (Backing Vocals) using your active Lead / Backing model (Mel-Band RoFormer Karaoke on Balanced/Studio, or ONNX KARA 2 on Fast/CPU), keeping existing instrumentals untouched."
+        />
+      </span>
+      <input
+        id="batch-analysis-save-karaoke"
+        class="switch"
+        type="checkbox"
+        role="switch"
+        [checked]="!!analysisOptions().save_karaoke_stems"
+        [disabled]="tools.analysisRunning()"
+        (change)="setAnalysisOption('save_karaoke_stems', $any($event.target).checked)"
+      />
+    </div>
+
+    <div class="switch-row">
+      <span class="row-label">
+        <label for="batch-analysis-missing">Missing or outdated only</label>
+        <app-info-tip
+          text="Skips songs already on v2 vocal range & FX analysis (and songs that already have Lead & Backing stems). Turn off to force re-running every audio track."
+        />
+      </span>
+      <input
+        id="batch-analysis-missing"
+        class="switch"
+        type="checkbox"
+        role="switch"
+        [checked]="analysisOptions().missing_only"
+        [disabled]="tools.analysisRunning()"
+        (change)="setAnalysisOption('missing_only', $any($event.target).checked)"
+      />
+    </div>
+
+    <div class="tool-actions">
+      <button
+        class="pill-btn primary"
+        type="button"
+        [disabled]="!canStartAnalysis()"
+        (click)="startAnalysis()"
+      >
+        <svg lucideSparkles [size]="14" aria-hidden="true"></svg>
+        <span>{{ analysisActionLabel() }}</span>
+      </button>
+      @if (tools.analysisRunning()) {
+        <button class="pill-btn danger" type="button" (click)="tools.cancel('analysis')">
+          Cancel
+        </button>
+      }
+    </div>
+
+    @if (tools.analysisTask(); as task) {
+      <div class="task-progress" aria-live="polite">
+        <div class="progress-head">
+          <strong>
+            {{ task.step.startsWith('Waiting for active stem separation') ? 'Yielding to Separation' : (task.status | titlecase) }}
+          </strong>
+          <span>{{ task.progress }}%</span>
+        </div>
+        <div class="progress-track">
+          <span class="progress-fill" [style.width.%]="task.progress"></span>
+        </div>
+        <p>{{ task.step }}</p>
+        @if (task.total !== undefined) {
+          <small>
+            {{ task.processed ?? 0 }}/{{ task.total }} · {{ task.analyzed ?? 0 }} analyzed ·
+            {{ task.skipped ?? 0 }} skipped
+            @if (task.failed) { · {{ task.failed }} failed }
+          </small>
+        }
+      </div>
+    }
+    @if (tools.errorByKind().analysis; as err) {
+      <p class="tool-error" role="alert">{{ err }}</p>
+    }
+  </div>
+}
+
+<!-- Tab 2: Batch Lyrics -->
+@if (activeTab() === 'lyrics') {
+  <div class="tool-panel" role="tabpanel">
+    <div class="control-row">
+      <span class="row-label">
+        <span>Scope</span>
+        <app-info-tip text="Upgrade checks songs with missing or line-only lyrics to find word-synced TTML." />
+      </span>
+      <div class="segmented" role="radiogroup" aria-label="Lyrics fetch scope">
+        <button
+          type="button"
+          [class.selected]="lyricsScope() === 'missing'"
+          [disabled]="tools.lyricsRunning()"
+          (click)="lyricsScope.set('missing')"
+        >
+          Missing
+        </button>
+        <button
+          type="button"
+          [class.selected]="lyricsScope() === 'upgrade'"
+          [disabled]="tools.lyricsRunning()"
+          (click)="lyricsScope.set('upgrade')"
+        >
+          Upgrade
+        </button>
+        <button
+          type="button"
+          [class.selected]="lyricsScope() === 'all'"
+          [disabled]="tools.lyricsRunning()"
+          (click)="lyricsScope.set('all')"
+        >
+          All
+        </button>
+      </div>
+    </div>
+
+    <div class="switch-row">
+      <span class="row-label">
+        <label for="batch-lyrics-locked">Include locked songs</label>
+        <app-info-tip text="Songs with manually uploaded or edited lyrics are skipped unless enabled." />
+      </span>
+      <input
+        id="batch-lyrics-locked"
+        class="switch"
+        type="checkbox"
+        role="switch"
+        [checked]="lyricsIncludeLocked()"
+        [disabled]="tools.lyricsRunning()"
+        (change)="lyricsIncludeLocked.set($any($event.target).checked)"
+      />
+    </div>
+
+    <div class="tool-actions">
+      <button
+        class="pill-btn primary"
+        type="button"
+        [disabled]="tools.lyricsRunning()"
+        (click)="startLyrics()"
+      >
+        <svg lucideMusic [size]="14" aria-hidden="true"></svg>
+        <span>{{ tools.lyricsRunning() ? 'Fetching…' : 'Fetch lyrics' }}</span>
+      </button>
+      @if (tools.lyricsRunning()) {
+        <button class="pill-btn danger" type="button" (click)="tools.cancel('lyrics')">
+          Cancel
+        </button>
+      }
+    </div>
+
+    @if (tools.lyricsTask(); as task) {
+      <div class="task-progress" aria-live="polite">
+        <div class="progress-head">
+          <strong>{{ task.status | titlecase }}</strong>
+          <span>{{ task.progress }}%</span>
+        </div>
+        <div class="progress-track">
+          <span class="progress-fill" [style.width.%]="task.progress"></span>
+        </div>
+        <p>{{ task.step }}</p>
+        @if (task.total !== undefined) {
+          <small>
+            {{ task.processed ?? 0 }}/{{ task.total }} · {{ task.updated ?? 0 }} found ·
+            {{ task.upgraded ?? 0 }} upgraded · {{ task.skipped ?? 0 }} skipped
+          </small>
+        }
+      </div>
+    }
+    @if (tools.errorByKind().lyrics; as err) {
+      <p class="tool-error" role="alert">{{ err }}</p>
+    }
+  </div>
+}
+
+<!-- Tab 3: Batch Metadata & Covers -->
+@if (activeTab() === 'metadata') {
+  <div class="tool-panel" role="tabpanel">
+    <div class="chips-block">
+      <span class="row-label">
+        <span>Fields</span>
+        <app-info-tip text="Select which metadata fields and artwork to look up across your library (supports both studio audio and MIDI-only songs)." />
+      </span>
+      <div class="field-chips">
+        @for (field of metadataFieldChoices; track field.id) {
+          <button
+            type="button"
+            class="chip-toggle"
+            [class.selected]="metadataFields().includes(field.id)"
+            [disabled]="tools.metadataRunning()"
+            (click)="toggleMetadataField(field.id)"
+          >
+            @if (metadataFields().includes(field.id)) {
+              <svg lucideCheck [size]="12" aria-hidden="true"></svg>
+            }
+            <span>{{ field.label }}</span>
+          </button>
+        }
+      </div>
+    </div>
+
+    <div class="control-row">
+      <span class="row-label">
+        <span>Existing tags</span>
+      </span>
+      <div class="segmented" role="radiogroup" aria-label="Conflict policy">
+        <button
+          type="button"
+          [class.selected]="metadataConflictPolicy() === 'missing_only'"
+          [disabled]="tools.metadataRunning()"
+          (click)="metadataConflictPolicy.set('missing_only')"
+        >
+          Fill missing
+        </button>
+        <button
+          type="button"
+          [class.selected]="metadataConflictPolicy() === 'overwrite'"
+          [disabled]="tools.metadataRunning()"
+          (click)="metadataConflictPolicy.set('overwrite')"
+        >
+          Overwrite
+        </button>
+      </div>
+    </div>
+
+    <div class="switch-row">
+      <span class="row-label">
+        <label for="batch-metadata-dryrun">Review before applying</label>
+        <app-info-tip text="Shows every proposed tag and cover match so you can pick which updates to apply." />
+      </span>
+      <input
+        id="batch-metadata-dryrun"
+        class="switch"
+        type="checkbox"
+        role="switch"
+        [checked]="metadataDryRun()"
+        [disabled]="tools.metadataRunning()"
+        (change)="metadataDryRun.set($any($event.target).checked)"
+      />
+    </div>
+
+    <div class="tool-actions">
+      <button
+        class="pill-btn primary"
+        type="button"
+        [disabled]="tools.metadataRunning()"
+        (click)="startMetadata()"
+      >
+        <svg lucideTag [size]="14" aria-hidden="true"></svg>
+        <span>
+          {{
+            tools.metadataRunning()
+              ? 'Searching…'
+              : metadataDryRun()
+                ? 'Scan & preview'
+                : 'Fetch & apply'
+          }}
+        </span>
+      </button>
+
+      <button
+        class="pill-btn"
+        type="button"
+        appTooltip="Search iTunes, Deezer & MusicBrainz for songs missing cover art"
+        [disabled]="tools.metadataRunning()"
+        (click)="startQuickCovers()"
+      >
+        <svg lucideImage [size]="14" aria-hidden="true"></svg>
+        <span>Missing covers</span>
+      </button>
+
+      @if (tools.metadataRunning()) {
+        <button class="pill-btn danger" type="button" (click)="tools.cancel('metadata')">
+          Cancel
+        </button>
+      }
+    </div>
+
+    @if (tools.metadataTask(); as task) {
+      <div class="task-progress" aria-live="polite">
+        <div class="progress-head">
+          <strong>{{ task.status | titlecase }}</strong>
+          <span>{{ task.progress }}%</span>
+        </div>
+        <div class="progress-track">
+          <span class="progress-fill" [style.width.%]="task.progress"></span>
+        </div>
+        <p>{{ task.step }}</p>
+        @if (task.total !== undefined) {
+          <small>
+            {{ task.processed ?? 0 }}/{{ task.total }} · {{ task.matched ?? 0 }} matched ·
+            {{ task.skipped ?? 0 }} skipped
+          </small>
+        }
+      </div>
+    }
+
+    @if (tools.proposals().length) {
+      <div class="proposals-box">
+        <div class="proposals-head">
+          <strong>{{ tools.proposals().length }} matches found</strong>
+          <div class="proposals-bulk">
+            <button type="button" class="link-btn" (click)="tools.selectAllProposals(true)">All</button>
+            <span>·</span>
+            <button type="button" class="link-btn" (click)="tools.selectAllProposals(false)">None</button>
+          </div>
+        </div>
+
+        <div class="proposals-list">
+          @for (item of tools.proposals(); track proposalKeyOf(item)) {
+            <label class="proposal-row" [class.selected]="isProposalSelected(item)">
+              <input
+                type="checkbox"
+                [checked]="isProposalSelected(item)"
+                (change)="tools.toggleProposal(item)"
+              />
+              @if (proposedCoverUrl(item); as cover) {
+                <img class="proposal-cover" [src]="cover" alt="" loading="lazy" />
+              }
+              <div class="proposal-copy">
+                <div class="proposal-top">
+                  <strong>{{ item.display_title }}</strong>
+                  <span class="conf-pill">{{ item.source }} · {{ (item.confidence * 100).toFixed(0) }}%</span>
+                </div>
+                <small class="proposal-artist">{{ item.display_artist }}</small>
+                <div class="proposal-diffs">
+                  @if (proposedCoverUrl(item)) {
+                    <span class="diff-tag">Cover art</span>
+                  }
+                  @for (entry of proposedEntries(item); track entry.label) {
+                    <span class="diff-tag">{{ entry.label }}: {{ entry.value }}</span>
+                  }
+                </div>
+              </div>
+            </label>
+          }
+        </div>
+
+        <div class="proposals-footer">
+          <button class="pill-btn" type="button" (click)="tools.dismissProposals()">Dismiss</button>
+          <button
+            class="pill-btn primary"
+            type="button"
+            [disabled]="!selectedProposalCount() || tools.applyingProposals()"
+            (click)="tools.applySelectedProposals()"
+          >
+            {{
+              tools.applyingProposals()
+                ? 'Applying…'
+                : 'Apply ' + selectedProposalCount()
+            }}
+          </button>
+        </div>
+      </div>
+    }
+
+    @if (tools.errorByKind().metadata; as err) {
+      <p class="tool-error" role="alert">{{ err }}</p>
+    }
+  </div>
+}
+
+<!-- Tab 4: Batch MIDI / KAR Archive Importer & Hybrid Re-Align -->
+@if (activeTab() === 'midi_archive') {
+  <div class="tool-panel" role="tabpanel">
+    <div class="chips-block">
+      <span class="row-label">
+        <span>Archive folder or .zip</span>
+        <app-info-tip
+          text="Recursively scans folders and nested .zip files across CPU cores, caches parsed MIDI summaries in kanta.db, skips binary duplicates, and aligns each match to your studio tracks."
+        />
+      </span>
+      <div class="inline-form">
+        <input
+          class="glass-input"
+          type="text"
+          autocomplete="off"
+          spellcheck="false"
+          aria-label="MIDI archive folder or zip path"
+          placeholder="e.g. /mnt/c/Users/scott/Downloads/Karaoke files"
+          [disabled]="tools.midiArchiveRunning()"
+          [ngModel]="midiArchivePath()"
+          (ngModelChange)="midiArchivePath.set($event)"
+        />
+        <button
+          class="pill-btn"
+          type="button"
+          appTooltip="Browse folder"
+          [disabled]="tools.midiArchiveRunning()"
+          (click)="browseMidiArchive.emit()"
+        >
+          <svg lucideFolderOpen [size]="14" aria-hidden="true"></svg>
+          <span>Browse</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="control-row">
+      <span class="row-label">
+        <span>Import mode</span>
+        <app-info-tip
+          text="Attach to library pairs matching .mid/.kar files onto existing studio songs. Attach + Import new also saves unmatched songs in your Standalone MIDI folder until matching studio audio is added."
+        />
+      </span>
+      <div class="segmented" role="radiogroup" aria-label="MIDI archive import mode">
+        <button
+          type="button"
+          [class.selected]="midiArchiveMode() === 'attach_only'"
+          [disabled]="tools.midiArchiveRunning()"
+          (click)="midiArchiveMode.set('attach_only')"
+        >
+          Attach to library
+        </button>
+        <button
+          type="button"
+          [class.selected]="midiArchiveMode() === 'attach_and_import'"
+          [disabled]="tools.midiArchiveRunning()"
+          (click)="midiArchiveMode.set('attach_and_import')"
+        >
+          Attach + Import new
+        </button>
+      </div>
+    </div>
+
+    @if (midiArchiveMode() === 'attach_and_import') {
+      <div class="control-row">
+        <span class="row-label">
+          <span>Max standalone songs</span>
+          <app-info-tip text="Limits how many unmatched MIDI/KAR songs are imported into your Standalone MIDI folder in one pass." />
+        </span>
+        <div class="segmented" role="radiogroup" aria-label="Maximum standalone imports">
+          @for (opt of standaloneLimitOptions; track opt.value) {
+            <button
+              type="button"
+              [class.selected]="midiMaxStandalone() === opt.value"
+              [disabled]="tools.midiArchiveRunning()"
+              (click)="midiMaxStandalone.set(opt.value)"
+            >
+              {{ opt.label }}
+            </button>
+          }
+        </div>
+      </div>
+    }
+
+    <div class="switch-row">
+      <span class="row-label">
+        <label for="batch-midi-verify-title">Verify title-only &amp; lyric matches</label>
+        <app-info-tip
+          text="When an archive filename omits, swaps, or mangles the artist/title, cross-checks embedded .kar lyrics against your studio songs before attaching."
+        />
+      </span>
+      <input
+        id="batch-midi-verify-title"
+        class="switch"
+        type="checkbox"
+        role="switch"
+        [checked]="midiVerifyTitleOnly()"
+        [disabled]="tools.midiArchiveRunning()"
+        (change)="midiVerifyTitleOnly.set($any($event.target).checked)"
+      />
+    </div>
+
+    <div class="switch-row">
+      <span class="row-label">
+        <label for="batch-midi-possible">Include POSSIBLE melody tracks</label>
+        <app-info-tip text="Includes borderline monophonic tracks in addition to high-confidence MELODY winners." />
+      </span>
+      <input
+        id="batch-midi-possible"
+        class="switch"
+        type="checkbox"
+        role="switch"
+        [checked]="midiIncludePossible()"
+        [disabled]="tools.midiArchiveRunning()"
+        (change)="midiIncludePossible.set($any($event.target).checked)"
+      />
+    </div>
+
+    <div class="switch-row">
+      <span class="row-label">
+        <label for="batch-midi-overwrite">Overwrite existing attached MIDI</label>
+        <app-info-tip text="Replaces .mid/.kar files on songs that already have one attached." />
+      </span>
+      <input
+        id="batch-midi-overwrite"
+        class="switch"
+        type="checkbox"
+        role="switch"
+        [checked]="midiOverwriteExisting()"
+        [disabled]="tools.midiArchiveRunning()"
+        (change)="midiOverwriteExisting.set($any($event.target).checked)"
+      />
+    </div>
+
+    <div class="switch-row">
+      <span class="row-label">
+        <label for="batch-midi-dryrun">Preview matches before importing</label>
+        <app-info-tip text="Scans and ranks the archive without writing any files so you can review winners first." />
+      </span>
+      <input
+        id="batch-midi-dryrun"
+        class="switch"
+        type="checkbox"
+        role="switch"
+        [checked]="midiArchiveDryRun()"
+        [disabled]="tools.midiArchiveRunning()"
+        (change)="midiArchiveDryRun.set($any($event.target).checked)"
+      />
+    </div>
+
+    <div class="tool-actions">
+      <button
+        class="pill-btn primary"
+        type="button"
+        [disabled]="tools.midiArchiveRunning() || !midiArchivePath().trim()"
+        (click)="startMidiArchive(false)"
+      >
+        <svg lucideFileAudio [size]="14" aria-hidden="true"></svg>
+        <span>
+          {{
+            midiScanRunning()
+              ? 'Scanning…'
+              : midiArchiveDryRun()
+                ? 'Scan & preview'
+                : 'Scan & import'
+          }}
+        </span>
+      </button>
+
+      @if (hybridMidiCount() > 0 || midiRealignRunning()) {
+        <button
+          class="pill-btn"
+          type="button"
+          appTooltip="Re-runs prefix-anchored lyric DP, 10 ms chroma+onset alignment, and strict melody channel detection across all attached hybrid MIDI songs"
+          [disabled]="tools.midiArchiveRunning()"
+          (click)="startMidiRealign()"
+        >
+          <svg lucideRefreshCw [size]="13" [class.spin]="midiRealignRunning()" aria-hidden="true"></svg>
+          <span>
+            {{
+              midiRealignRunning()
+                ? 'Re-aligning…'
+                : 'Re-align hybrid MIDI (' + hybridMidiCount() + ')'
+            }}
+          </span>
+        </button>
+      }
+
+      @if (tools.midiArchiveRunning()) {
+        <button class="pill-btn danger" type="button" (click)="tools.cancel('midi_archive')">
+          Cancel
+        </button>
+      }
+    </div>
+
+    @if (tools.midiArchiveTask(); as task) {
+      <div class="task-progress" aria-live="polite">
+        <div class="progress-head">
+          <strong>{{ task.status | titlecase }}</strong>
+          <span>{{ task.progress }}%</span>
+        </div>
+        <div class="progress-track">
+          <span class="progress-fill" [style.width.%]="task.progress"></span>
+        </div>
+        <p>{{ task.step }}</p>
+        @if (task.mode === 'realign' && task.total !== undefined) {
+          <small>
+            {{ task.processed ?? 0 }}/{{ task.total }} · {{ task.applied ?? 0 }} re-aligned
+            @if (task.skipped) { · {{ task.skipped }} skipped }
+            @if (task.failed) { · {{ task.failed }} failed }
+          </small>
+        } @else if (task.unique_parsed !== undefined) {
+          <small>
+            {{ task.unique_parsed }} unique · {{ task.duplicates_skipped ?? 0 }} dupes skipped ·
+            {{ task.matched ?? 0 }} matched
+            @if (task.applied) { · {{ task.applied }} attached }
+            @if (task.standalone_imported) { · {{ task.standalone_imported }} standalone }
+            @if (task.failed) { · {{ task.failed }} failed }
+          </small>
+        }
+      </div>
+    }
+
+    @if (tools.midiArchiveProposals().length) {
+      <div class="proposals-box">
+        <div class="proposals-head">
+          <strong>
+            Preview: {{ tools.midiArchiveTask()?.matched ?? tools.midiArchiveProposals().length }} library matches
+            @if ((tools.midiArchiveTask()?.matched ?? 0) > tools.midiArchiveProposals().length) {
+              (showing top {{ tools.midiArchiveProposals().length }})
+            }
+          </strong>
+        </div>
+
+        <div class="proposals-list">
+          @for (item of tools.midiArchiveProposals(); track midiProposalKey(item)) {
+            <div class="proposal-row is-static-row">
+              <div class="proposal-copy">
+                <div class="proposal-top">
+                  <strong>{{ item.display_title }}</strong>
+                  <span class="conf-pill">{{ midiMatchLabel(item) }} · {{ item.score }}</span>
+                </div>
+                <small class="proposal-artist">{{ item.display_artist }} · {{ item.midi_file }}</small>
+                <div class="proposal-diffs">
+                  <span class="diff-tag">{{ item.verdict }}</span>
+                  @if (item.has_lyrics) {
+                    <span class="diff-tag is-amber">Synced lyrics</span>
+                  }
+                </div>
+              </div>
+            </div>
+          }
+        </div>
+
+        <div class="proposals-footer">
+          <button class="pill-btn" type="button" (click)="tools.dismissMidiProposals()">Dismiss</button>
+          <button
+            class="pill-btn primary"
+            type="button"
+            [disabled]="tools.midiArchiveRunning()"
+            (click)="startMidiArchive(true)"
+          >
+            Import matched now
+          </button>
+        </div>
+      </div>
+    }
+
+    @if (tools.errorByKind().midi_archive; as err) {
+      <p class="tool-error" role="alert">{{ err }}</p>
+    }
+  </div>
+}

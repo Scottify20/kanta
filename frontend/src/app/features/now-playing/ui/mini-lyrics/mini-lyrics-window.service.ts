@@ -14,6 +14,7 @@ export interface WindowBounds {
 }
 
 export interface AnchoredBounds {
+  version?: number;
   anchorX: 'left' | 'right';
   anchorY: 'top' | 'bottom';
   offsetX: number;
@@ -27,7 +28,9 @@ export interface AnchoredBounds {
 }
 
 const STORAGE_KEY = 'kanta.miniLyrics.bounds';
-const MARGIN = 20;
+const STORAGE_VERSION = 2;
+/** Matches .queue-drawer-shell and .nav-rail-shell 0.9rem viewport margin. */
+const EDGE_MARGIN_REM = 0.9;
 const EDGE_PIN_THRESHOLD = 96;
 const SNAP_THRESHOLD = 38;
 const DRAG_THRESHOLD_PX = 3;
@@ -45,18 +48,27 @@ export const WINDOW_PRESETS: Record<
   wide: { label: 'Theater', width: 720, height: 460, lyricsScale: 1.6 },
 };
 
-const DEFAULT_ANCHORED: AnchoredBounds = {
-  anchorX: 'right',
-  anchorY: 'bottom',
-  offsetX: MARGIN,
-  offsetY: MARGIN,
-  ratioX: 1,
-  ratioY: 1,
-  pinnedX: true,
-  pinnedY: true,
-  width: WINDOW_PRESETS.standard.width,
-  height: WINDOW_PRESETS.standard.height,
-};
+function readEdgeMarginPx(): number {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return 14;
+  const rootFont = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+  return Math.round(rootFont * EDGE_MARGIN_REM);
+}
+
+function createDefaultAnchored(margin = readEdgeMarginPx()): AnchoredBounds {
+  return {
+    version: STORAGE_VERSION,
+    anchorX: 'right',
+    anchorY: 'bottom',
+    offsetX: margin,
+    offsetY: margin,
+    ratioX: 1,
+    ratioY: 1,
+    pinnedX: true,
+    pinnedY: true,
+    width: WINDOW_PRESETS.standard.width,
+    height: WINDOW_PRESETS.standard.height,
+  };
+}
 
 interface ActiveGesture {
   pointerId: number;
@@ -81,6 +93,10 @@ export class MiniLyricsWindowService {
   private readonly destroyRef = inject(DestroyRef);
 
   readonly viewport = signal(this.readViewport());
+  readonly edgeMargin = computed(() => {
+    this.viewport();
+    return readEdgeMarginPx();
+  });
   readonly anchored = signal<AnchoredBounds>(this.loadAnchored());
   readonly liveRect = signal<WindowBounds | null>(null);
   readonly dragging = signal(false);
@@ -92,20 +108,22 @@ export class MiniLyricsWindowService {
   readonly expandedBounds = computed<WindowBounds>(() => {
     const a = this.anchored();
     const vp = this.viewport();
-    const maxW = Math.max(0, vp.width - 2 * MARGIN);
-    const maxH = Math.max(0, vp.height - 2 * MARGIN);
+    const margin = this.edgeMargin();
+    const maxW = Math.max(0, vp.width - 2 * margin);
+    const maxH = Math.max(0, vp.height - 2 * margin);
     const width = Math.min(maxW, Math.max(Math.min(MIN_WIDTH, maxW), a.width));
     const height = Math.min(maxH, Math.max(Math.min(MIN_HEIGHT, maxH), a.height));
-    return this.resolveBoundsForSize(a, vp, width, height);
+    return this.resolveBoundsForSize(a, vp, width, height, margin);
   });
 
   readonly pillBounds = computed<WindowBounds>(() => {
     const a = this.anchored();
     const vp = this.viewport();
-    const maxW = Math.max(220, vp.width - 2 * MARGIN);
+    const margin = this.edgeMargin();
+    const maxW = Math.max(220, vp.width - 2 * margin);
     const targetW = this.measuredPillWidth() ?? PILL_WIDTH;
     const width = Math.min(maxW, Math.max(220, targetW));
-    return this.resolveBoundsForSize(a, vp, width, PILL_HEIGHT);
+    return this.resolveBoundsForSize(a, vp, width, PILL_HEIGHT, margin);
   });
 
   setMeasuredPillWidth(width: number): void {
@@ -169,14 +187,16 @@ export class MiniLyricsWindowService {
       const dx = active.pendingClientX - active.startX;
       const dy = active.pendingClientY - active.startY;
       const vp = this.viewport();
+      const margin = this.edgeMargin();
       const next = active.minimized
         ? this.constrainRect(
             { ...active.startBounds, x: active.startBounds.x + dx, y: active.startBounds.y + dy },
             vp,
             active.startBounds.width,
             PILL_HEIGHT,
+            margin,
           )
-        : this.applyGesture(active.startBounds, active.kind, dx, dy, vp);
+        : this.applyGesture(active.startBounds, active.kind, dx, dy, vp, margin);
 
       active.latestBounds = next;
       this.ngZone.run(() => this.liveRect.set(next));
@@ -198,10 +218,11 @@ export class MiniLyricsWindowService {
     this.ngZone.run(() => {
       if (moved) {
         const vp = this.viewport();
-        const snapped = wasMove ? this.snapRect(finalBounds, vp) : finalBounds;
+        const margin = this.edgeMargin();
+        const snapped = wasMove ? this.snapRect(finalBounds, vp, margin) : finalBounds;
         const expandedW = g.minimized ? startAnchored.width : snapped.width;
         const expandedH = g.minimized ? startAnchored.height : snapped.height;
-        this.anchored.set(this.anchorFromRect(snapped, vp, expandedW, expandedH));
+        this.anchored.set(this.anchorFromRect(snapped, vp, expandedW, expandedH, margin));
         this.saveAnchored();
       }
       this.liveRect.set(null);
@@ -250,24 +271,25 @@ export class MiniLyricsWindowService {
     if (!queueOpen) return base;
 
     const vp = this.viewport();
-    const queueWidth = Math.min(544, vp.width * 0.9);
-    const safeRight = vp.width - queueWidth - MARGIN;
+    const margin = this.edgeMargin();
+    const queueFootprint = this.readQueueFootprint(vp, margin);
+    const safeRight = vp.width - queueFootprint - margin;
     if (base.x + base.width <= safeRight) return base;
 
     return {
       ...base,
-      x: Math.max(MARGIN, safeRight - base.width),
+      x: Math.max(margin, safeRight - base.width),
     };
   }
 
   applyPreset(preset: WindowPreset): void {
     const { width, height } = WINDOW_PRESETS[preset];
-    this.anchored.update((cur) => ({ ...cur, width, height }));
+    this.anchored.update((cur) => ({ ...cur, version: STORAGE_VERSION, width, height }));
     this.saveAnchored();
   }
 
   resetPosition(): void {
-    this.anchored.set(DEFAULT_ANCHORED);
+    this.anchored.set(createDefaultAnchored(this.edgeMargin()));
     this.saveAnchored();
   }
 
@@ -318,6 +340,7 @@ export class MiniLyricsWindowService {
 
     event.preventDefault();
     const vp = this.viewport();
+    const margin = this.edgeMargin();
 
     if (kind === 'move' && minimized) {
       const pill = this.pillBounds();
@@ -326,17 +349,31 @@ export class MiniLyricsWindowService {
         vp,
         pill.width,
         PILL_HEIGHT,
+        margin,
       );
       const cur = this.anchored();
-      this.anchored.set(this.anchorFromRect(next, vp, cur.width, cur.height));
+      this.anchored.set(this.anchorFromRect(next, vp, cur.width, cur.height, margin));
       this.saveAnchored();
       return true;
     }
 
-    const next = this.applyGesture(this.expandedBounds(), kind, dx, dy, vp);
-    this.anchored.set(this.anchorFromRect(next, vp, next.width, next.height));
+    const next = this.applyGesture(this.expandedBounds(), kind, dx, dy, vp, margin);
+    this.anchored.set(this.anchorFromRect(next, vp, next.width, next.height, margin));
     this.saveAnchored();
     return true;
+  }
+
+  private readQueueFootprint(vp: { width: number; height: number }, margin: number): number {
+    if (typeof document !== 'undefined') {
+      const drawer = document.querySelector<HTMLElement>('.queue-drawer');
+      if (drawer) {
+        const w = drawer.offsetWidth;
+        if (w > 0) return w + margin;
+      }
+      const rootFont = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+      return Math.min(32 * rootFont, vp.width - 2 * rootFont) + margin;
+    }
+    return Math.min(512, vp.width - 32) + margin;
   }
 
   private detachGestureListeners(g: ActiveGesture): void {
@@ -353,17 +390,21 @@ export class MiniLyricsWindowService {
     }
   }
 
-  private snapRect(rect: WindowBounds, vp: { width: number; height: number }): WindowBounds {
+  private snapRect(
+    rect: WindowBounds,
+    vp: { width: number; height: number },
+    margin: number,
+  ): WindowBounds {
     let x = rect.x;
     let y = rect.y;
     const distRight = vp.width - (rect.x + rect.width);
     const distBottom = vp.height - (rect.y + rect.height);
 
-    if (rect.x <= MARGIN + SNAP_THRESHOLD) x = MARGIN;
-    else if (distRight <= MARGIN + SNAP_THRESHOLD) x = vp.width - rect.width - MARGIN;
+    if (rect.x <= margin + SNAP_THRESHOLD) x = margin;
+    else if (distRight <= margin + SNAP_THRESHOLD) x = vp.width - rect.width - margin;
 
-    if (rect.y <= MARGIN + SNAP_THRESHOLD) y = MARGIN;
-    else if (distBottom <= MARGIN + SNAP_THRESHOLD) y = vp.height - rect.height - MARGIN;
+    if (rect.y <= margin + SNAP_THRESHOLD) y = margin;
+    else if (distBottom <= margin + SNAP_THRESHOLD) y = vp.height - rect.height - margin;
 
     return { ...rect, x, y };
   }
@@ -374,6 +415,7 @@ export class MiniLyricsWindowService {
     dx: number,
     dy: number,
     vp: { width: number; height: number },
+    margin: number,
   ): WindowBounds {
     if (kind === 'move') {
       return this.constrainRect(
@@ -381,13 +423,14 @@ export class MiniLyricsWindowService {
         vp,
         MIN_WIDTH,
         MIN_HEIGHT,
+        margin,
       );
     }
 
     const right = original.x + original.width;
     const bottom = original.y + original.height;
-    const maxW = Math.max(0, vp.width - 2 * MARGIN);
-    const maxH = Math.max(0, vp.height - 2 * MARGIN);
+    const maxW = Math.max(0, vp.width - 2 * margin);
+    const maxH = Math.max(0, vp.height - 2 * margin);
     const minW = Math.min(MIN_WIDTH, maxW);
     const minH = Math.min(MIN_HEIGHT, maxH);
 
@@ -397,16 +440,16 @@ export class MiniLyricsWindowService {
     let height = original.height;
 
     if (kind === 'se' || kind === 'ne') {
-      width = Math.max(minW, Math.min(vp.width - MARGIN - x, original.width + dx));
+      width = Math.max(minW, Math.min(vp.width - margin - x, original.width + dx));
     } else {
-      width = Math.max(minW, Math.min(right - MARGIN, original.width - dx));
+      width = Math.max(minW, Math.min(right - margin, original.width - dx));
       x = right - width;
     }
 
     if (kind === 'se' || kind === 'sw') {
-      height = Math.max(minH, Math.min(vp.height - MARGIN - y, original.height + dy));
+      height = Math.max(minH, Math.min(vp.height - margin - y, original.height + dy));
     } else {
-      height = Math.max(minH, Math.min(bottom - MARGIN, original.height - dy));
+      height = Math.max(minH, Math.min(bottom - margin, original.height - dy));
       y = bottom - height;
     }
 
@@ -418,27 +461,29 @@ export class MiniLyricsWindowService {
     vp: { width: number; height: number },
     expandedWidth: number,
     expandedHeight: number,
+    margin: number,
   ): AnchoredBounds {
-    const distLeft = Math.max(MARGIN, rect.x);
-    const distRight = Math.max(MARGIN, vp.width - (rect.x + rect.width));
-    const distTop = Math.max(MARGIN, rect.y);
-    const distBottom = Math.max(MARGIN, vp.height - (rect.y + rect.height));
+    const distLeft = Math.max(margin, rect.x);
+    const distRight = Math.max(margin, vp.width - (rect.x + rect.width));
+    const distTop = Math.max(margin, rect.y);
+    const distBottom = Math.max(margin, vp.height - (rect.y + rect.height));
 
     const anchorX: 'left' | 'right' = distRight <= distLeft ? 'right' : 'left';
     const anchorY: 'top' | 'bottom' = distBottom <= distTop ? 'bottom' : 'top';
     const offsetX = anchorX === 'left' ? distLeft : distRight;
     const offsetY = anchorY === 'top' ? distTop : distBottom;
 
-    const travelX = Math.max(1, vp.width - rect.width - 2 * MARGIN);
-    const travelY = Math.max(1, vp.height - rect.height - 2 * MARGIN);
+    const travelX = Math.max(1, vp.width - rect.width - 2 * margin);
+    const travelY = Math.max(1, vp.height - rect.height - 2 * margin);
 
     return {
+      version: STORAGE_VERSION,
       anchorX,
       anchorY,
       offsetX,
       offsetY,
-      ratioX: Math.max(0, Math.min(1, (rect.x - MARGIN) / travelX)),
-      ratioY: Math.max(0, Math.min(1, (rect.y - MARGIN) / travelY)),
+      ratioX: Math.max(0, Math.min(1, (rect.x - margin) / travelX)),
+      ratioY: Math.max(0, Math.min(1, (rect.y - margin) / travelY)),
       pinnedX: offsetX <= EDGE_PIN_THRESHOLD,
       pinnedY: offsetY <= EDGE_PIN_THRESHOLD,
       width: expandedWidth,
@@ -452,27 +497,28 @@ export class MiniLyricsWindowService {
     vp: { width: number; height: number },
     width: number,
     height: number,
+    margin: number,
   ): WindowBounds {
-    const travelX = Math.max(0, vp.width - width - 2 * MARGIN);
-    const travelY = Math.max(0, vp.height - height - 2 * MARGIN);
+    const travelX = Math.max(0, vp.width - width - 2 * margin);
+    const travelY = Math.max(0, vp.height - height - 2 * margin);
 
     const rawX = a.pinnedX
       ? a.anchorX === 'right'
         ? vp.width - width - a.offsetX
         : a.offsetX
-      : MARGIN + a.ratioX * travelX;
+      : margin + a.ratioX * travelX;
 
     const rawY = a.pinnedY
       ? a.anchorY === 'bottom'
         ? vp.height - height - a.offsetY
         : a.offsetY
-      : MARGIN + a.ratioY * travelY;
+      : margin + a.ratioY * travelY;
 
     return {
       width,
       height,
-      x: Math.max(MARGIN, Math.min(rawX, vp.width - width - MARGIN)),
-      y: Math.max(MARGIN, Math.min(rawY, vp.height - height - MARGIN)),
+      x: Math.max(margin, Math.min(rawX, vp.width - width - margin)),
+      y: Math.max(margin, Math.min(rawY, vp.height - height - margin)),
     };
   }
 
@@ -481,16 +527,17 @@ export class MiniLyricsWindowService {
     vp: { width: number; height: number },
     minW: number,
     minH: number,
+    margin: number,
   ): WindowBounds {
-    const maxW = Math.max(0, vp.width - 2 * MARGIN);
-    const maxH = Math.max(0, vp.height - 2 * MARGIN);
+    const maxW = Math.max(0, vp.width - 2 * margin);
+    const maxH = Math.max(0, vp.height - 2 * margin);
     const width = Math.min(maxW, Math.max(Math.min(minW, maxW), rect.width));
     const height = Math.min(maxH, Math.max(Math.min(minH, maxH), rect.height));
     return {
       width,
       height,
-      x: Math.max(MARGIN, Math.min(rect.x, vp.width - width - MARGIN)),
-      y: Math.max(MARGIN, Math.min(rect.y, vp.height - height - MARGIN)),
+      x: Math.max(margin, Math.min(rect.x, vp.width - width - margin)),
+      y: Math.max(margin, Math.min(rect.y, vp.height - height - margin)),
     };
   }
 
@@ -503,9 +550,10 @@ export class MiniLyricsWindowService {
   }
 
   private loadAnchored(): AnchoredBounds {
+    const margin = readEdgeMarginPx();
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) return DEFAULT_ANCHORED;
+      if (!raw) return createDefaultAnchored(margin);
       const v = JSON.parse(raw) as Partial<AnchoredBounds & WindowBounds>;
       if (
         (v.anchorX === 'left' || v.anchorX === 'right') &&
@@ -521,18 +569,29 @@ export class MiniLyricsWindowService {
         Number.isFinite(v.height) &&
         v.height > 0
       ) {
-        return {
+        const pinnedX = typeof v.pinnedX === 'boolean' ? v.pinnedX : true;
+        const pinnedY = typeof v.pinnedY === 'boolean' ? v.pinnedY : true;
+        const needsMarginMigration = (v.version ?? 1) < STORAGE_VERSION;
+        const offsetX = needsMarginMigration && pinnedX && v.offsetX <= 24 ? margin : v.offsetX;
+        const offsetY = needsMarginMigration && pinnedY && v.offsetY <= 24 ? margin : v.offsetY;
+
+        const loaded: AnchoredBounds = {
+          version: STORAGE_VERSION,
           anchorX: v.anchorX,
           anchorY: v.anchorY,
-          offsetX: v.offsetX,
-          offsetY: v.offsetY,
+          offsetX,
+          offsetY,
           ratioX: typeof v.ratioX === 'number' && Number.isFinite(v.ratioX) ? v.ratioX : 1,
           ratioY: typeof v.ratioY === 'number' && Number.isFinite(v.ratioY) ? v.ratioY : 1,
-          pinnedX: typeof v.pinnedX === 'boolean' ? v.pinnedX : true,
-          pinnedY: typeof v.pinnedY === 'boolean' ? v.pinnedY : true,
+          pinnedX,
+          pinnedY,
           width: v.width,
           height: v.height,
         };
+        if (needsMarginMigration) {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(loaded));
+        }
+        return loaded;
       }
       if (
         typeof v.x === 'number' &&
@@ -551,12 +610,13 @@ export class MiniLyricsWindowService {
           this.readViewport(),
           v.width,
           v.height,
+          margin,
         );
       }
     } catch (error) {
       console.warn('Could not load mini lyrics position:', error);
     }
-    return DEFAULT_ANCHORED;
+    return createDefaultAnchored(margin);
   }
 
   private saveAnchored(): void {

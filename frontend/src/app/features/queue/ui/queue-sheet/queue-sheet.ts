@@ -30,6 +30,7 @@ import {
 
 import { Tooltip } from '../../../../shared/directives/tooltip';
 import { DragKind, LayoutService } from '../../../../shared/services/layout.service';
+import { LibraryService } from '../../../../shared/services/library.service';
 import { OverlayScrollbarService } from '../../../../shared/services/overlay-scrollbar.service';
 import { PartySessionService } from '../../../../shared/services/party-session.service';
 import { PlaybackActions } from '../../../../shared/services/playback-actions.service';
@@ -92,6 +93,7 @@ export class QueueSheet implements OnInit, AfterViewInit {
   private browseTarget: 'karaoke' | 'processing' = 'karaoke';
   private readonly queueService = inject(QueueService);
   private readonly importer = inject(QueueImportService);
+  private readonly library = inject(LibraryService);
   private readonly toast = inject(ToastService);
   private readonly scrollbar = inject(OverlayScrollbarService);
   private readonly destroyRef = inject(DestroyRef);
@@ -99,6 +101,7 @@ export class QueueSheet implements OnInit, AfterViewInit {
   protected readonly party = inject(PartySessionService);
   private readonly playbackActions = inject(PlaybackActions);
   private readonly lastStatus = new Map<string, string>();
+  private lastCompletedSeq: number | null = null;
 
   private isReordering = false;
   private reorderLockTimer: ReturnType<typeof setTimeout> | null = null;
@@ -123,7 +126,8 @@ export class QueueSheet implements OnInit, AfterViewInit {
     isSuppressed: () =>
       this.layout.dragActive() ||
       this.scrollbar.dragging() ||
-      this.hasBlockingInteraction(),
+      this.hasBlockingInteraction() ||
+      this.hasActiveModal(),
     getTabElement: () => this.edgeTabEl()?.nativeElement ?? null,
     onApproachChange: (near) => this.approaching.set(near),
     onTrigger: () => this.openFromEdge(),
@@ -240,7 +244,30 @@ export class QueueSheet implements OnInit, AfterViewInit {
 
   ngOnInit(): void {
     this.queueService.queue$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe((snapshot) => {
-      this.announceCompleted([...snapshot.processing_queue, ...snapshot.karaoke_queue]);
+      const ext = snapshot as typeof snapshot & {
+        completed_seq?: number;
+        last_completed?: { task_id: string; title: string; artist: string } | null;
+      };
+      const completedChanged =
+        typeof ext.completed_seq === 'number' &&
+        this.lastCompletedSeq !== null &&
+        ext.completed_seq > this.lastCompletedSeq;
+      if (typeof ext.completed_seq === 'number') {
+        this.lastCompletedSeq = ext.completed_seq;
+      }
+
+      const announcedInList = this.announceCompleted([
+        ...snapshot.processing_queue,
+        ...snapshot.karaoke_queue,
+      ]);
+
+      if (completedChanged) {
+        if (!announcedInList && ext.last_completed?.title) {
+          this.toast.success(`Finished processing “${ext.last_completed.title}”`);
+        }
+        void this.library.load(true);
+      }
+
       this.processingItems.set(snapshot.processing_queue);
       this.importer.reconcile(snapshot);
       this.processingPaused.set(snapshot.processing_paused ?? false);
@@ -249,7 +276,7 @@ export class QueueSheet implements OnInit, AfterViewInit {
         this.karaokeItems.update((current) =>
           current.map((item) => {
             const updated = snapshot.karaoke_queue.find((s) => s.task_id === item.task_id);
-            return updated ? { ...item, status: updated.status, progress: updated.progress } : item;
+            return updated ? { ...updated } : item;
           }),
         );
         return;
@@ -269,12 +296,14 @@ export class QueueSheet implements OnInit, AfterViewInit {
   }
 
   openFromEdge(): void {
+    if (this.hasActiveModal()) return;
     this.clearLeaveTimer();
     this.pointerEnteredSinceOpen = true;
     this.layout.setQueueHovered(true);
   }
 
   onPointerEnter(): void {
+    if (this.hasActiveModal()) return;
     this.clearLeaveTimer();
     this.pointerEnteredSinceOpen = true;
     if (this.layout.dragActive()) return;
@@ -430,6 +459,12 @@ export class QueueSheet implements OnInit, AfterViewInit {
     );
   }
 
+  private hasActiveModal(): boolean {
+    return !!document.querySelector(
+      '[aria-modal="true"]:not(.leaving), app-metadata-editor:not(:has(.editor-sheet.leaving))',
+    );
+  }
+
   private hasBlockingInteraction(): boolean {
     if (this.scrollbar.dragging()) return true;
     if (this.karaokeSection()?.drag.active() || this.processingSection()?.drag.active()) {
@@ -499,13 +534,19 @@ export class QueueSheet implements OnInit, AfterViewInit {
     }, delayMs);
   }
 
-  private announceCompleted(items: QueueItem[]): void {
+  private announceCompleted(items: QueueItem[]): boolean {
+    let anyCompleted = false;
     for (const item of items) {
       const previous = this.lastStatus.get(item.task_id);
       if (previous && ACTIVE_STATUSES.has(previous) && item.status === 'completed') {
         this.toast.success(`Finished processing “${item.title || item.raw_title}”`);
+        anyCompleted = true;
       }
       this.lastStatus.set(item.task_id, item.status);
     }
+    if (anyCompleted) {
+      void this.library.load(true);
+    }
+    return anyCompleted;
   }
 }

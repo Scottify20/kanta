@@ -1,7 +1,9 @@
 import { computed, effect, inject, Injectable, signal, untracked } from '@angular/core';
+import { catchError, EMPTY } from 'rxjs';
 import type { SongManifest } from './songs.service';
 import { SongsService } from './songs.service';
 import { AudioPlayerService } from './audio-player.service';
+import { SettingsService, UiDefaults } from './settings.service';
 import { clampKeyShift, rangeForDuetPart, recommendSoloKey } from './vocal-fit';
 import {
   UserProfile,
@@ -42,6 +44,7 @@ export type { SoloFitStatus, SoloKeyRecommendation } from './vocal-fit';
 export class PartySessionService {
   private readonly songs = inject(SongsService);
   private readonly audio = inject(AudioPlayerService);
+  private readonly settingsService = inject(SettingsService);
 
   private readonly _savedProfiles = signal(loadSavedProfiles());
   readonly savedProfiles = this._savedProfiles.asReadonly();
@@ -55,14 +58,14 @@ export class PartySessionService {
 
   private readonly _activeSingerId = signal<string | null>(loadSessionActiveSingerId());
   readonly activeSingerId = this._activeSingerId.asReadonly();
-  readonly activeSinger = computed(() =>
-    this.roster().find((singer) => singer.id === this.activeSingerId()) ?? null,
+  readonly activeSinger = computed(
+    () => this.roster().find((singer) => singer.id === this.activeSingerId()) ?? null,
   );
 
   private readonly _duetSingerId = signal<string | null>(loadSessionDuetSingerId());
   readonly duetSingerId = this._duetSingerId.asReadonly();
-  readonly duetSinger = computed(() =>
-    this.roster().find((singer) => singer.id === this.duetSingerId()) ?? null,
+  readonly duetSinger = computed(
+    () => this.roster().find((singer) => singer.id === this.duetSingerId()) ?? null,
   );
 
   private readonly _singerForFitSorting = signal<UserProfile | null>(null);
@@ -73,9 +76,7 @@ export class PartySessionService {
   );
   readonly queueAssignments = this._queueAssignments.asReadonly();
 
-  private readonly _lastAssignedSingerId = signal<string | null>(
-    loadSessionLastRoundRobinId(),
-  );
+  private readonly _lastAssignedSingerId = signal<string | null>(loadSessionLastRoundRobinId());
 
   readonly currentSinger = computed<UserProfile | null>(() => {
     const currentTaskId = this.songs.currentQueueTaskId();
@@ -89,8 +90,8 @@ export class PartySessionService {
     return this.activeSinger();
   });
 
-  readonly currentSingerId = computed<string | null>(() =>
-    this.currentSinger()?.id ?? this.activeSingerId(),
+  readonly currentSingerId = computed<string | null>(
+    () => this.currentSinger()?.id ?? this.activeSingerId(),
   );
 
   readonly currentDuetSinger = computed<UserProfile | null>(() => {
@@ -124,13 +125,15 @@ export class PartySessionService {
   });
 
   readonly appliedSemitones = computed(() =>
-    this.autoAdjustKey() ? this.keyRecommendation()?.semitones ?? 0 : 0,
+    this.autoAdjustKey() ? (this.keyRecommendation()?.semitones ?? 0) : 0,
   );
 
   private primaryHostId: string | null = this._roster()[0]?.id ?? null;
   private guestNumber = 0;
 
   constructor() {
+    this.hydrateProfilesFromBackend();
+
     effect(() => {
       const taskId = this.songs.currentQueueTaskId();
       if (!taskId) return;
@@ -156,11 +159,61 @@ export class PartySessionService {
     effect(() => saveSessionQueueAssignments(this.queueAssignments()));
   }
 
+  /** Pulls household singer profiles from backend; migrates legacy localStorage profiles on first boot. */
+  hydrateProfilesFromBackend(): void {
+    this.settingsService
+      .getProfiles()
+      .pipe(catchError(() => EMPTY))
+      .subscribe((remote) => {
+        const local = this.savedProfiles();
+        if (remote.length > 0) {
+          this.replaceSavedProfilesFromBackend(remote);
+        } else if (local.length > 0) {
+          this.settingsService
+            .syncProfiles(local, false)
+            .pipe(catchError(() => EMPTY))
+            .subscribe((synced) => this.replaceSavedProfilesFromBackend(synced));
+        }
+      });
+  }
+
+  replaceSavedProfilesFromBackend(profiles: UserProfile[]): void {
+    const cleaned = profiles.map((p) => ({ ...p, isGuest: false }));
+    this._savedProfiles.set(cleaned);
+    this.persistProfilesLocal();
+    const byId = new Map(cleaned.map((p) => [p.id, p]));
+    this._roster.update((roster) =>
+      roster.map((item) => (!item.isGuest && byId.has(item.id) ? byId.get(item.id)! : item)),
+    );
+    this.syncPlaybackKey();
+  }
+
+  hydrateUiFromBackend(ui?: UiDefaults | null): void {
+    if (!ui) return;
+    if (typeof ui.auto_adjust_key === 'boolean') {
+      this._autoAdjustKey.set(ui.auto_adjust_key);
+      try {
+        globalThis.localStorage?.setItem(AUTO_ADJUST_STORAGE_KEY, String(ui.auto_adjust_key));
+      } catch {}
+    }
+    if (typeof ui.round_robin_enabled === 'boolean') {
+      this._roundRobinEnabled.set(ui.round_robin_enabled);
+      try {
+        globalThis.localStorage?.setItem(ROUND_ROBIN_STORAGE_KEY, String(ui.round_robin_enabled));
+      } catch {}
+    }
+    this.syncPlaybackKey();
+  }
+
   setAutoAdjustKey(enabled: boolean): void {
     this._autoAdjustKey.set(enabled);
     try {
       globalThis.localStorage?.setItem(AUTO_ADJUST_STORAGE_KEY, String(enabled));
     } catch {}
+    this.settingsService
+      .patchUiSettings({ auto_adjust_key: enabled })
+      .pipe(catchError(() => EMPTY))
+      .subscribe();
     this.syncPlaybackKey();
   }
 
@@ -169,6 +222,10 @@ export class PartySessionService {
     try {
       globalThis.localStorage?.setItem(ROUND_ROBIN_STORAGE_KEY, String(enabled));
     } catch {}
+    this.settingsService
+      .patchUiSettings({ round_robin_enabled: enabled })
+      .pipe(catchError(() => EMPTY))
+      .subscribe();
   }
 
   async applyActiveKeyToPlayback(): Promise<void> {
@@ -191,7 +248,7 @@ export class PartySessionService {
     const recommendation = this.recommendQueueItem(taskId, song);
     try {
       await this.audio.setSemitoneShift(
-        this.autoAdjustKey() ? recommendation?.semitones ?? 0 : 0,
+        this.autoAdjustKey() ? (recommendation?.semitones ?? 0) : 0,
       );
     } catch (error) {
       console.warn('Could not apply queued singer key:', error);
@@ -202,13 +259,15 @@ export class PartySessionService {
     if (!profile.id.trim() || !profile.name.trim()) {
       throw new Error('A saved singer profile needs an id and name.');
     }
-    const saved = { ...profile, name: profile.name.trim(), isGuest: false };
+    const saved: UserProfile = { ...profile, name: profile.name.trim(), isGuest: false };
     const profiles = this.savedProfiles().filter((item) => item.id !== saved.id);
     this._savedProfiles.set([...profiles, saved]);
-    this.persistProfiles();
-    this._roster.update((roster) =>
-      roster.map((item) => (item.id === saved.id ? saved : item)),
-    );
+    this.persistProfilesLocal();
+    this._roster.update((roster) => roster.map((item) => (item.id === saved.id ? saved : item)));
+    this.settingsService
+      .saveProfile(saved)
+      .pipe(catchError(() => EMPTY))
+      .subscribe();
     this.syncPlaybackKey();
     return saved;
   }
@@ -216,8 +275,12 @@ export class PartySessionService {
   deleteSavedProfile(profileId: string): boolean {
     if (!this.savedProfiles().some((profile) => profile.id === profileId)) return false;
     this._savedProfiles.update((profiles) => profiles.filter((profile) => profile.id !== profileId));
-    this.persistProfiles();
+    this.persistProfilesLocal();
     this.removeSinger(profileId);
+    this.settingsService
+      .deleteProfile(profileId)
+      .pipe(catchError(() => EMPTY))
+      .subscribe();
     return true;
   }
 
@@ -225,9 +288,7 @@ export class PartySessionService {
     const guest = this.roster().find((item) => item.id === profile.id && item.isGuest);
     if (!guest) throw new Error(`Quick guest not found: ${profile.id}`);
     const updated = { ...profile, name: profile.name.trim(), isGuest: true };
-    this._roster.update((roster) =>
-      roster.map((item) => (item.id === updated.id ? updated : item)),
-    );
+    this._roster.update((roster) => roster.map((item) => (item.id === updated.id ? updated : item)));
     this.syncPlaybackKey();
     return updated;
   }
@@ -280,8 +341,8 @@ export class PartySessionService {
     const existing = this._queueAssignments()[taskId];
     if (existing) {
       if (!isDuet || existing.secondarySingerId) return existing;
-      const secondarySingerId = this.roster()
-        .find((singer) => singer.id !== existing.primarySingerId)?.id ?? null;
+      const secondarySingerId =
+        this.roster().find((singer) => singer.id !== existing.primarySingerId)?.id ?? null;
       if (!secondarySingerId) return existing;
       const updated = { ...existing, secondarySingerId };
       this._queueAssignments.update((assignments) => ({ ...assignments, [taskId]: updated }));
@@ -289,7 +350,7 @@ export class PartySessionService {
     }
     const primarySingerId = this.nextSingerId();
     const secondarySingerId = isDuet
-      ? this.roster().find((singer) => singer.id !== primarySingerId)?.id ?? null
+      ? (this.roster().find((singer) => singer.id !== primarySingerId)?.id ?? null)
       : null;
     const assignment = { primarySingerId, secondarySingerId, prioritySingerId: null };
     this._queueAssignments.update((assignments) => ({ ...assignments, [taskId]: assignment }));
@@ -297,11 +358,13 @@ export class PartySessionService {
   }
 
   queueAssignment(taskId: string): QueueSingerAssignment {
-    return this._queueAssignments()[taskId] ?? {
-      primarySingerId: this.activeSingerId(),
-      secondarySingerId: null,
-      prioritySingerId: null,
-    };
+    return (
+      this._queueAssignments()[taskId] ?? {
+        primarySingerId: this.activeSingerId(),
+        secondarySingerId: null,
+        prioritySingerId: null,
+      }
+    );
   }
 
   queueSinger(taskId: string, part: 'primary' | 'secondary' = 'primary'): UserProfile | null {
@@ -318,9 +381,10 @@ export class PartySessionService {
     if (!this.roster().some((singer) => singer.id === singerId)) return false;
     const assignment = this.ensureQueueAssignment(taskId, part === 'secondary');
     if (
-      (part === 'primary' && singerId === assignment.secondarySingerId)
-      || (part === 'secondary' && singerId === assignment.primarySingerId)
-    ) return false;
+      (part === 'primary' && singerId === assignment.secondarySingerId) ||
+      (part === 'secondary' && singerId === assignment.primarySingerId)
+    )
+      return false;
     this._queueAssignments.update((assignments) => ({
       ...assignments,
       [taskId]: {
@@ -352,11 +416,12 @@ export class PartySessionService {
   setQueueKeyPriority(taskId: string, singerId: string | null): boolean {
     const assignment = this.ensureQueueAssignment(taskId);
     if (
-      singerId !== null
-      && singerId !== 'original'
-      && singerId !== assignment.primarySingerId
-      && singerId !== assignment.secondarySingerId
-    ) return false;
+      singerId !== null &&
+      singerId !== 'original' &&
+      singerId !== assignment.primarySingerId &&
+      singerId !== assignment.secondarySingerId
+    )
+      return false;
     this._queueAssignments.update((assignments) => ({
       ...assignments,
       [taskId]: { ...assignment, prioritySingerId: singerId },
@@ -412,9 +477,7 @@ export class PartySessionService {
     const guest = this.roster().find((item) => item.id === guestId && item.isGuest);
     if (!guest) throw new Error(`Quick guest not found: ${guestId}`);
     const saved = this.saveProfile({ ...guest, isGuest: false });
-    this._roster.update((roster) =>
-      roster.map((item) => (item.id === guestId ? saved : item)),
-    );
+    this._roster.update((roster) => roster.map((item) => (item.id === guestId ? saved : item)));
     this.syncPlaybackKey();
     return saved;
   }
@@ -422,7 +485,9 @@ export class PartySessionService {
   clearGuests(): number {
     const remaining = this.roster().filter((singer) => !singer.isGuest);
     const removedIds = new Set(
-      this.roster().filter((singer) => singer.isGuest).map((singer) => singer.id),
+      this.roster()
+        .filter((singer) => singer.isGuest)
+        .map((singer) => singer.id),
     );
     if (this.primaryHostId && removedIds.has(this.primaryHostId)) {
       this.primaryHostId = remaining[0]?.id ?? null;
@@ -431,7 +496,6 @@ export class PartySessionService {
     return removedIds.size;
   }
 
-  /** Removes a singer from the session. When unassignSongs is true, their queue slots become unassigned (null). */
   removeSinger(singerId: string, unassignSongs = false): boolean {
     const roster = this.roster();
     if (!roster.some((singer) => singer.id === singerId)) return false;
@@ -461,7 +525,8 @@ export class PartySessionService {
         [currentTaskId]: {
           ...current,
           primarySingerId: singerId,
-          secondarySingerId: current.secondarySingerId === singerId ? null : current.secondarySingerId,
+          secondarySingerId:
+            current.secondarySingerId === singerId ? null : current.secondarySingerId,
           prioritySingerId: null,
         },
       }));
@@ -535,7 +600,9 @@ export class PartySessionService {
     }
     if (buckets.size < 2) return null;
 
-    const rosterIds = this.roster().map((s) => s.id).filter((id) => buckets.has(id));
+    const rosterIds = this.roster()
+      .map((s) => s.id)
+      .filter((id) => buckets.has(id));
     const extraKeys = [...buckets.keys()].filter((k) => !rosterIds.includes(k));
     let turnOrder = [...rosterIds, ...extraKeys];
 
@@ -564,24 +631,32 @@ export class PartySessionService {
     return changed ? finalOrder : null;
   }
 
-  private updateRoster(roster: UserProfile[], removedIds: Set<string>, unassignSongs = false): void {
+  private updateRoster(
+    roster: UserProfile[],
+    removedIds: Set<string>,
+    unassignSongs = false,
+  ): void {
     this._roster.set(roster);
     this._queueAssignments.update((assignments) =>
-      Object.fromEntries(Object.entries(assignments).map(([taskId, assignment]) => [
-        taskId,
-        {
-          ...assignment,
-          primarySingerId: removedIds.has(assignment.primarySingerId ?? '')
-            ? (unassignSongs ? null : roster[0]?.id ?? null)
-            : assignment.primarySingerId,
-          secondarySingerId: removedIds.has(assignment.secondarySingerId ?? '')
-            ? null
-            : assignment.secondarySingerId,
-          prioritySingerId: removedIds.has(assignment.prioritySingerId ?? '')
-            ? null
-            : assignment.prioritySingerId,
-        },
-      ])),
+      Object.fromEntries(
+        Object.entries(assignments).map(([taskId, assignment]) => [
+          taskId,
+          {
+            ...assignment,
+            primarySingerId: removedIds.has(assignment.primarySingerId ?? '')
+              ? unassignSongs
+                ? null
+                : (roster[0]?.id ?? null)
+              : assignment.primarySingerId,
+            secondarySingerId: removedIds.has(assignment.secondarySingerId ?? '')
+              ? null
+              : assignment.secondarySingerId,
+            prioritySingerId: removedIds.has(assignment.prioritySingerId ?? '')
+              ? null
+              : assignment.prioritySingerId,
+          },
+        ]),
+      ),
     );
     if (removedIds.has(this.activeSingerId() ?? '')) {
       this._activeSingerId.set(roster[0]?.id ?? null);
@@ -597,7 +672,7 @@ export class PartySessionService {
     void this.applyActiveKeyToPlayback();
   }
 
-  private persistProfiles(): void {
+  private persistProfilesLocal(): void {
     try {
       globalThis.localStorage?.setItem(
         PROFILE_STORAGE_KEY,

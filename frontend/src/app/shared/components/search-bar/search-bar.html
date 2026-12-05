@@ -39,9 +39,31 @@
   [cdkConnectedOverlayWidth]="440"
 >
   <div class="search-panel">
-    @if (hits().length > 0) {
+    @if (rawHits().length > 0) {
       <div class="search-results-header">
-        <span>Results</span>
+        <div class="search-source-pills" role="group" aria-label="Filter search by source">
+          <button
+            type="button"
+            [class.active]="sourceFilter() === 'all'"
+            (click)="setSourceFilter('all', $event)"
+          >
+            All
+          </button>
+          <button
+            type="button"
+            [class.active]="sourceFilter() === 'audio'"
+            (click)="setSourceFilter('audio', $event)"
+          >
+            Audio
+          </button>
+          <button
+            type="button"
+            [class.active]="sourceFilter() === 'midi'"
+            (click)="setSourceFilter('midi', $event)"
+          >
+            MIDI
+          </button>
+        </div>
         <span>{{ hits().length }} {{ hits().length === 1 ? 'match' : 'matches' }}</span>
       </div>
     }
@@ -68,6 +90,15 @@
           <span class="text">
             <span class="title-line">
               <strong>{{ hit.title }}</strong>
+              @if (hitMidiBadge(hit); as midiTag) {
+                <span
+                  class="kind-badge"
+                  [class.is-midi]="midiTag === 'MIDI'"
+                  [class.is-hybrid]="midiTag === 'MIDI+'"
+                >
+                  {{ midiTag }}
+                </span>
+              }
               @if (kindLabel(hit.kind); as badge) {
                 <span class="kind-badge">{{ badge }}</span>
               }
@@ -109,8 +140,20 @@
         </li>
       } @empty {
         <li class="empty">
-          <strong>No matches for “{{ query() }}”</strong>
-          <small>Try a different song title, artist, or album.</small>
+          <strong>
+            @if (sourceFilter() !== 'all' && rawHits().length > 0) {
+              No {{ sourceFilter() === 'midi' ? 'MIDI' : 'studio audio' }} matches for “{{ query() }}”
+            } @else {
+              No matches for “{{ query() }}”
+            }
+          </strong>
+          <small>
+            @if (sourceFilter() !== 'all' && rawHits().length > 0) {
+              Switch the filter above to All to view other versions.
+            } @else {
+              Try a different song title, artist, or album.
+            }
+          </small>
         </li>
       }
     </ul>

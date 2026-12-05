@@ -6,8 +6,11 @@ import sys
 from pathlib import Path
 from typing import Any, Optional
 
+from app.services.hardware import is_wsl_windows_mount
+
 APP_NAME = "Kanta"
 BACKEND_DIR = Path(__file__).resolve().parents[2]
+MIN_LOCAL_WORK_FREE_BYTES = 4 * 1024 * 1024 * 1024  # 4 GiB
 
 
 def is_frozen() -> bool:
@@ -25,11 +28,6 @@ def _platform_data_dir() -> Path:
 
 
 def get_data_dir() -> Path:
-    """Where settings, queue state, playlists, models and the default library live.
-
-    KANTA_DATA_DIR overrides everything. A packaged (frozen) build uses the per-user
-    platform data directory; a source checkout keeps using the backend folder.
-    """
     override = os.environ.get("KANTA_DATA_DIR")
     if override and override.strip():
         data_dir = Path(override).expanduser()
@@ -53,7 +51,35 @@ def upload_dir(output_root: Path) -> Path:
     return output_work_dir(output_root) / "uploads"
 
 
+def local_work_cache_dir() -> Path:
+    override = os.environ.get("KANTA_WORK_DIR")
+    if override and override.strip():
+        return Path(override).expanduser().resolve()
+    base = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
+    return (Path(base) / "kanta" / "work").resolve()
+
+
 def processing_dir(output_root: Path) -> Path:
+    """
+    Return the temporary WAV scratch folder for separation.
+    On WSL2, when output_root lives on a Windows /mnt/<drive> mount, stage uncompressed
+    intermediate WAVs on local Linux ext4 storage to avoid 9P I/O and NTFS permission issues.
+    """
+    override = os.environ.get("KANTA_WORK_DIR")
+    if override and override.strip():
+        target = Path(override).expanduser().resolve()
+        target.mkdir(parents=True, exist_ok=True)
+        return target
+
+    if is_wsl_windows_mount(output_root):
+        local = local_work_cache_dir()
+        try:
+            local.mkdir(parents=True, exist_ok=True)
+            if shutil.disk_usage(local).free >= MIN_LOCAL_WORK_FREE_BYTES:
+                return local
+        except OSError:
+            pass
+
     return output_work_dir(output_root) / "temp"
 
 
@@ -83,10 +109,6 @@ _EXTRA_BIN_DIRS = (
 
 
 def find_tool(name: str, env_var: Optional[str] = None) -> str:
-    """Locate an executable: env override, bundled copy, PATH, then well-known folders.
-
-    Falls back to the bare name so subprocess raises a clear FileNotFoundError.
-    """
     if env_var:
         configured = os.environ.get(env_var)
         if configured and configured.strip():
@@ -136,7 +158,6 @@ def ffprobe_path() -> str:
 
 
 def configure_environment() -> None:
-    """Make the resolved ffmpeg visible to libraries that look it up on PATH themselves."""
     ffmpeg = ffmpeg_path()
     directory = str(Path(ffmpeg).parent) if Path(ffmpeg).is_absolute() else ""
     if directory:
@@ -147,7 +168,6 @@ def configure_environment() -> None:
 
 
 def subprocess_kwargs() -> dict[str, Any]:
-    """Keep child processes from flashing console windows on Windows."""
     if sys.platform == "win32":
         return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
     return {}
@@ -159,7 +179,6 @@ def run_ffmpeg(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
 
 
 def seed_bundled_models(model_dir: Path) -> None:
-    """Copy the shipped model *.yaml configs into the user's model folder when missing."""
     sources = [BACKEND_DIR / "models", *(d / "models" for d in _bundle_dirs())]
     for source in sources:
         if not source.is_dir() or source.resolve() == model_dir.resolve():

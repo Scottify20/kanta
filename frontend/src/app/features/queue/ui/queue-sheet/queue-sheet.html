@@ -36,7 +36,7 @@
       class="visually-hidden"
       type="file"
       multiple
-      accept=".aac,.aif,.aiff,.alac,.flac,.m4a,.m4b,.mp3,.mp4,.oga,.ogg,.opus,.wav,.wave,.webm,.wma,.lrc,.ttml"
+      accept=".aac,.aif,.aiff,.alac,.flac,.m4a,.m4b,.mp3,.mp4,.oga,.ogg,.opus,.wav,.wave,.webm,.wma,.mid,.midi,.kar,.rmi,.lrc,.ttml"
       tabindex="-1"
       aria-hidden="true"
       (change)="onFilesChosen(fileInput)"
@@ -172,7 +172,7 @@
               } @else if (processingActiveCount() > 0) {
                 {{ processingActiveCount() }} {{ processingActiveCount() === 1 ? 'track' : 'tracks' }} active
               } @else {
-                Drop audio or folders
+                Drop audio, MIDI/KAR, or folders
               }
             </span>
           </div>
@@ -190,8 +190,8 @@
             <button
               class="icon-button"
               type="button"
-              appTooltip="Add audio & lyrics files"
-              aria-label="Browse audio and lyrics files"
+              appTooltip="Add audio, MIDI/KAR & lyrics files"
+              aria-label="Browse audio, MIDI/KAR, and lyrics files"
               (click)="browseFiles('processing')"
             >
               <svg lucideFilePlus [size]="16"></svg>

@@ -18,6 +18,33 @@ const FLAT_TO_SHARP: Record<string, string> = {
   BB: 'A#',
 };
 
+export interface VocalRegisterZones {
+  chestMin: number;
+  chestMax: number;
+  mixedMin: number;
+  mixedMax: number;
+  headMin: number;
+  headMax: number;
+}
+
+export interface VocalProfileAnalysis {
+  voiceType: ProfileVoiceType;
+  /** Nuanced pedagogical leaning (e.g. "Bass-Baritone", "Lyric Tenor", "Contralto"). */
+  subtype: string;
+  /** Short, human-friendly summary of where the voice shines. */
+  summary: string;
+  lowMidi: number;
+  highMidi: number;
+  comfortLowMidi: number;
+  comfortHighMidi: number;
+  semitoneSpan: number;
+  octaveSpan: number;
+  octaveSpanLabel: string;
+  comfortSpanSemitones: number;
+  confidence: 'high' | 'medium';
+  registers: VocalRegisterZones;
+}
+
 export const midiToHz = (midi: number): number => 440 * 2 ** ((midi - 69) / 12);
 export const hzToMidi = (hz: number): number => 69 + 12 * Math.log2(hz / 440);
 export const midiToNote = (midi: number): string => {
@@ -36,54 +63,201 @@ export const noteToMidi = (noteStr: string): number | null => {
   return (octave + 1) * 12 + noteIndex;
 };
 
-// Standard Classical & Contemporary Singing Reference Anchors
+/**
+ * Standard Contemporary & Classical Singing Reference Anchors (MIDI note numbers).
+ * Includes full modal/mixed span and realistic singing tessitura (comfort zone).
+ */
 export const VOICE_REFERENCE: Record<
   VoiceType,
   {
-    lowCenter: number;  // Expected lowest comfortable note (MIDI)
-    highCenter: number; // Expected highest comfortable modal note (MIDI)
-    midpoint: number;   // Characteristic center of tessitura (MIDI)
+    lowCenter: number;
+    highCenter: number;
+    comfortLow: number;
+    comfortHigh: number;
+    midpoint: number;
     minBound: number;
     maxBound: number;
     accentColor: string;
+    description: string;
   }
 > = {
-  Bass: { lowCenter: 40, highCenter: 64, midpoint: 52, minBound: 36, maxBound: 65, accentColor: '#4f7cac' },         // E2–E4 (center E3)
-  Baritone: { lowCenter: 45, highCenter: 68, midpoint: 56.5, minBound: 41, maxBound: 70, accentColor: '#4a8f8c' },   // A2–G#4 (center F3/G3)
-  Tenor: { lowCenter: 48, highCenter: 72, midpoint: 60, minBound: 46, maxBound: 74, accentColor: '#597a55' },      // C3–C5 (center C4)
-  Alto: { lowCenter: 53, highCenter: 76, midpoint: 64.5, minBound: 50, maxBound: 77, accentColor: '#9b6aa0' },       // F3–E5 (center F4)
-  'Mezzo-Soprano': { lowCenter: 57, highCenter: 80, midpoint: 68.5, minBound: 53, maxBound: 81, accentColor: '#c0784b' }, // A3–G#5 (center A4)
-  Soprano: { lowCenter: 60, highCenter: 84, midpoint: 72, minBound: 57, maxBound: 88, accentColor: '#b85c73' },     // C4–C6 (center C5)
+  Bass: {
+    lowCenter: 40,       // E2
+    highCenter: 64,      // E4
+    comfortLow: 43,      // G2
+    comfortHigh: 59,     // B3
+    midpoint: 51,        // D#3
+    minBound: 36,
+    maxBound: 66,
+    accentColor: '#4f7cac',
+    description: 'Deep, resonant low register with warm foundational chest tones.',
+  },
+  Baritone: {
+    lowCenter: 45,       // A2
+    highCenter: 69,      // A4
+    comfortLow: 48,      // C3
+    comfortHigh: 64,     // E4
+    midpoint: 56,        // G#3
+    minBound: 40,
+    maxBound: 72,
+    accentColor: '#4a8f8c',
+    description: 'Rich, versatile mid-low voice balancing grounded warmth and smooth upper belts.',
+  },
+  Tenor: {
+    lowCenter: 48,       // C3
+    highCenter: 72,      // C5
+    comfortLow: 52,      // E3
+    comfortHigh: 68,     // G#4
+    midpoint: 60,        // C4
+    minBound: 45,
+    maxBound: 76,
+    accentColor: '#597a55',
+    description: 'Bright, agile upper-middle register built for soaring hooks and mixed belts.',
+  },
+  Alto: {
+    lowCenter: 53,       // F3
+    highCenter: 76,      // E5
+    comfortLow: 56,      // G#3
+    comfortHigh: 72,     // C5
+    midpoint: 64,        // E4
+    minBound: 50,
+    maxBound: 79,
+    accentColor: '#9b6aa0',
+    description: 'Warm, velvety lower-treble voice with effortless control in the middle register.',
+  },
+  'Mezzo-Soprano': {
+    lowCenter: 57,       // A3
+    highCenter: 81,      // A5
+    comfortLow: 60,      // C4
+    comfortHigh: 76,     // E5
+    midpoint: 68,        // G#4
+    minBound: 53,
+    maxBound: 83,
+    accentColor: '#c0784b',
+    description: 'Expressive middle-high voice bridging lush chest resonance and bright head tones.',
+  },
+  Soprano: {
+    lowCenter: 60,       // C4
+    highCenter: 84,      // C6
+    comfortLow: 64,      // E4
+    comfortHigh: 80,     // G#5
+    midpoint: 72,        // C5
+    minBound: 57,
+    maxBound: 88,
+    accentColor: '#b85c73',
+    description: 'Radiant high register with effortless clarity and sparkle in upper melodies.',
+  },
 };
 
+export function deriveComfortBounds(
+  lowMidi: number,
+  highMidi: number,
+  comfortLowMidi?: number | null,
+  comfortHighMidi?: number | null,
+): { comfortLow: number; comfortHigh: number; measured: boolean } {
+  const span = Math.max(1, highMidi - lowMidi);
+  const fallbackLow = Math.round(lowMidi + span * 0.18);
+  const fallbackHigh = Math.round(highMidi - span * 0.2);
+
+  const hasCustom =
+    comfortLowMidi != null &&
+    comfortHighMidi != null &&
+    Number.isFinite(comfortLowMidi) &&
+    Number.isFinite(comfortHighMidi) &&
+    comfortLowMidi < comfortHighMidi;
+
+  if (!hasCustom) {
+    return {
+      comfortLow: Math.max(lowMidi, Math.min(highMidi - 1, fallbackLow)),
+      comfortHigh: Math.min(highMidi, Math.max(lowMidi + 1, fallbackHigh)),
+      measured: false,
+    };
+  }
+
+  const clampedLow = Math.max(lowMidi, Math.min(highMidi - 1, Math.round(comfortLowMidi)));
+  const clampedHigh = Math.min(highMidi, Math.max(clampedLow + 1, Math.round(comfortHighMidi)));
+  return { comfortLow: clampedLow, comfortHigh: clampedHigh, measured: true };
+}
+
 /**
- * Musically accurate vocal classification considering range boundaries and tessitura center.
+ * Estimates vocal register bands (Chest / Mixed / Head) from full span and comfort bounds.
  */
-export function classifyVocalRange(lowMidi: number, highMidi: number): ProfileVoiceType {
+export function computeRegisterZones(
+  lowMidi: number,
+  highMidi: number,
+  comfortLow: number,
+  comfortHigh: number,
+): VocalRegisterZones {
+  const span = Math.max(4, highMidi - lowMidi);
+  const comfortCenter = (comfortLow + comfortHigh) / 2;
+
+  // Lower passagio sits just above the comfort midpoint; upper passagio sits near the comfort ceiling.
+  const mixedMin = Math.round(Math.max(lowMidi + 2, Math.min(comfortCenter - 1, comfortLow + span * 0.25)));
+  const mixedMax = Math.round(Math.min(highMidi - 1, Math.max(mixedMin + 3, comfortHigh)));
+  const chestMax = Math.max(lowMidi + 1, mixedMin);
+  const headMin = Math.min(highMidi, mixedMax);
+
+  return {
+    chestMin: lowMidi,
+    chestMax,
+    mixedMin,
+    mixedMax,
+    headMin,
+    headMax: highMidi,
+  };
+}
+
+/**
+ * Musically accurate vocal classification using continuous tessitura-weighted distance scoring.
+ * Prioritizes comfort center (45%) & modal comfort ceiling (25%) over extreme falsetto/fry notes
+ * so wide-range singers are never misclassified by a single high or low stunt note.
+ */
+export function classifyVocalRange(
+  lowMidi: number,
+  highMidi: number,
+  comfortLowMidi?: number | null,
+  comfortHighMidi?: number | null,
+): ProfileVoiceType {
   if (!Number.isFinite(lowMidi) || !Number.isFinite(highMidi) || lowMidi >= highMidi) {
     return 'Uncalibrated';
   }
 
-  const userCenter = (lowMidi + highMidi) / 2;
+  const { comfortLow, comfortHigh, measured } = deriveComfortBounds(
+    lowMidi,
+    highMidi,
+    comfortLowMidi,
+    comfortHighMidi,
+  );
+  const comfortCenter = (comfortLow + comfortHigh) / 2;
 
-  // Direct boundary gates based on singing pedagogy
-  if (lowMidi <= 43 && highMidi <= 65) return 'Bass';
-  if (lowMidi <= 46 && highMidi <= 69) return 'Baritone';
-  if (lowMidi >= 48 && lowMidi <= 53 && highMidi >= 67 && highMidi <= 75) return 'Tenor';
-  if (lowMidi <= 54 && highMidi >= 70 && highMidi <= 77) return 'Alto';
-  if (highMidi >= 81 && lowMidi >= 57) return 'Soprano';
+  // When a singer has a very wide range (e.g. > 2.2 octaves with falsetto), cap the high-peak
+  // influence so upper falsetto extensions don't pull a Baritone/Tenor into Alto/Soprano.
+  const effectiveHigh = Math.min(highMidi, comfortHigh + 7);
 
-  // Distance scoring against reference vocal types
   let bestMatch: VoiceType = 'Baritone';
   let minPenalty = Number.POSITIVE_INFINITY;
 
-  for (const [vType, ref] of Object.entries(VOICE_REFERENCE) as [VoiceType, (typeof VOICE_REFERENCE)[VoiceType]][]) {
+  for (const [vType, ref] of Object.entries(VOICE_REFERENCE) as [
+    VoiceType,
+    (typeof VOICE_REFERENCE)[VoiceType],
+  ][]) {
+    const centerDiff = Math.abs(comfortCenter - ref.midpoint);
+    const comfortHighDiff = Math.abs(comfortHigh - ref.comfortHigh);
+    const comfortLowDiff = Math.abs(comfortLow - ref.comfortLow);
     const lowDiff = Math.abs(lowMidi - ref.lowCenter);
-    const highDiff = Math.abs(highMidi - ref.highCenter);
-    const centerDiff = Math.abs(userCenter - ref.midpoint);
+    const highDiff = Math.abs(effectiveHigh - ref.highCenter);
 
-    // Weighted distance score: center and low-floor have the highest weight in voice classification
-    const penalty = lowDiff * 1.5 + highDiff * 1.2 + centerDiff * 1.8;
+    // Stronger tessitura weights when comfort zone was directly measured during calibration.
+    const penalty = measured
+      ? centerDiff * 2.4 +
+        comfortHighDiff * 1.45 +
+        comfortLowDiff * 1.1 +
+        lowDiff * 1.05 +
+        highDiff * 0.55
+      : centerDiff * 2.0 +
+        comfortHighDiff * 1.1 +
+        lowDiff * 1.35 +
+        highDiff * 0.9;
 
     if (penalty < minPenalty) {
       minPenalty = penalty;
@@ -94,22 +268,102 @@ export function classifyVocalRange(lowMidi: number, highMidi: number): ProfileVo
   return bestMatch;
 }
 
+function resolveVoiceSubtype(
+  voiceType: VoiceType,
+  lowMidi: number,
+  highMidi: number,
+  comfortCenter: number,
+): string {
+  const ref = VOICE_REFERENCE[voiceType];
+  const offset = comfortCenter - ref.midpoint;
+
+  switch (voiceType) {
+    case 'Bass':
+      if (lowMidi <= 37) return 'Basso Profondo';
+      return offset >= 1.8 || highMidi >= 64 ? 'Bass-Baritone' : 'Lyric Bass';
+    case 'Baritone':
+      if (lowMidi <= 41 && offset <= -1.2) return 'Bass-Baritone';
+      if (offset >= 1.8 && highMidi >= 69) return 'Lyric Baritone (Tenor leaning)';
+      return 'Classic Baritone';
+    case 'Tenor':
+      if (offset <= -1.8 && lowMidi <= 46) return 'Baritenor';
+      if (offset >= 1.8 && highMidi >= 74) return 'High Lyric Tenor';
+      return 'Lyric Tenor';
+    case 'Alto':
+      if (lowMidi <= 51 && offset <= -1.5) return 'Contralto';
+      if (offset >= 1.8 && highMidi >= 77) return 'Mezzo-Alto';
+      return 'Classic Alto';
+    case 'Mezzo-Soprano':
+      if (offset <= -1.6) return 'Dramatic Mezzo';
+      if (offset >= 1.6 && highMidi >= 82) return 'Lyric Mezzo (Soprano leaning)';
+      return 'Lyric Mezzo-Soprano';
+    case 'Soprano':
+      if (highMidi >= 86) return 'Coloratura Soprano';
+      if (offset <= -1.5) return 'Spinto Soprano';
+      return 'Lyric Soprano';
+  }
+}
+
+export function describeVocalProfile(
+  lowMidi: number,
+  highMidi: number,
+  comfortLowMidi?: number | null,
+  comfortHighMidi?: number | null,
+): VocalProfileAnalysis {
+  const safeLow = Math.round(lowMidi);
+  const safeHigh = Math.round(highMidi);
+  const { comfortLow, comfortHigh, measured } = deriveComfortBounds(
+    safeLow,
+    safeHigh,
+    comfortLowMidi,
+    comfortHighMidi,
+  );
+  const voiceType = classifyVocalRange(safeLow, safeHigh, comfortLow, comfortHigh);
+  const semitoneSpan = Math.max(0, safeHigh - safeLow);
+  const octaveSpan = Math.round((semitoneSpan / 12) * 10) / 10;
+  const comfortSpanSemitones = Math.max(0, comfortHigh - comfortLow);
+  const comfortCenter = (comfortLow + comfortHigh) / 2;
+
+  const subtype =
+    voiceType === 'Uncalibrated'
+      ? 'Uncalibrated'
+      : resolveVoiceSubtype(voiceType, safeLow, safeHigh, comfortCenter);
+  const summary =
+    voiceType === 'Uncalibrated'
+      ? 'Sing or pick your range to unlock automatic song key recommendations.'
+      : VOICE_REFERENCE[voiceType].description;
+
+  return {
+    voiceType,
+    subtype,
+    summary,
+    lowMidi: safeLow,
+    highMidi: safeHigh,
+    comfortLowMidi: comfortLow,
+    comfortHighMidi: comfortHigh,
+    semitoneSpan,
+    octaveSpan,
+    octaveSpanLabel: `${octaveSpan.toFixed(1)} oct`,
+    comfortSpanSemitones,
+    confidence: measured ? 'high' : 'medium',
+    registers: computeRegisterZones(safeLow, safeHigh, comfortLow, comfortHigh),
+  };
+}
+
 export const VOCAL_PROFILE_PRESETS: readonly VocalProfilePreset[] = (
   Object.keys(VOICE_REFERENCE) as VoiceType[]
 ).map((voiceType) => {
   const ref = VOICE_REFERENCE[voiceType];
-  const tessMin = ref.lowCenter + Math.round((ref.highCenter - ref.lowCenter) * 0.175);
-  const tessMax = ref.highCenter - Math.round((ref.highCenter - ref.lowCenter) * 0.175);
   return {
     voiceType,
     minHz: midiToHz(ref.lowCenter),
     maxHz: midiToHz(ref.highCenter),
     minNote: midiToNote(ref.lowCenter),
     maxNote: midiToNote(ref.highCenter),
-    tessituraMinHz: midiToHz(tessMin),
-    tessituraMaxHz: midiToHz(tessMax),
-    tessituraMinNote: midiToNote(tessMin),
-    tessituraMaxNote: midiToNote(tessMax),
+    tessituraMinHz: midiToHz(ref.comfortLow),
+    tessituraMaxHz: midiToHz(ref.comfortHigh),
+    tessituraMinNote: midiToNote(ref.comfortLow),
+    tessituraMaxNote: midiToNote(ref.comfortHigh),
     accentColor: ref.accentColor,
   };
 });
@@ -132,9 +386,11 @@ export function createProfileFromPreset(
   name: string,
   id = createProfileId(),
 ): UserProfile {
-  const preset = voiceType === 'Uncalibrated'
-    ? UNCALIBRATED_PROFILE_PRESET
-    : VOCAL_PROFILE_PRESETS.find((item) => item.voiceType === voiceType) ?? UNCALIBRATED_PROFILE_PRESET;
+  const preset =
+    voiceType === 'Uncalibrated'
+      ? UNCALIBRATED_PROFILE_PRESET
+      : (VOCAL_PROFILE_PRESETS.find((item) => item.voiceType === voiceType) ??
+        UNCALIBRATED_PROFILE_PRESET);
 
   return {
     id,
@@ -183,8 +439,7 @@ export function recommendDuetKey(
   let semitones = Math.round((fit1.semitones + fit2.semitones) / 2);
   let biasedToward: string | null = null;
   const hitsPhysicalLimit =
-    singerHitsLimit(part1, singer1, semitones)
-    || singerHitsLimit(part2, singer2, semitones);
+    singerHitsLimit(part1, singer1, semitones) || singerHitsLimit(part2, singer2, semitones);
 
   if (hitsPhysicalLimit) {
     const singer1Width = profileRangeWidth(singer1);
@@ -218,11 +473,18 @@ export function profileRangeWidth(profile: UserProfile): number {
 }
 
 export function createProfileId(): string {
-  return globalThis.crypto?.randomUUID?.()
-    ?? `profile-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  return (
+    globalThis.crypto?.randomUUID?.() ??
+    `profile-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+  );
 }
 
 export function getInitials(name: string): string {
   const words = name.trim().split(/\s+/).filter(Boolean);
-  return words.slice(0, 2).map((word) => word[0].toUpperCase()).join('') || '?';
+  return (
+    words
+      .slice(0, 2)
+      .map((word) => word[0].toUpperCase())
+      .join('') || '?'
+  );
 }

@@ -10,6 +10,9 @@ export interface EdgeRevealOptions {
 const FAST_PUSH_DELAY_MS = 45;
 const DWELL_DELAY_MS = 145;
 const FAST_VELOCITY_PX_MS = 0.28;
+/** Middle 50% of viewport height (25%–75%) keeps top & bottom chrome clear. */
+const VERTICAL_BAND_START = 0.25;
+const VERTICAL_BAND_END = 0.75;
 
 export class EdgeRevealDetector {
   private lastX: number | null = null;
@@ -69,17 +72,20 @@ export class EdgeRevealDetector {
     }
 
     const vw = window.innerWidth;
+    const vh = window.innerHeight;
     const wide = vw >= 2200;
     const slamZone = wide ? 10 : 7;
     const dwellZone = wide ? 24 : 18;
     const glowZone = wide ? 88 : 64;
 
     const dist = this.options.edge === 'left' ? event.clientX : vw - event.clientX;
+    const inVerticalBand =
+      event.clientY >= vh * VERTICAL_BAND_START && event.clientY <= vh * VERTICAL_BAND_END;
     const overTab = this.isOverTab(event.clientX, event.clientY);
 
-    this.setApproaching(dist <= glowZone || overTab);
+    this.setApproaching((inVerticalBand && dist <= glowZone) || overTab);
 
-    if (dist > dwellZone && !overTab) {
+    if ((!inVerticalBand || dist > dwellZone) && !overTab) {
       this.clearTimer();
       return;
     }

@@ -7,12 +7,19 @@ import { firstValueFrom } from 'rxjs';
 import { EntryAction, EntryKind } from '../components/entry-menu/entry-menu';
 import { ConfirmDialog } from '../components/confirm-dialog/confirm-dialog';
 import { genreKey } from '../../features/library/data/library-entries';
+import { LibraryToolsService } from '../../features/settings/data-access/library-tools.service';
 import { LibraryService } from './library.service';
 import { PlaybackActions, isPlayable } from './playback-actions.service';
 import { PlaylistsService } from './playlists.service';
 import { ToastService } from './toast.service';
 import { SettingsService } from './settings.service';
-import { SongManifest, SongsService, songArtist } from './songs.service';
+import {
+  SongManifest,
+  SongsService,
+  hasVocalStem,
+  songArtist,
+  songTitle,
+} from './songs.service';
 import { metadataValueKey, splitMetadataValues } from '../util/metadata-delimiters';
 
 export interface ActionTarget {
@@ -27,6 +34,7 @@ export class EntryActionsService {
   private readonly playback = inject(PlaybackActions);
   private readonly songsService = inject(SongsService);
   private readonly library = inject(LibraryService);
+  private readonly libraryTools = inject(LibraryToolsService);
   private readonly playlists = inject(PlaylistsService);
   private readonly settings = inject(SettingsService);
   private readonly router = inject(Router);
@@ -54,6 +62,10 @@ export class EntryActionsService {
     else if (action === 'queue') await this.playback.enqueue(playable, null, false, effectiveAnchor);
     else if (action === 'play-next') {
       await this.playback.enqueue(playable, this.songsService.currentQueueTaskId(), true, effectiveAnchor);
+    } else if (action === 'analyze') {
+      this.startTargetedAnalysis(target, false);
+    } else if (action === 'upgrade-stems') {
+      this.startTargetedAnalysis(target, true);
     } else if (action === 'edit') this.editingSong.set(target.songs[0] ?? null);
     else if (action === 'open') this.open(this.keyOf(target));
     else if (action === 'go-album' && target.songs[0]) {
@@ -102,6 +114,41 @@ export class EntryActionsService {
   open(entryKey: string): void {
     this.library.pendingOpen.set(entryKey);
     void this.router.navigateByUrl('/library');
+  }
+
+  private startTargetedAnalysis(target: ActionTarget, saveKaraokeStems: boolean): void {
+    const seen = new Set<string>();
+    const eligible: SongManifest[] = [];
+    for (const song of target.songs) {
+      if (!hasVocalStem(song)) continue;
+      const key = `${song.artist}\u0000${song.album}\u0000${song.title}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      eligible.push(song);
+    }
+
+    if (!eligible.length) {
+      this.toast.error('None of the selected songs have a vocal stem to analyze.');
+      return;
+    }
+
+    const label =
+      eligible.length === 1
+        ? `“${songTitle(eligible[0])}”`
+        : `${eligible.length} songs`;
+
+    this.libraryTools.startAnalysis(
+      {
+        vocal_range: true,
+        musical_key: false,
+        bpm: false,
+        replaygain: false,
+        missing_only: false,
+        save_karaoke_stems: saveKaraokeStems,
+        songs: eligible.map(({ artist, album, title }) => ({ artist, album, title })),
+      },
+      { toast: true, label },
+    );
   }
 
   private keyOf(target: ActionTarget): string {

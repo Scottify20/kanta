@@ -4,7 +4,9 @@ import {
   Component,
   DestroyRef,
   ElementRef,
+  Injector,
   NgZone,
+  afterNextRender,
   computed,
   effect,
   inject,
@@ -46,9 +48,13 @@ import { LyricsStage } from '../lyrics-stage/lyrics-stage';
 import {
   GestureKind,
   MiniLyricsWindowService,
+  PILL_HEIGHT,
   WINDOW_PRESETS,
   WindowPreset,
 } from './mini-lyrics-window.service';
+
+const MORPH_DURATION_MS = 280;
+const MORPH_EASING = 'cubic-bezier(0.22, 1, 0.36, 1)';
 
 @Component({
   selector: 'app-mini-lyrics',
@@ -86,17 +92,23 @@ export class MiniLyrics {
   private readonly popups = inject(PopupStateService);
   private readonly songs = inject(SongsService);
   private readonly toast = inject(ToastService);
+  private readonly injector = inject(Injector);
   private readonly ngZone = inject(NgZone);
   private readonly destroyRef = inject(DestroyRef);
   private readonly queue = toSignal(inject(QueueService).queue$, { initialValue: null });
 
+  private readonly positionerEl = viewChild<ElementRef<HTMLElement>>('positionerEl');
   private readonly cardEl = viewChild<ElementRef<HTMLElement>>('cardEl');
-  private morphAnim: Animation | null = null;
-  private morphFrame: number | null = null;
-  private morphFrame2: number | null = null;
+  private readonly contentEl = viewChild<ElementRef<HTMLElement>>('contentEl');
+
+  private morphSeq = 0;
+  private morphAnimations: Animation[] = [];
 
   readonly minimized = signal(false);
-  readonly instantPosition = signal(false);
+  readonly morphing = signal(false);
+  private readonly morphStageSize = signal<{ width: number; height: number } | null>(null);
+
+  readonly stageSize = computed(() => this.window.frozenStageSize() ?? this.morphStageSize());
 
   readonly presets: readonly { id: WindowPreset; label: string }[] = [
     { id: 'compact', label: WINDOW_PRESETS.compact.label },
@@ -205,32 +217,35 @@ export class MiniLyrics {
 
   constructor() {
     effect(() => {
-      if (!this.visible()) untracked(() => this.closeDisplayPopup());
+      if (!this.visible()) {
+        untracked(() => {
+          this.closeDisplayPopup();
+          this.cancelMorph();
+        });
+      }
     });
 
-    // Keep right-edge anchor synced with the collapsed pill's intrinsic content width.
+    // Keep right-edge anchor synced with the collapsed pill's intrinsic width outside morphs.
     effect((onCleanup) => {
       if (!this.visible() || !this.minimized()) return;
       const el = this.cardEl()?.nativeElement;
       if (!el || typeof ResizeObserver === 'undefined') return;
 
       const syncWidth = (): void => {
-        if (!el.isConnected || !this.minimized()) return;
+        if (!el.isConnected || !this.minimized() || this.morphing()) return;
         const w = Math.ceil(el.getBoundingClientRect().width);
         if (w > 0) this.ngZone.run(() => this.window.setMeasuredPillWidth(w));
       };
 
       const observer = new ResizeObserver(syncWidth);
       this.ngZone.runOutsideAngular(() => observer.observe(el));
-      syncWidth();
+      if (!this.morphing()) syncWidth();
 
       onCleanup(() => observer.disconnect());
     });
 
     this.destroyRef.onDestroy(() => {
-      if (this.morphFrame !== null) cancelAnimationFrame(this.morphFrame);
-      if (this.morphFrame2 !== null) cancelAnimationFrame(this.morphFrame2);
-      this.morphAnim?.cancel();
+      this.cancelMorph();
     });
   }
 
@@ -294,88 +309,163 @@ export class MiniLyrics {
   }
 
   startGesture(event: PointerEvent, kind: GestureKind): void {
+    this.cancelMorph();
     if (this.window.startGesture(event, kind, this.minimized(), this.layout.queueOpen())) {
       this.closeDisplayPopup();
     }
   }
 
   onKeyboard(event: KeyboardEvent, kind: GestureKind): void {
+    this.cancelMorph();
     if (this.window.nudgeByKeyboard(event, kind, this.minimized())) {
       this.closeDisplayPopup();
     }
   }
 
+  /**
+   * Captures exact current geometry (including mid-flight interrupts), flushes state,
+   * and launches a pre-paint WAAPI morph via afterNextRender so there is zero frame snap.
+   */
   private runCardMorph(mutate: () => void): void {
-    const prevRect = this.cardEl()?.nativeElement.getBoundingClientRect() ?? null;
-    const anchor = this.window.anchored();
+    const posBefore = this.positionerEl()?.nativeElement ?? null;
+    const cardBefore = this.cardEl()?.nativeElement ?? null;
+    const prevRect = posBefore?.getBoundingClientRect() ?? null;
+    const prevRadius =
+      cardBefore && prevRect ? this.readBorderRadiusPx(cardBefore, prevRect.height) : 23;
+    const wasMinimized = this.minimized();
 
-    this.instantPosition.set(true);
+    const seq = ++this.morphSeq;
+    this.cancelAnimationsOnly();
+    this.morphing.set(true);
+
     mutate();
 
-    if (this.morphFrame !== null) cancelAnimationFrame(this.morphFrame);
-    if (this.morphFrame2 !== null) cancelAnimationFrame(this.morphFrame2);
-    this.morphAnim?.cancel();
+    const isMinimized = this.minimized();
+    if (!isMinimized) {
+      const nextFrame = this.displayFrame();
+      this.morphStageSize.set({
+        width: Math.round(nextFrame.width),
+        height: Math.max(120, Math.round(nextFrame.height - PILL_HEIGHT)),
+      });
+    } else {
+      this.morphStageSize.set(null);
+    }
 
-    this.morphFrame = requestAnimationFrame(() => {
-      this.morphFrame = null;
-      const el = this.cardEl()?.nativeElement;
-      if (el && el.isConnected && this.minimized()) {
-        this.window.setMeasuredPillWidth(Math.ceil(el.getBoundingClientRect().width));
-      }
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
-      this.morphFrame2 = requestAnimationFrame(() => {
-        this.morphFrame2 = null;
-        const target = this.cardEl()?.nativeElement;
+    afterNextRender(
+      () => {
+        if (seq !== this.morphSeq) return;
 
-        requestAnimationFrame(() => this.instantPosition.set(false));
-
-        if (
-          !target ||
-          !target.isConnected ||
-          !prevRect ||
-          (typeof window !== 'undefined' &&
-            window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)
-        ) {
+        const posEl = this.positionerEl()?.nativeElement ?? null;
+        const cardEl = this.cardEl()?.nativeElement ?? null;
+        if (!posEl || !cardEl || !posEl.isConnected) {
+          this.finishMorph(seq);
           return;
         }
 
-        const nextRect = target.getBoundingClientRect();
-        const originX = anchor.anchorX === 'right' ? '100%' : '0%';
-        const originY = anchor.anchorY === 'bottom' ? '100%' : '0%';
-        target.style.transformOrigin = `${originX} ${originY}`;
+        if (isMinimized) {
+          const measuredWidth = Math.ceil(cardEl.getBoundingClientRect().width);
+          if (measuredWidth > 0) {
+            this.window.setMeasuredPillWidth(measuredWidth);
+          }
+        }
 
-        const prevRefX = anchor.anchorX === 'right' ? prevRect.right : prevRect.left;
-        const nextRefX = anchor.anchorX === 'right' ? nextRect.right : nextRect.left;
-        const prevRefY = anchor.anchorY === 'bottom' ? prevRect.bottom : prevRect.top;
-        const nextRefY = anchor.anchorY === 'bottom' ? nextRect.bottom : nextRect.top;
+        if (reducedMotion || !prevRect || prevRect.width <= 0 || prevRect.height <= 0) {
+          this.finishMorph(seq);
+          return;
+        }
 
-        const dx = Math.max(-48, Math.min(48, prevRefX - nextRefX));
-        const dy = Math.max(-48, Math.min(48, prevRefY - nextRefY));
-        const shrinking = nextRect.width * nextRect.height < prevRect.width * prevRect.height;
+        const targetFrame = this.displayFrame();
+        const nextRadius = this.readBorderRadiusPx(cardEl, targetFrame.height);
+        const startX = Math.round(prevRect.left);
+        const startY = Math.round(prevRect.top);
+        const endX = Math.round(targetFrame.x);
+        const endY = Math.round(targetFrame.y);
 
-        this.morphAnim = target.animate(
+        const posAnim = posEl.animate(
           [
             {
-              opacity: 0.55,
-              transform: `translate3d(${Math.round(dx)}px, ${Math.round(dy)}px, 0) scale(${shrinking ? 1.04 : 0.94})`,
+              transform: `translate3d(${startX}px, ${startY}px, 0)`,
+              width: `${Math.round(prevRect.width)}px`,
+              height: `${Math.round(prevRect.height)}px`,
             },
             {
-              opacity: 1,
-              transform: 'translate3d(0, 0, 0) scale(1)',
+              transform: `translate3d(${endX}px, ${endY}px, 0)`,
+              width: `${Math.round(targetFrame.width)}px`,
+              height: `${Math.round(targetFrame.height)}px`,
             },
           ],
           {
-            duration: 210,
-            easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+            duration: MORPH_DURATION_MS,
+            easing: MORPH_EASING,
           },
         );
-        this.morphAnim.finished
+        this.morphAnimations.push(posAnim);
+
+        if (Math.abs(prevRadius - nextRadius) > 0.5) {
+          const radiusAnim = cardEl.animate(
+            [
+              { borderRadius: `${prevRadius.toFixed(1)}px` },
+              { borderRadius: `${nextRadius.toFixed(1)}px` },
+            ],
+            {
+              duration: MORPH_DURATION_MS,
+              easing: MORPH_EASING,
+            },
+          );
+          this.morphAnimations.push(radiusAnim);
+        }
+
+        const contentEl = this.contentEl()?.nativeElement ?? null;
+        if (wasMinimized && !isMinimized && contentEl) {
+          const fadeAnim = contentEl.animate(
+            [{ opacity: 0 }, { opacity: 1 }],
+            {
+              duration: 200,
+              delay: 55,
+              easing: MORPH_EASING,
+              fill: 'backwards',
+            },
+          );
+          this.morphAnimations.push(fadeAnim);
+        }
+
+        posAnim.finished
           .catch(() => undefined)
-          .finally(() => {
-            this.morphAnim = null;
-          });
-      });
-    });
+          .finally(() => this.finishMorph(seq));
+      },
+      { injector: this.injector },
+    );
+  }
+
+  private readBorderRadiusPx(el: HTMLElement, height: number): number {
+    const raw = parseFloat(getComputedStyle(el).borderRadius);
+    if (!Number.isFinite(raw)) return 23;
+    return Math.min(raw, height / 2);
+  }
+
+  private finishMorph(seq: number): void {
+    if (seq !== this.morphSeq) return;
+    this.morphAnimations = [];
+    this.morphStageSize.set(null);
+    this.morphing.set(false);
+  }
+
+  private cancelAnimationsOnly(): void {
+    for (const anim of this.morphAnimations) {
+      anim.cancel();
+    }
+    this.morphAnimations = [];
+  }
+
+  private cancelMorph(): void {
+    this.morphSeq++;
+    this.cancelAnimationsOnly();
+    this.morphStageSize.set(null);
+    this.morphing.set(false);
   }
 
   private closeDisplayPopup(): void {

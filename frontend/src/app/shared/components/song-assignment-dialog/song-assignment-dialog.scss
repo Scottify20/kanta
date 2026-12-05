@@ -362,12 +362,17 @@
   }
 
   &.selected {
-    background: color-mix(in srgb, var(--singer-color, #ffffff) 22%, rgba(255, 255, 255, 0.16));
+    background: color-mix(in srgb, var(--singer-color, #ffffff) var(--singer-chip-tint, 32%), rgba(255, 255, 255, 0.1));
     color: #fff;
     font-weight: 650;
     box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.32),
+      inset 0 1px 0 rgba(255, 255, 255, 0.3),
+      inset 0 0 0 1px color-mix(in srgb, var(--singer-color, #ffffff) var(--singer-chip-ring, 34%), transparent),
       0 6px 18px rgba(0, 0, 0, 0.22);
+
+    &:hover {
+      background: color-mix(in srgb, var(--singer-color, #ffffff) var(--singer-chip-tint-hover, 42%), rgba(255, 255, 255, 0.14));
+    }
 
     .chip-check-slot {
       grid-template-columns: 1fr;

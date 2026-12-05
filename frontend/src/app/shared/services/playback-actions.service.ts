@@ -4,25 +4,58 @@ import { firstValueFrom } from 'rxjs';
 
 import { QueueService } from '../../features/queue/data-access/queue.service';
 import { QueueItem } from '../../features/queue/interfaces/queue.models';
-import { LibraryService, SongRef, songKey } from './library.service';
+import { LibraryService, SongRef, songCover, songKey } from './library.service';
 import { SongManifest, SongsService, songTitle } from './songs.service';
 import { PartySessionService, QueueSingerAssignment } from './party-session.service';
 import { AssignmentAnchor, SongAssignmentService } from './song-assignment.service';
 import { ToastService } from './toast.service';
+import { sizedImageUrl } from '../util/image-url';
+import { preloadImage } from '../util/image-preload';
 
 type StemFile = SongManifest['stems'][number];
 
-const stemNamed = (stems: StemFile[], kind: 'vocals' | 'instrumental'): StemFile | undefined =>
-  stems.find((file) => new RegExp(`\\(${kind}\\)\\.[a-z0-9]+$`, 'i').test(file.name));
+export interface PlaybackStems {
+  vocals: StemFile;
+  instrumental: StemFile;
+  backing?: StemFile;
+  hasBackingVocals: boolean;
+}
 
-export const findPlaybackStems = (stems: StemFile[]): { vocals: StemFile; instrumental: StemFile } | null => {
-  const vocals = stemNamed(stems, 'vocals');
-  const instrumental = stemNamed(stems, 'instrumental');
-  return vocals && instrumental ? { vocals, instrumental } : null;
+const stemNamed = (
+  stems: StemFile[],
+  kind: 'vocals' | 'lead vocals' | 'backing vocals' | 'instrumental',
+): StemFile | undefined => {
+  const pattern = kind.replace(/\s+/g, '\\s+');
+  return stems.find((file) => new RegExp(`\\(${pattern}\\)\\.[a-z0-9]+$`, 'i').test(file.name));
 };
 
-export const isPlayable = (song: Pick<SongManifest, 'stems'>): boolean =>
+/**
+ * Resolves the optimal playback stems for a song:
+ * - 3-stem Karaoke/Full songs use (Lead Vocals) + (Backing Vocals) + (Instrumental)
+ * - 2-stem Basic songs fall back to (Vocals) + (Instrumental)
+ */
+export const findPlaybackStems = (stems: StemFile[]): PlaybackStems | null => {
+  const instrumental = stemNamed(stems, 'instrumental');
+  if (!instrumental) return null;
+
+  const lead = stemNamed(stems, 'lead vocals');
+  const backing = stemNamed(stems, 'backing vocals');
+  if (lead && backing) {
+    return { vocals: lead, backing, instrumental, hasBackingVocals: true };
+  }
+
+  const vocals = stemNamed(stems, 'vocals') ?? lead;
+  return vocals ? { vocals, instrumental, hasBackingVocals: false } : null;
+};
+
+export const hasAudioStems = (song: Pick<SongManifest, 'stems'>): boolean =>
   findPlaybackStems(song.stems) !== null;
+
+export const isPlayable = (
+  song: Pick<SongManifest, 'stems' | 'has_midi_karaoke' | 'midi_url' | 'is_midi_only'>,
+): boolean =>
+  hasAudioStems(song) ||
+  Boolean((song.has_midi_karaoke || song.is_midi_only) && song.midi_url);
 
 @Injectable({ providedIn: 'root' })
 export class PlaybackActions {
@@ -43,6 +76,11 @@ export class PlaybackActions {
     if (!playable.length) {
       this.toast.error('No playable songs selected.');
       return [];
+    }
+
+    // Warm the 768px announcement cover immediately while assignment & queue requests run.
+    for (const song of playable.slice(0, 2)) {
+      void preloadImage(sizedImageUrl(songCover(song), 768));
     }
 
     const batchAnchor = this.assignmentService.captureAnchor(anchor);
@@ -81,11 +119,7 @@ export class PlaybackActions {
       await this.reorderQueueRoundRobin(createdTaskIds);
       void this.router.navigateByUrl('/');
 
-      if (staged.length === 1) {
-        const label = this.singerLabel(staged[0].assignment);
-        const title = songTitle(staged[0].song);
-        this.toast.success(label ? `Playing “${title}” · ${label}` : `Playing “${title}”`);
-      } else {
+      if (staged.length > 1) {
         this.toast.success(`Added ${staged.length} songs to queue`);
       }
 
@@ -109,6 +143,11 @@ export class PlaybackActions {
 
     const batchAnchor = this.assignmentService.captureAnchor(anchor);
     const byKey = this.library.songByKey();
+    if (atFront) {
+      const firstSong = byKey.get(songKey(songs[0])) ?? (songs[0] as SongManifest);
+      void preloadImage(sizedImageUrl(songCover(firstSong), 768));
+    }
+
     let anchorTaskId = afterTaskId;
     let first = true;
     const createdTaskIds: string[] = [];

@@ -2,6 +2,7 @@ import { ChangeDetectionStrategy, Component, computed, input, output } from '@an
 import {
   LucideListPlus,
   LucideMoreHorizontal,
+  LucideMusic,
   LucideSkipForward,
 } from '@lucide/angular';
 
@@ -22,7 +23,7 @@ export interface QuickEntryAction {
 @Component({
   selector: 'app-library-item',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [Tooltip, LucideListPlus, LucideMoreHorizontal, LucideSkipForward],
+  imports: [Tooltip, LucideListPlus, LucideMoreHorizontal, LucideMusic, LucideSkipForward],
   templateUrl: './library-item.html',
   styleUrl: './library-item.scss',
   host: {
@@ -106,6 +107,13 @@ export class LibraryItem {
   readonly isDuet = computed(() =>
     this.entry().kind === 'song' && this.entry().songs[0]?.is_duet === true,
   );
+  readonly isMidiOnly = computed(() =>
+    this.entry().kind === 'song' && this.entry().songs[0]?.is_midi_only === true,
+  );
+  readonly isHybridMidi = computed(() => {
+    const song = this.entry().kind === 'song' ? this.entry().songs[0] : null;
+    return Boolean(song?.has_midi_karaoke && !song.is_midi_only);
+  });
   readonly durationLabel = computed(() =>
     this.entry().kind === 'song' ? formatTrackDuration(this.entry().duration) : '',
   );

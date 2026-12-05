@@ -7,24 +7,71 @@ from typing import Any
 
 from app.services import storage
 from app.services.fsutil import atomic_write_json
+from app.services.hardware import (
+    INFERENCE_DEVICES,
+    batch_analysis_budget,
+    default_inference_device,
+    device_availability,
+    device_capabilities,
+    system_resources,
+    warm_up_devices,
+)
+from app.services.model_registry import (
+    BS_ROFORMER_1296_MODEL,
+    BS_ROFORMER_MODEL,
+    DEFAULT_KARAOKE_MODEL,
+    DEFAULT_VOCAL_MODEL,
+    DEMUCS_4S_MODEL,
+    DEMUCS_6S_MODEL,
+    DUAL_ONNX_MODEL,
+    KARAOKE_BECRUILY_MODEL,
+    KARAOKE_GABOX_MODEL,
+    KARAOKE_GABOX_V2_MODEL,
+    KARAOKE_MDX_MODEL,
+    KARAOKE_MODEL_CATALOG,
+    KARAOKE_ROFORMER_MODEL,
+    KIM_VOCAL_2_MODEL,
+    MDX23C_HQ_MODEL,
+    MDX_HQ3_MODEL,
+    MDX_HQ4_MODEL,
+    MDX_VOC_FT_MODEL,
+    MEL_ROFORMER_KIM_MODEL,
+    MEL_ROFORMER_MODEL,
+    VOCAL_MODEL_CATALOG,
+    list_all_models as _list_all_models,
+    list_karaoke_models as _list_karaoke_models,
+    list_separation_qualities as _list_separation_qualities,
+    list_vocal_models as _list_vocal_models,
+    resolve_demucs_model as _resolve_demucs_model,
+    resolve_karaoke_split_model as _resolve_karaoke_split_model,
+    resolve_primary_separation as _resolve_primary_separation,
+    resolve_vocal_model as _resolve_vocal_model,
+)
 from app.services.paths import BACKEND_DIR, DATA_DIR
 
 DEFAULT_OUTPUT_DIR = DATA_DIR / "separated"
+DEFAULT_MIDI_LIBRARY_DIR = DATA_DIR / "midi_library"
 DEFAULT_MODEL_DIR = DATA_DIR / "models"
 SETTINGS_FILE = DATA_DIR / "settings.json"
+MIDI_ROOT_INDEX = -1
 
-OUTPUT_MODES = ("basic", "full")
-OUTPUT_QUALITIES = ("high", "standard", "low")
-INFERENCE_DEVICES = ("cuda", "mps", "directml", "vulkan", "cpu")
+OUTPUT_MODES = ("basic", "karaoke", "full")
+OUTPUT_QUALITIES = ("high", "opus_high", "opus_compact", "standard", "low")
+SEPARATION_QUALITIES = ("fast", "balanced", "studio")
 
 _FALLBACK_DEFAULTS: dict[str, Any] = {
     "output_dir": None,
     "output_dirs": [],
     "default_output_dir": None,
+    "midi_library_dir": None,
     "model_dir": None,
-    "output_mode": "basic",
-    "output_quality": "standard",
+    "output_mode": "karaoke",
+    "output_quality": "opus_high",
+    "separation_quality": "balanced",
+    "vocal_model": DEFAULT_VOCAL_MODEL,
+    "karaoke_model": DEFAULT_KARAOKE_MODEL,
     "inference_device": None,
+    "analysis_karaoke_split": True,
     "developer_mode": False,
     "keep_original": True,
     "artist_delimiters": ["&", ",", ";", "/", "+", "feat.", "ft."],
@@ -41,6 +88,15 @@ _FALLBACK_DEFAULTS: dict[str, Any] = {
         "google_transliteration_enabled": True,
         "auto_adjust_key": True,
         "round_robin_enabled": False,
+        "replaygain_enabled": True,
+        "replaygain_mode": "track",
+        "volume_boost_db": 0,
+        "announcement_enabled": True,
+        "announcement_duration_ms": 5000,
+        "announcement_intro_mode": "smart",
+        "announcement_intro_threshold_sec": 10,
+        "announcement_show_singers": True,
+        "up_next_lead_seconds": 18,
     },
 }
 
@@ -74,7 +130,6 @@ def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any
 
 
 def get_default_settings() -> dict[str, Any]:
-    """Load predefined defaults from app/default_settings.json, merged over safe fallbacks."""
     path = _default_settings_file()
     try:
         stat = path.stat()
@@ -111,20 +166,73 @@ def get_ui_defaults() -> dict[str, Any]:
     return dict(defaults) if isinstance(defaults, dict) else copy.deepcopy(_FALLBACK_DEFAULTS["ui"])
 
 
+def get_ui_settings() -> dict[str, Any]:
+    ui = _read_settings().get("ui")
+    return copy.deepcopy(ui) if isinstance(ui, dict) else get_ui_defaults()
+
+
+def sanitize_ui_patch(patch: dict[str, Any]) -> dict[str, Any]:
+    cleaned: dict[str, Any] = {}
+    if "lyrics_color_mode" in patch and patch["lyrics_color_mode"] in ("white", "automatic", "custom", "singer"):
+        cleaned["lyrics_color_mode"] = patch["lyrics_color_mode"]
+    if (
+        "lyrics_custom_colors" in patch
+        and isinstance(patch["lyrics_custom_colors"], list)
+        and len(patch["lyrics_custom_colors"]) == 2
+        and all(isinstance(c, str) and len(c) == 7 and c.startswith("#") for c in patch["lyrics_custom_colors"])
+    ):
+        cleaned["lyrics_custom_colors"] = list(patch["lyrics_custom_colors"])
+    if "lyrics_scale" in patch and isinstance(patch["lyrics_scale"], (int, float)):
+        cleaned["lyrics_scale"] = round(max(0.6, min(2.0, float(patch["lyrics_scale"]))), 2)
+    if "mini_lyrics_scale" in patch and isinstance(patch["mini_lyrics_scale"], (int, float)):
+        cleaned["mini_lyrics_scale"] = round(max(0.6, min(2.0, float(patch["mini_lyrics_scale"]))), 2)
+    if "lyrics_display_mode" in patch and patch["lyrics_display_mode"] in ("original", "transliteration"):
+        cleaned["lyrics_display_mode"] = patch["lyrics_display_mode"]
+    for bool_key in (
+        "google_transliteration_enabled",
+        "auto_adjust_key",
+        "round_robin_enabled",
+        "replaygain_enabled",
+        "announcement_enabled",
+        "announcement_show_singers",
+    ):
+        if bool_key in patch and isinstance(patch[bool_key], bool):
+            cleaned[bool_key] = patch[bool_key]
+    if "replaygain_mode" in patch and patch["replaygain_mode"] in ("track", "album"):
+        cleaned["replaygain_mode"] = patch["replaygain_mode"]
+    if "volume_boost_db" in patch and isinstance(patch["volume_boost_db"], (int, float)):
+        cleaned["volume_boost_db"] = round(max(0.0, min(6.0, float(patch["volume_boost_db"]))), 1)
+    if "announcement_duration_ms" in patch and isinstance(patch["announcement_duration_ms"], (int, float)):
+        cleaned["announcement_duration_ms"] = int(max(1500, min(12000, round(float(patch["announcement_duration_ms"])))))
+    if "announcement_intro_mode" in patch and patch["announcement_intro_mode"] in ("smart", "immediate", "wait"):
+        cleaned["announcement_intro_mode"] = patch["announcement_intro_mode"]
+    if "announcement_intro_threshold_sec" in patch and isinstance(patch["announcement_intro_threshold_sec"], (int, float)):
+        cleaned["announcement_intro_threshold_sec"] = int(max(3, min(30, round(float(patch["announcement_intro_threshold_sec"])))))
+    if "up_next_lead_seconds" in patch and isinstance(patch["up_next_lead_seconds"], (int, float)):
+        cleaned["up_next_lead_seconds"] = int(max(0, min(45, round(float(patch["up_next_lead_seconds"])))))
+    return cleaned
+
+
+def update_ui_settings(patch: dict[str, Any]) -> dict[str, Any]:
+    cleaned = sanitize_ui_patch(patch)
+    if not cleaned:
+        return get_ui_settings()
+    settings = dict(_read_user_settings())
+    current_ui = settings.get("ui")
+    merged_ui = dict(current_ui) if isinstance(current_ui, dict) else {}
+    merged_ui.update(cleaned)
+    settings["ui"] = merged_ui
+    _write_settings(settings)
+    return get_ui_settings()
+
+
 def suggested_output_dir() -> Path:
-    """A sensible per-user default for processed songs, shown in setup and as a placeholder."""
     return Path.home() / "Music" / "Kanta"
 
 
 def is_output_configured() -> bool:
-    """True once the user (or setup) has explicitly chosen where processed songs live."""
     settings = _read_user_settings()
     return bool(settings.get("default_output_dir") or settings.get("output_dir"))
-
-
-def warm_up_devices() -> None:
-    """Probe GPUs in the background; importing torch can take many seconds on first use."""
-    threading.Thread(target=device_availability, name="device-probe", daemon=True).start()
 
 
 def get_output_dir() -> Path:
@@ -132,7 +240,6 @@ def get_output_dir() -> Path:
 
 
 def _derived(key: str, factory):
-    """Memoize values derived from the current settings file contents."""
     settings = _read_settings()
     with _cache_lock:
         derived = _cache["derived"]
@@ -148,8 +255,6 @@ def get_default_output_dir() -> Path:
         return output_dir.resolve()
 
     output_dir = _derived("default_dir", build)
-    # Only create the folder when its parent exists: a missing parent usually means an
-    # unplugged drive, and creating the path would write onto the system disk instead.
     if not storage.is_available(output_dir) and storage.is_available(output_dir.parent):
         try:
             output_dir.mkdir(exist_ok=True)
@@ -177,6 +282,26 @@ def get_output_dirs() -> list[Path]:
     return [default_dir, *(path for path in normalized if path != default_dir)]
 
 
+def get_midi_library_dir() -> Path:
+    """Dedicated folder for standalone MIDI/KAR songs that do not have matching studio audio yet."""
+    def build(settings: dict[str, Any]) -> Path:
+        configured_path = settings.get("midi_library_dir")
+        midi_dir = (
+            Path(configured_path).expanduser()
+            if isinstance(configured_path, str) and configured_path.strip()
+            else DEFAULT_MIDI_LIBRARY_DIR
+        )
+        return midi_dir.resolve()
+
+    midi_dir = _derived("midi_library_dir", build)
+    if not storage.is_available(midi_dir) and storage.is_available(midi_dir.parent):
+        try:
+            midi_dir.mkdir(exist_ok=True)
+        except OSError:
+            pass
+    return midi_dir
+
+
 def get_model_dir() -> Path:
     def build(settings: dict[str, Any]) -> Path:
         configured_path = settings.get("model_dir")
@@ -187,7 +312,6 @@ def get_model_dir() -> Path:
 
 
 def get_settings_version() -> int:
-    """Changes whenever settings.json or default_settings.json content changes."""
     _read_settings()
     with _cache_lock:
         return _cache["version"] if "version" in _cache else 0
@@ -200,7 +324,105 @@ def get_output_mode() -> str:
 
 def get_output_quality() -> str:
     value = _read_settings().get("output_quality")
-    return value if value in OUTPUT_QUALITIES else "standard"
+    return value if value in OUTPUT_QUALITIES else "opus_high"
+
+
+def get_separation_quality() -> str:
+    value = _read_settings().get("separation_quality")
+    return value if value in SEPARATION_QUALITIES else "balanced"
+
+
+def get_analysis_karaoke_split() -> bool:
+    return _read_settings().get("analysis_karaoke_split") is not False
+
+
+def get_vocal_model() -> str:
+    value = _read_settings().get("vocal_model")
+    if isinstance(value, str) and value.strip() and "/" not in value and "\\" not in value:
+        return value.strip()
+    return DEFAULT_VOCAL_MODEL
+
+
+def get_karaoke_model() -> str:
+    value = _read_settings().get("karaoke_model")
+    if isinstance(value, str) and value.strip() and "/" not in value and "\\" not in value:
+        return value.strip()
+    return DEFAULT_KARAOKE_MODEL
+
+
+def get_inference_device() -> str:
+    value = _read_settings().get("inference_device")
+    return value if value in INFERENCE_DEVICES else default_inference_device()
+
+
+def resolve_primary_separation(
+    device: str | None = None,
+    separation_quality: str | None = None,
+) -> dict[str, Any]:
+    return _resolve_primary_separation(
+        device or get_inference_device(),
+        separation_quality or get_separation_quality(),
+        get_vocal_model(),
+    )
+
+
+def resolve_vocal_model(
+    device: str | None = None,
+    separation_quality: str | None = None,
+) -> str:
+    return _resolve_vocal_model(
+        device or get_inference_device(),
+        separation_quality or get_separation_quality(),
+        get_vocal_model(),
+    )
+
+
+def resolve_karaoke_split_model(
+    device: str | None = None,
+    separation_quality: str | None = None,
+) -> str:
+    return _resolve_karaoke_split_model(
+        device or get_inference_device(),
+        separation_quality or get_separation_quality(),
+        get_karaoke_model(),
+    )
+
+
+def resolve_demucs_model(separation_quality: str | None = None) -> str:
+    return _resolve_demucs_model(separation_quality or get_separation_quality())
+
+
+def list_separation_qualities(device: str | None = None) -> list[dict[str, Any]]:
+    active_device = device if device in INFERENCE_DEVICES else get_inference_device()
+    return _list_separation_qualities(active_device)
+
+
+def list_vocal_models(
+    device: str | None = None,
+    separation_quality: str | None = None,
+) -> list[dict[str, Any]]:
+    active_device = device if device in INFERENCE_DEVICES else get_inference_device()
+    quality = separation_quality if separation_quality in SEPARATION_QUALITIES else get_separation_quality()
+    return _list_vocal_models(get_model_dir(), active_device, quality)
+
+
+def list_karaoke_models(
+    device: str | None = None,
+    separation_quality: str | None = None,
+) -> list[dict[str, Any]]:
+    active_device = device if device in INFERENCE_DEVICES else get_inference_device()
+    quality = separation_quality if separation_quality in SEPARATION_QUALITIES else get_separation_quality()
+    return _list_karaoke_models(get_model_dir(), active_device, quality)
+
+
+def list_all_models() -> dict[str, Any]:
+    return _list_all_models(
+        get_model_dir(),
+        get_inference_device(),
+        get_separation_quality(),
+        get_vocal_model(),
+        get_karaoke_model(),
+    )
 
 
 def get_keep_original() -> bool:
@@ -229,53 +451,15 @@ def get_genre_delimiters() -> list[str]:
 
 
 def audio_extension(quality: str | None = None) -> str:
-    return ".flac" if (quality or get_output_quality()) == "high" else ".mp3"
-
-
-def device_availability() -> dict[str, bool]:
-    with _cache_lock:
-        cached = _cache.get("devices")
-        if cached is not None:
-            return cached
-    cuda = vulkan = mps = directml = False
-    try:
-        import torch
-
-        cuda = bool(torch.cuda.is_available())
-        vulkan_check = getattr(torch, "is_vulkan_available", None)
-        vulkan = bool(vulkan_check()) if callable(vulkan_check) else False
-        mps_backend = getattr(torch.backends, "mps", None)
-        mps = bool(mps_backend and mps_backend.is_available())
-    except Exception:
-        pass
-    try:
-        import onnxruntime
-
-        directml = "DmlExecutionProvider" in onnxruntime.get_available_providers()
-    except Exception:
-        pass
-    result = {
-        "cuda": cuda,
-        "mps": mps and sys.platform == "darwin",
-        "directml": directml and sys.platform == "win32",
-        "vulkan": vulkan,
-        "cpu": True,
-    }
-    with _cache_lock:
-        _cache["devices"] = result
-    return result
-
-
-def default_inference_device() -> str:
-    availability = device_availability()
-    for device in ("cuda", "mps", "directml", "vulkan", "cpu"):
-        if availability.get(device):
-            return device
-    return "cpu"
+    resolved = quality or get_output_quality()
+    if resolved == "high":
+        return ".flac"
+    if resolved in ("opus_high", "opus_compact"):
+        return ".opus"
+    return ".mp3"
 
 
 def get_lyrics_providers() -> dict[str, bool]:
-    """Enabled flag per lyrics provider id; providers not mentioned default to enabled."""
     from app.services.lyrics_providers import PROVIDER_IDS
 
     stored = _read_settings().get("lyrics_providers")
@@ -284,7 +468,6 @@ def get_lyrics_providers() -> dict[str, bool]:
 
 
 def get_lyrics_provider_order() -> list[str]:
-    """Provider ids in lookup priority; unknown ids are dropped and new providers keep their default slot."""
     from app.services.lyrics_providers import PROVIDER_IDS
 
     stored = _read_settings().get("lyrics_provider_order")
@@ -358,11 +541,6 @@ def update_lyrics_settings(
     return settings
 
 
-def get_inference_device() -> str:
-    value = _read_settings().get("inference_device")
-    return value if value in INFERENCE_DEVICES else default_inference_device()
-
-
 def get_developer_mode() -> bool:
     return _read_settings().get("developer_mode") is True
 
@@ -382,30 +560,79 @@ def _find_child_dir_ci(parent: Path, name: str) -> Path | None:
 
 
 def find_song_directory(artist: str, album: str, title: str) -> tuple[Path, Path, int] | None:
-    """Locate a song folder across all configured roots (exact match first, then case-insensitive)."""
-    roots = get_output_dirs()
-    for index, output_root in enumerate(roots):
-        if not storage.is_available(output_root):
-            continue
-        song_dir = (output_root / artist / album / title).resolve()
-        if song_dir.is_relative_to(output_root) and song_dir.is_dir():
-            return song_dir, output_root, index
+    """
+    Locate a song folder across studio audio roots (0..N) and the standalone MIDI root (-1).
+    Checks kanta.db first in O(1), then falls back to exact and case-insensitive filesystem lookup
+    covering both bucketed (midi_root/<bucket>/artist/album/title) and legacy flat MIDI layouts.
+    """
+    studio_roots = get_output_dirs()
+    midi_root = get_midi_library_dir()
+    search_roots: list[tuple[int, Path]] = [(i, root) for i, root in enumerate(studio_roots)]
+    if midi_root not in studio_roots:
+        search_roots.append((MIDI_ROOT_INDEX, midi_root))
 
-    for index, output_root in enumerate(roots):
+    active_by_str: dict[str, tuple[int, Path]] = {}
+    for index, output_root in search_roots:
+        if storage.is_available(output_root):
+            resolved_root = output_root.resolve()
+            active_by_str[str(resolved_root)] = (index, resolved_root)
+
+    # 1. Fast O(1) SQLite index lookup (handles bucketed & legacy MIDI folders instantly).
+    try:
+        from app.services import library_db
+
+        db_hit = library_db.find_path_by_key(artist, album, title)
+        if db_hit is not None:
+            song_path, hit_root, _ = db_hit
+            active = active_by_str.get(str(hit_root.resolve()))
+            if active is not None and song_path.is_relative_to(active[1]) and song_path.is_dir():
+                return song_path, active[1], active[0]
+    except Exception:
+        pass
+
+    from app.services.library_record import midi_bucket_name
+
+    # 2. Exact filesystem lookup (studio roots + bucketed & flat standalone MIDI root).
+    for index, output_root in search_roots:
         if not storage.is_available(output_root):
             continue
-        artist_dir = _find_child_dir_ci(output_root, artist)
-        if artist_dir is None:
+        candidates = (
+            [
+                output_root / midi_bucket_name(artist, title) / artist / album / title,
+                output_root / artist / album / title,
+            ]
+            if index == MIDI_ROOT_INDEX
+            else [output_root / artist / album / title]
+        )
+        for cand in candidates:
+            song_dir = cand.resolve()
+            if song_dir.is_relative_to(output_root) and song_dir.is_dir():
+                return song_dir, output_root, index
+
+    # 3. Case-insensitive fallback.
+    for index, output_root in search_roots:
+        if not storage.is_available(output_root):
             continue
-        album_dir = _find_child_dir_ci(artist_dir, album)
-        if album_dir is None:
-            continue
-        song_dir_raw = _find_child_dir_ci(album_dir, title)
-        if song_dir_raw is None:
-            continue
-        song_dir = song_dir_raw.resolve()
-        if song_dir.is_relative_to(output_root) and song_dir.is_dir():
-            return song_dir, output_root, index
+        bases = (
+            [output_root / midi_bucket_name(artist, title), output_root]
+            if index == MIDI_ROOT_INDEX
+            else [output_root]
+        )
+        for base in bases:
+            if not base.is_dir():
+                continue
+            artist_dir = _find_child_dir_ci(base, artist)
+            if artist_dir is None:
+                continue
+            album_dir = _find_child_dir_ci(artist_dir, album)
+            if album_dir is None:
+                continue
+            song_dir_raw = _find_child_dir_ci(album_dir, title)
+            if song_dir_raw is None:
+                continue
+            song_dir = song_dir_raw.resolve()
+            if song_dir.is_relative_to(output_root) and song_dir.is_dir():
+                return song_dir, output_root, index
     return None
 
 
@@ -419,11 +646,10 @@ def set_output_dir(path_value: str) -> Path:
 
 
 def reset_to_defaults(*, keep_folders: bool = True, keep_keys: bool = True) -> dict[str, Any]:
-    """Reset user preferences back to app/default_settings.json while optionally keeping folders/keys."""
     current = _read_user_settings()
     preserved: dict[str, Any] = {}
     if keep_folders:
-        for key in ("output_dir", "output_dirs", "default_output_dir", "model_dir"):
+        for key in ("output_dir", "output_dirs", "default_output_dir", "midi_library_dir", "model_dir"):
             if key in current and current[key]:
                 preserved[key] = current[key]
     if keep_keys:
@@ -440,16 +666,34 @@ def update_settings(
     model_dir: str,
     output_mode: str | None = None,
     output_quality: str | None = None,
+    separation_quality: str | None = None,
+    vocal_model: str | None = None,
+    karaoke_model: str | None = None,
     inference_device: str | None = None,
+    analysis_karaoke_split: bool | None = None,
     developer_mode: bool | None = None,
     keep_original: bool | None = None,
     artist_delimiters: list[str] | None = None,
     genre_delimiters: list[str] | None = None,
+    midi_library_dir: str | None = None,
+    ui: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     if output_mode is not None and output_mode not in OUTPUT_MODES:
         raise ValueError(f"output_mode must be one of: {', '.join(OUTPUT_MODES)}")
     if output_quality is not None and output_quality not in OUTPUT_QUALITIES:
         raise ValueError(f"output_quality must be one of: {', '.join(OUTPUT_QUALITIES)}")
+    if separation_quality is not None and separation_quality not in SEPARATION_QUALITIES:
+        raise ValueError(f"separation_quality must be one of: {', '.join(SEPARATION_QUALITIES)}")
+    if vocal_model is not None:
+        cleaned_model = vocal_model.strip()
+        if not cleaned_model or "/" in cleaned_model or "\\" in cleaned_model or len(cleaned_model) > 200:
+            raise ValueError("vocal_model must be a valid model identifier")
+        vocal_model = cleaned_model
+    if karaoke_model is not None:
+        cleaned_karaoke = karaoke_model.strip()
+        if not cleaned_karaoke or "/" in cleaned_karaoke or "\\" in cleaned_karaoke or len(cleaned_karaoke) > 200:
+            raise ValueError("karaoke_model must be a valid model identifier")
+        karaoke_model = cleaned_karaoke
     if inference_device is not None and inference_device not in INFERENCE_DEVICES:
         raise ValueError(f"inference_device must be one of: {', '.join(INFERENCE_DEVICES)}")
     if inference_device is not None and not device_availability().get(inference_device):
@@ -470,7 +714,6 @@ def update_settings(
         if not value.strip():
             continue
         path = Path(value).expanduser().resolve()
-        # Folders already configured may be on an unplugged drive; keep them untouched.
         if str(path) not in known:
             storage.prepare_output_dir(path)
         if str(path) not in normalized_dirs:
@@ -482,13 +725,33 @@ def update_settings(
     if str(default_path) not in normalized_dirs:
         raise ValueError("The default folder must be included in processed files folders")
 
+    current_model_dir = get_model_dir()
     model_path = Path(model_dir).expanduser().resolve()
-    try:
-        model_path.mkdir(parents=True, exist_ok=True)
-    except OSError as exc:
-        raise ValueError(f"Could not use models folder '{model_path}': {exc.strerror or exc}") from exc
+    if model_path != current_model_dir:
+        try:
+            model_path.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise ValueError(f"Could not use models folder '{model_path}': {exc.strerror or exc}") from exc
+
+    resolved_midi_dir: str | None = None
+    clear_midi_dir = False
+    if midi_library_dir is not None:
+        cleaned_midi = midi_library_dir.strip()
+        if cleaned_midi:
+            midi_path = Path(cleaned_midi).expanduser().resolve()
+            if midi_path != get_midi_library_dir():
+                try:
+                    midi_path.mkdir(parents=True, exist_ok=True)
+                except OSError as exc:
+                    raise ValueError(
+                        f"Could not use standalone MIDI folder '{midi_path}': {exc.strerror or exc}"
+                    ) from exc
+            resolved_midi_dir = str(midi_path)
+        else:
+            clear_midi_dir = True
 
     settings = dict(_read_user_settings())
+    settings.pop("melody_model", None)
     settings.update(
         {
             "output_dir": str(default_path),
@@ -497,10 +760,19 @@ def update_settings(
             "model_dir": str(model_path),
         }
     )
+    if clear_midi_dir:
+        settings.pop("midi_library_dir", None)
+    elif resolved_midi_dir is not None:
+        settings["midi_library_dir"] = resolved_midi_dir
+
     for key, value in (
         ("output_mode", output_mode),
         ("output_quality", output_quality),
+        ("separation_quality", separation_quality),
+        ("vocal_model", vocal_model),
+        ("karaoke_model", karaoke_model),
         ("inference_device", inference_device),
+        ("analysis_karaoke_split", analysis_karaoke_split),
         ("developer_mode", developer_mode),
         ("keep_original", keep_original),
         ("artist_delimiters", artist_delimiters),
@@ -508,12 +780,26 @@ def update_settings(
     ):
         if value is not None:
             settings[key] = value
+    if ui is not None:
+        cleaned_ui = sanitize_ui_patch(ui)
+        if cleaned_ui:
+            existing_ui = settings.get("ui")
+            merged_ui = dict(existing_ui) if isinstance(existing_ui, dict) else {}
+            merged_ui.update(cleaned_ui)
+            settings["ui"] = merged_ui
     _write_settings(settings)
     return settings
 
 
+def read_raw_user_settings() -> dict[str, Any]:
+    return dict(_read_user_settings())
+
+
+def write_raw_user_settings(settings: dict[str, Any]) -> None:
+    _write_settings(settings)
+
+
 def _read_user_settings() -> dict[str, Any]:
-    """Read raw user overrides from settings.json without merging defaults."""
     try:
         with SETTINGS_FILE.open(encoding="utf-8") as settings_file:
             loaded = json.load(settings_file)
@@ -558,4 +844,4 @@ def _read_settings() -> dict[str, Any]:
 def _write_settings(settings: dict[str, Any]) -> None:
     atomic_write_json(SETTINGS_FILE, settings)
     with _cache_lock:
-        _cache["sig"] = None  # force re-read (mtime granularity safe)
+        _cache["sig"] = None

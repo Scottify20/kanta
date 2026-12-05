@@ -1,8 +1,10 @@
 @if (visible()) {
   <div
+    #positionerEl
     class="mini-lyrics-positioner"
     [class.is-minimized]="minimized()"
-    [class.is-interacting]="window.interacting() || instantPosition()"
+    [class.is-interacting]="window.interacting() || morphing()"
+    [class.is-morphing]="morphing()"
     [style.transform]="transformStyle()"
     [style.width.px]="minimized() ? null : displayFrame().width"
     [style.height.px]="displayFrame().height"
@@ -13,6 +15,7 @@
       [class.minimized]="minimized()"
       [class.is-interacting]="window.interacting()"
       [class.is-resizing]="window.resizing()"
+      [class.is-morphing]="morphing()"
       [class.is-paused]="!audio.isPlaying() && !audio.transitioning()"
       aria-label="Mini lyrics player"
     >
@@ -229,11 +232,11 @@
       </header>
 
       @if (!minimized()) {
-        <div class="mini-content">
+        <div #contentEl class="mini-content">
           <div
             class="mini-stage-wrap"
-            [style.width.px]="window.frozenStageSize()?.width ?? null"
-            [style.height.px]="window.frozenStageSize()?.height ?? null"
+            [style.width.px]="stageSize()?.width ?? null"
+            [style.height.px]="stageSize()?.height ?? null"
           >
             @if (lyrics.lyrics()?.length) {
               <app-lyrics-stage
@@ -242,17 +245,17 @@
                 [songKey]="key()"
                 [lyrics]="lyrics.lyrics()"
                 [currentTime]="time()"
-                [playing]="audio.isPlaying() && !window.resizing()"
+                [playing]="audio.isPlaying() && !window.resizing() && !morphing()"
                 [effectiveSemitones]="audio.effectiveSemitones()"
               />
             } @else {
               <p class="empty-lyrics">
-                {{ lyrics.isLoading() || audio.transitioning() ? 'Loading lyrics…' : 'Instrumental · No synced lyrics' }}
+                {{ lyrics.isLoading() || audio.transitioning() ? 'Loading lyrics…' : 'No lyrics available' }}
               </p>
             }
           </div>
 
-          @if (!audio.isPlaying() && !audio.transitioning() && canResume() && !window.resizing()) {
+          @if (!audio.isPlaying() && !audio.transitioning() && canResume() && !window.resizing() && !morphing()) {
             <button
               type="button"
               class="paused-pill"

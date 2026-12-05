@@ -92,6 +92,50 @@
   }
 }
 
+::ng-deep .kanta-search-pane {
+  .search-source-pills {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.22rem;
+    padding: 0.14rem;
+    border-radius: 99rem;
+    background: rgba(255, 255, 255, 0.08);
+
+    button {
+      padding: 0.16rem 0.56rem;
+      border: 0;
+      border-radius: 99rem;
+      background: transparent;
+      color: rgba(255, 255, 255, 0.65);
+      font: inherit;
+      font-size: 0.7rem;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      cursor: pointer;
+      transition: background-color 140ms ease, color 140ms ease;
+
+      &:hover {
+        color: #fff;
+      }
+
+      &.active {
+        color: #fff;
+        background: rgba(255, 255, 255, 0.2);
+      }
+    }
+  }
+
+  .kind-badge.is-midi {
+    background: rgba(245, 194, 107, 0.22);
+    color: #fde68a;
+  }
+
+  .kind-badge.is-hybrid {
+    background: rgba(45, 212, 191, 0.2);
+    color: #99f6e4;
+  }
+}
+
 @media (max-width: 780px) {
   .search-shortcut {
     display: none;

@@ -1,12 +1,68 @@
-<section class="gain-panel">
-  <header class="panel-heading"><div><p class="eyebrow">LOUDNESS NORMALIZATION</p><h3>ReplayGain</h3></div>
-    <button type="button" class="analyze-button" (click)="analyze()" [disabled]="analyzing()"><svg lucideWandSparkles [size]="16"></svg>{{ analyzing() ? 'Analyzing…' : 'Analyze' }}</button>
+<section class="group">
+  <header class="group-head">
+    <svg lucideVolume2 [size]="15" aria-hidden="true"></svg>
+    <h3>ReplayGain</h3>
+    <app-info-tip text="Measures integrated LUFS loudness (target -18 LUFS) and true peak for automatic volume leveling." />
+    <button
+      type="button"
+      class="head-action-btn"
+      [disabled]="analyzing()"
+      (click)="analyze()"
+    >
+      <svg lucideWandSparkles [size]="13" aria-hidden="true"></svg>
+      <span>{{ analyzing() ? 'Measuring…' : 'Analyze' }}</span>
+    </button>
   </header>
-  <p class="description">Set loudness and peak tags for track or album playback. Analyze measures this track; album values can be entered manually.</p>
-  <div class="gain-grid">
-    <fieldset><legend>Track</legend><label>Gain<input name="trackGain" [ngModel]="values().replaygain_track_gain" (ngModelChange)="set('replaygain_track_gain', $event)" placeholder="e.g. -6.00 dB" /></label><label>Peak<input name="trackPeak" [ngModel]="values().replaygain_track_peak" (ngModelChange)="set('replaygain_track_peak', $event)" placeholder="e.g. 0.891251" /></label></fieldset>
-    <fieldset><legend>Album</legend><label>Gain<input name="albumGain" [ngModel]="values().replaygain_album_gain" (ngModelChange)="set('replaygain_album_gain', $event)" placeholder="e.g. -5.00 dB" /></label><label>Peak<input name="albumPeak" [ngModel]="values().replaygain_album_peak" (ngModelChange)="set('replaygain_album_peak', $event)" placeholder="e.g. 0.934172" /></label></fieldset>
+
+  <div class="group-card">
+    <div class="gain-grid">
+      <div class="gain-col">
+        <span class="col-label">Track</span>
+        <label class="field">
+          <span>Gain (dB)</span>
+          <input
+            name="trackGain"
+            placeholder="e.g. -6.00"
+            [ngModel]="values().replaygain_track_gain"
+            (ngModelChange)="set('replaygain_track_gain', $event)"
+          />
+        </label>
+        <label class="field">
+          <span>Peak</span>
+          <input
+            name="trackPeak"
+            placeholder="e.g. 0.891251"
+            [ngModel]="values().replaygain_track_peak"
+            (ngModelChange)="set('replaygain_track_peak', $event)"
+          />
+        </label>
+      </div>
+
+      <div class="gain-col">
+        <span class="col-label">Album</span>
+        <label class="field">
+          <span>Gain (dB)</span>
+          <input
+            name="albumGain"
+            placeholder="e.g. -5.00"
+            [ngModel]="values().replaygain_album_gain"
+            (ngModelChange)="set('replaygain_album_gain', $event)"
+          />
+        </label>
+        <label class="field">
+          <span>Peak</span>
+          <input
+            name="albumPeak"
+            placeholder="e.g. 0.934172"
+            [ngModel]="values().replaygain_album_peak"
+            (ngModelChange)="set('replaygain_album_peak', $event)"
+          />
+        </label>
+      </div>
+    </div>
+
+    @if (error()) {
+      <p class="panel-error" role="alert">{{ error() }}</p>
+    }
   </div>
-  @if (analyzing()) { <p class="status-note">Analyzing audio… this may take a moment.</p> }
-  @if (error()) { <p class="panel-error" role="alert">{{ error() }}</p> }
 </section>

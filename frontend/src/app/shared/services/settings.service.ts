@@ -1,97 +1,46 @@
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { Injectable, inject, signal } from '@angular/core';
-import { Observable, firstValueFrom } from 'rxjs';
+import { Observable, firstValueFrom, tap } from 'rxjs';
 import { API_URL } from '../../app.config';
-import { DEFAULT_ARTIST_DELIMITER_LIST, DEFAULT_GENRE_DELIMITER_LIST } from '../util/metadata-delimiters';
+import type { UserProfile } from './party-session.models';
+import {
+  DEFAULT_ARTIST_DELIMITER_LIST,
+  DEFAULT_GENRE_DELIMITER_LIST,
+} from '../util/metadata-delimiters';
+import type {
+  AppSettings,
+  BackupCategory,
+  BackupEnvelope,
+  BackupImportResult,
+  BackupInspectResult,
+  BrowseFoldersResponse,
+  DeviceId,
+  InferenceDevice,
+  LyricsSettings,
+  LyricsTransliterationResponse,
+  ModelTaskStatus,
+  ModelsInventoryResponse,
+  SeparationQuality,
+  SeparationQualityOption,
+  SettingsPatchPayload,
+  StorageDevice,
+  UiDefaults,
+  VocalModelInfo,
+} from './settings.models';
 
-export type DeviceId = 'cuda' | 'mps' | 'directml' | 'vulkan' | 'cpu';
-
-export interface UiDefaults {
-  lyrics_color_mode?: 'white' | 'automatic' | 'custom' | 'singer';
-  lyrics_custom_colors?: [string, string];
-  lyrics_scale?: number;
-  mini_lyrics_scale?: number;
-  lyrics_display_mode?: 'original' | 'transliteration';
-  google_transliteration_enabled?: boolean;
-  auto_adjust_key?: boolean;
-  round_robin_enabled?: boolean;
-}
-
-export interface AppSettings {
-  output_dir: string;
-  output_dirs: string[];
-  default_output_dir: string;
-  model_dir: string;
-  output_mode: 'basic' | 'full';
-  output_quality: 'high' | 'standard' | 'low';
-  inference_device: DeviceId;
-  keep_original: boolean;
-  artist_delimiters: string[];
-  genre_delimiters: string[];
-  developer_mode?: boolean;
-  ui_defaults?: UiDefaults;
-  output_dirs_status?: OutputDirectoryStatus[];
-  suggested_output_dir?: string;
-}
-
-export interface LyricsProviderInfo {
-  id: string;
-  label: string;
-  description: string;
-  word_level: boolean;
-  enabled: boolean;
-  key_required: boolean;
-  key_url: string | null;
-  key_fields: { id: string; label: string; secret: boolean; value: string }[];
-}
-
-export interface LyricsSettings {
-  providers: LyricsProviderInfo[];
-  auto_fetch: boolean;
-}
-
-export interface LyricsTransliterationResponse {
-  transliterations: (string | null)[];
-}
-
-export interface OutputDirectoryStatus {
-  path: string;
-  available: boolean;
-  writable: boolean;
-  free_bytes: number | null;
-}
-
-export interface StorageDevice {
-  id: string;
-  label: string;
-  path: string;
-  removable: boolean;
-  total_bytes: number | null;
-  free_bytes: number | null;
-  writable: boolean;
-  mounted: boolean;
-}
-
-export interface InferenceDevice {
-  id: DeviceId;
-  label: string;
-  available: boolean;
-}
-
-export interface BrowseFoldersResponse {
-  path: string;
-  parent: string | null;
-  dirs: string[];
-}
+export * from './settings.models';
 
 @Injectable({ providedIn: 'root' })
 export class SettingsService {
   private readonly http = inject(HttpClient);
   readonly artistDelimiters = signal(DEFAULT_ARTIST_DELIMITER_LIST);
   readonly genreDelimiters = signal(DEFAULT_GENRE_DELIMITER_LIST);
+  /** Reactive Developer Mode state (always defaults to false until loaded from backend). */
+  readonly developerMode = signal(false);
+  readonly uiSettings = signal<UiDefaults | null>(null);
   private uiDefaultsSeeded = false;
 
-  /** Seeds unset localStorage UI keys from backend/app/default_settings.json without overwriting user choices. */
+  /** Seeds unset localStorage UI keys from backend defaults without overwriting user choices. */
   applyUiDefaults(defaults?: UiDefaults): void {
     if (!defaults || this.uiDefaultsSeeded || typeof localStorage === 'undefined') return;
     this.uiDefaultsSeeded = true;
@@ -102,7 +51,11 @@ export class SettingsService {
       if (defaults.lyrics_color_mode && defaults.lyrics_custom_colors?.length === 2) {
         seed(
           'kanta.lyricsColors',
-          JSON.stringify({ version: 3, mode: defaults.lyrics_color_mode, custom: defaults.lyrics_custom_colors }),
+          JSON.stringify({
+            version: 3,
+            mode: defaults.lyrics_color_mode,
+            custom: defaults.lyrics_custom_colors,
+          }),
         );
       }
       if (typeof defaults.lyrics_scale === 'number') {
@@ -123,9 +76,32 @@ export class SettingsService {
       if (typeof defaults.round_robin_enabled === 'boolean') {
         seed('kanta.party.roundRobin', String(defaults.round_robin_enabled));
       }
+      if (typeof defaults.replaygain_enabled === 'boolean') {
+        seed('kanta.replayGain.enabled', String(defaults.replaygain_enabled));
+      }
+      if (defaults.replaygain_mode) {
+        seed('kanta.replayGain.mode', defaults.replaygain_mode);
+      }
+      if (typeof defaults.volume_boost_db === 'number') {
+        seed('kanta.volumeBoostDb', String(defaults.volume_boost_db));
+      }
     } catch {
       // Ignore unavailable storage.
     }
+  }
+
+  private syncLocalSignals(settings: AppSettings): void {
+    if (settings.artist_delimiters?.length) {
+      this.artistDelimiters.set(settings.artist_delimiters);
+    }
+    if (settings.genre_delimiters?.length) {
+      this.genreDelimiters.set(settings.genre_delimiters);
+    }
+    this.developerMode.set(settings.developer_mode === true);
+    if (settings.ui) {
+      this.uiSettings.set(settings.ui);
+    }
+    this.applyUiDefaults(settings.ui ?? settings.ui_defaults);
   }
 
   getLyricsSettings(): Observable<LyricsSettings> {
@@ -142,61 +118,163 @@ export class SettingsService {
   }
 
   transliterateLyrics(texts: string[]): Observable<LyricsTransliterationResponse> {
-    return this.http.post<LyricsTransliterationResponse>(`${API_URL}/api/lyrics/transliterate`, { texts });
+    return this.http.post<LyricsTransliterationResponse>(`${API_URL}/api/lyrics/transliterate`, {
+      texts,
+    });
+  }
+
+  getGoogleTranslateSettings(): Observable<{ api_key_configured: boolean }> {
+    return this.http.get<{ api_key_configured: boolean }>(`${API_URL}/api/settings/google-translate`);
+  }
+
+  updateGoogleTranslateApiKey(apiKey: string | null): Observable<{ api_key_configured: boolean }> {
+    return this.http.put<{ api_key_configured: boolean }>(`${API_URL}/api/settings/google-translate`, {
+      api_key: apiKey,
+    });
   }
 
   getSettings(): Observable<AppSettings> {
-    return this.http.get<AppSettings>(`${API_URL}/api/settings`);
+    return this.http
+      .get<AppSettings>(`${API_URL}/api/settings`)
+      .pipe(tap((settings) => this.syncLocalSignals(settings)));
   }
 
   getDefaults(): Observable<Record<string, unknown>> {
     return this.http.get<Record<string, unknown>>(`${API_URL}/api/settings/defaults`);
   }
 
-  resetSettings(options: { keep_folders?: boolean; keep_keys?: boolean } = {}): Observable<AppSettings> {
-    return this.http.post<AppSettings>(`${API_URL}/api/settings/reset`, {
-      keep_folders: options.keep_folders ?? true,
-      keep_keys: options.keep_keys ?? true,
-    });
+  getVocalModels(device?: DeviceId, quality?: SeparationQuality): Observable<VocalModelInfo[]> {
+    let params = new HttpParams();
+    if (device) params = params.set('device', device);
+    if (quality) params = params.set('quality', quality);
+    return this.http.get<VocalModelInfo[]>(`${API_URL}/api/settings/models`, { params });
   }
 
-  updateSettings(settings: Pick<
-    AppSettings,
-    | 'output_dirs'
-    | 'default_output_dir'
-    | 'model_dir'
-    | 'output_mode'
-    | 'output_quality'
-    | 'inference_device'
-    | 'keep_original'
-    | 'artist_delimiters'
-    | 'genre_delimiters'
-  >): Observable<AppSettings> {
-    return this.http.put<AppSettings>(`${API_URL}/api/settings`, settings);
+  getSeparationQualities(device?: DeviceId): Observable<SeparationQualityOption[]> {
+    const params = device ? new HttpParams().set('device', device) : undefined;
+    return this.http.get<SeparationQualityOption[]>(`${API_URL}/api/settings/qualities`, { params });
   }
 
-  // Partial update: the backend keeps whatever is not sent.
-  patchSettings(settings: Partial<Pick<
-    AppSettings,
-    'output_dirs' | 'default_output_dir' | 'model_dir' | 'output_mode' | 'output_quality' | 'inference_device' | 'developer_mode' | 'keep_original' | 'artist_delimiters' | 'genre_delimiters'
-  >>): Observable<AppSettings> {
-    return this.http.put<AppSettings>(`${API_URL}/api/settings`, settings);
+  getModelsInventory(): Observable<ModelsInventoryResponse> {
+    return this.http.get<ModelsInventoryResponse>(`${API_URL}/api/models`);
   }
 
-  // Native OS folder dialog: Tauri's dialog plugin in the desktop app, the backend host's dialog otherwise.
-  // Resolves to undefined when no native dialog is available so callers can fall back.
+  deleteModel(
+    modelId: string,
+  ): Observable<{ deleted: string; freed_bytes: number; removed_files: string[] }> {
+    return this.http.delete<{ deleted: string; freed_bytes: number; removed_files: string[] }>(
+      `${API_URL}/api/models/${encodeURIComponent(modelId)}`,
+    );
+  }
+
+  downloadModel(modelId: string): Observable<{ status: string; task_id?: string; model_id: string }> {
+    return this.http.post<{ status: string; task_id?: string; model_id: string }>(
+      `${API_URL}/api/models/${encodeURIComponent(modelId)}/download`,
+      {},
+    );
+  }
+
+  getModelTaskStatus(taskId: string): Observable<ModelTaskStatus> {
+    return this.http.get<ModelTaskStatus>(`${API_URL}/api/status/${encodeURIComponent(taskId)}`);
+  }
+
+  getUiSettings(): Observable<UiDefaults> {
+    return this.http
+      .get<UiDefaults>(`${API_URL}/api/settings/ui`)
+      .pipe(tap((ui) => this.uiSettings.set(ui)));
+  }
+
+  patchUiSettings(patch: UiDefaults): Observable<UiDefaults> {
+    return this.http
+      .patch<UiDefaults>(`${API_URL}/api/settings/ui`, patch)
+      .pipe(tap((ui) => this.uiSettings.set(ui)));
+  }
+
+  resetSettings(
+    options: { keep_folders?: boolean; keep_keys?: boolean; keep_profiles?: boolean } = {},
+  ): Observable<AppSettings> {
+    return this.http
+      .post<AppSettings>(`${API_URL}/api/settings/reset`, {
+        keep_folders: options.keep_folders ?? true,
+        keep_keys: options.keep_keys ?? true,
+        keep_profiles: options.keep_profiles ?? true,
+      })
+      .pipe(tap((settings) => this.syncLocalSignals(settings)));
+  }
+
+  exportBackup(options: {
+    categories?: BackupCategory[];
+    include_paths?: boolean;
+    include_keys?: boolean;
+  }): Observable<BackupEnvelope> {
+    return this.http.post<BackupEnvelope>(`${API_URL}/api/settings/backup/export`, options);
+  }
+
+  inspectBackup(payload: unknown): Observable<BackupInspectResult> {
+    return this.http.post<BackupInspectResult>(`${API_URL}/api/settings/backup/inspect`, payload);
+  }
+
+  importBackup(options: {
+    backup: unknown;
+    categories?: BackupCategory[];
+    merge_profiles?: boolean;
+    merge_playlists?: boolean;
+  }): Observable<BackupImportResult> {
+    return this.http
+      .post<BackupImportResult>(`${API_URL}/api/settings/backup/import`, options)
+      .pipe(tap((res) => this.syncLocalSignals(res.settings)));
+  }
+
+  updateSettings(settings: SettingsPatchPayload): Observable<AppSettings> {
+    return this.http
+      .put<AppSettings>(`${API_URL}/api/settings`, settings)
+      .pipe(tap((updated) => this.syncLocalSignals(updated)));
+  }
+
+  patchSettings(settings: SettingsPatchPayload): Observable<AppSettings> {
+    return this.updateSettings(settings);
+  }
+
+  getProfiles(): Observable<UserProfile[]> {
+    return this.http.get<UserProfile[]>(`${API_URL}/api/profiles`);
+  }
+
+  saveProfile(profile: UserProfile): Observable<UserProfile> {
+    return this.http.put<UserProfile>(
+      `${API_URL}/api/profiles/${encodeURIComponent(profile.id)}`,
+      profile,
+    );
+  }
+
+  deleteProfile(profileId: string): Observable<{ deleted: boolean; id: string }> {
+    return this.http.delete<{ deleted: boolean; id: string }>(
+      `${API_URL}/api/profiles/${encodeURIComponent(profileId)}`,
+    );
+  }
+
+  syncProfiles(profiles: UserProfile[], replace = false): Observable<UserProfile[]> {
+    return this.http.post<UserProfile[]>(`${API_URL}/api/profiles/sync`, { profiles, replace });
+  }
+
   async pickFolder(title: string, start = ''): Promise<string | null | undefined> {
     if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
       try {
         const { open } = await import('@tauri-apps/plugin-dialog');
-        const picked = await open({ directory: true, multiple: false, title, defaultPath: start || undefined });
+        const picked = await open({
+          directory: true,
+          multiple: false,
+          title,
+          defaultPath: start || undefined,
+        });
         return typeof picked === 'string' ? picked : null;
       } catch {
         return undefined;
       }
     }
     try {
-      const result = await firstValueFrom(this.http.post<{ path: string | null }>(`${API_URL}/api/fs/pick-folder`, { title, start }));
+      const result = await firstValueFrom(
+        this.http.post<{ path: string | null }>(`${API_URL}/api/fs/pick-folder`, { title, start }),
+      );
       return result.path;
     } catch {
       return undefined;

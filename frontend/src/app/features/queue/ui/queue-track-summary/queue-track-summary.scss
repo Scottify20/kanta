@@ -23,11 +23,18 @@
 
 .cover-placeholder {
   background: rgba(255, 255, 255, 0.1);
+
+  &.is-midi {
+    display: grid;
+    place-items: center;
+    background: linear-gradient(135deg, rgba(245, 194, 107, 0.22), rgba(56, 189, 248, 0.16));
+    color: rgba(254, 240, 199, 0.85);
+  }
 }
 
 .track-info {
   display: grid;
-  gap: 0.16rem;
+  gap: 0.14rem;
   min-width: 0;
   overflow: hidden;
 }
@@ -35,7 +42,7 @@
 .track-title-row {
   display: flex;
   align-items: center;
-  gap: 0.42rem;
+  gap: 0.38rem;
   min-width: 0;
 }
 
@@ -55,21 +62,142 @@
 .track-info small {
   overflow: hidden;
   color: rgba(255, 255, 255, 0.58);
-  font-size: 0.82rem;
+  font-size: 0.8rem;
   line-height: 1.25;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.track-info small.telemetry-line {
+  color: rgba(255, 255, 255, 0.48);
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.stage-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  flex-shrink: 0;
+  padding: 0.13rem 0.48rem;
+  border-radius: 99rem;
+  font-size: 0.64rem;
+  font-weight: 650;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+
+  &.tone-active {
+    background: rgba(56, 189, 248, 0.18);
+    color: #bae6fd;
+  }
+
+  &.tone-download {
+    background: rgba(167, 139, 250, 0.22);
+    color: #ddd6fe;
+  }
+
+  &.tone-loading {
+    background: rgba(229, 194, 96, 0.18);
+    color: #f6df9d;
+  }
+
+  &.tone-warn {
+    background: rgba(251, 191, 36, 0.16);
+    color: #fde68a;
+  }
+
+  &.tone-danger {
+    background: rgba(248, 113, 113, 0.2);
+    color: #fecaca;
+  }
+
+  &.tone-muted {
+    background: rgba(255, 255, 255, 0.1);
+    color: rgba(255, 255, 255, 0.62);
+  }
+}
+
+.stage-dot {
+  width: 0.36rem;
+  height: 0.36rem;
+  border-radius: 50%;
+  background: currentColor;
+  animation: kanta-stage-pulse 1.3s ease-in-out infinite;
+}
+
+@keyframes kanta-stage-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.1);
+  }
+}
+
+.row-progress-track {
+  position: relative;
+  height: 0.22rem;
+  margin-top: 0.2rem;
+  border-radius: 99rem;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.12);
+
+  &.is-paused .row-progress-fill {
+    background: rgba(255, 255, 255, 0.42);
+  }
+
+  &.is-cancelling .row-progress-fill {
+    background: linear-gradient(90deg, #f87171 0%, #fca5a5 100%);
+  }
+
+  &.is-downloading .row-progress-fill {
+    background: linear-gradient(90deg, #a78bfa 0%, #c4b5fd 100%);
+  }
+
+  &.is-indeterminate .row-progress-fill {
+    animation: kanta-indeterminate 1.35s ease-in-out infinite;
+  }
+}
+
+.row-progress-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #38bdf8 0%, #93c5fd 100%);
+  transition: width 260ms var(--ease-out);
+}
+
+@keyframes kanta-indeterminate {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(280%);
+  }
+}
+
 .lyrics-chip {
   display: inline-block;
   flex-shrink: 0;
-  padding: 0.14rem 0.48rem;
+  padding: 0.14rem 0.46rem;
   border-radius: 99rem;
-  font-size: 0.66rem;
+  font-size: 0.65rem;
   font-weight: 650;
   text-transform: uppercase;
   letter-spacing: 0.04em;
+
+  &.midi-only {
+    background: rgba(245, 194, 107, 0.22);
+    color: #fde68a;
+  }
+
+  &.midi-hybrid {
+    background: rgba(45, 212, 191, 0.2);
+    color: #99f6e4;
+  }
 
   &.level-word {
     background: rgba(167, 139, 250, 0.2);
@@ -79,6 +207,11 @@
   &.level-line {
     background: rgba(96, 165, 250, 0.2);
     color: #bfdbfe;
+  }
+
+  &.level-none {
+    background: rgba(255, 255, 255, 0.1);
+    color: rgba(255, 255, 255, 0.56);
   }
 
   &.duet {
@@ -92,4 +225,16 @@
   inset: 0;
   background: conic-gradient(transparent var(--progress), rgba(0, 0, 0, 0.72) var(--progress));
   pointer-events: none;
+
+  &.is-cancelling {
+    background: rgba(185, 28, 28, 0.45);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .row-progress-fill,
+  .stage-dot {
+    animation: none;
+    transition: none;
+  }
 }

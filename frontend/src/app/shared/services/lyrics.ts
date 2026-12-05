@@ -23,6 +23,13 @@ interface ItunesSearchResponse {
   }>;
 }
 
+function isTtmlSource(url: string, content: string): boolean {
+  const cleanPath = url.split(/[?#]/, 1)[0].toLowerCase();
+  if (cleanPath.endsWith('.ttml') || cleanPath.endsWith('.xml')) return true;
+  const trimmed = content.trimStart();
+  return trimmed.startsWith('<?xml') || trimmed.startsWith('<tt');
+}
+
 @Injectable({
   providedIn: 'root',
 })
@@ -94,9 +101,10 @@ export class LyricsService {
       }
       this.previewUrl.set(previewUrl);
 
-      if (result?.lyrics?.length) {
-        this.lyrics.set(result.lyrics);
-        this.lyricsLevel.set(this.classifyParsedLyrics(result.lyrics));
+      const cleaned = result?.lyrics?.length ? stripLyricMetadata(result.lyrics) : [];
+      if (cleaned.length) {
+        this.lyrics.set(cleaned);
+        this.lyricsLevel.set(this.classifyParsedLyrics(cleaned));
         return true;
       }
       if (!existingLyrics?.length) {
@@ -123,14 +131,20 @@ export class LyricsService {
     }
   }
 
-  async loadStoredLyrics(url: string, level?: LyricsLevel): Promise<boolean> {
+  async loadStoredLyrics(
+    url: string,
+    level?: LyricsLevel,
+    preserveExisting = false,
+  ): Promise<boolean> {
     this.requestController?.abort();
     const requestController = new AbortController();
     this.requestController = requestController;
-    this.isLoading.set(true);
     this.error.set(null);
-    this.lyrics.set(null);
-    this.lyricsLevel.set('none');
+    if (!preserveExisting) {
+      this.isLoading.set(true);
+      this.lyrics.set(null);
+      this.lyricsLevel.set('none');
+    }
 
     try {
       const response = await fetch(url, { signal: requestController.signal });
@@ -139,9 +153,11 @@ export class LyricsService {
       }
       const text = await response.text();
       if (this.requestController !== requestController) return false;
-      const lyrics = stripLyricMetadata(
-        url.toLowerCase().endsWith('.ttml') ? parseTTMLContent(text).lyrics : parseLRC(text, 0),
-      );
+
+      const parsedRaw = isTtmlSource(url, text)
+        ? parseTTMLContent(text).lyrics
+        : parseLRC(text, 0);
+      const lyrics = stripLyricMetadata(parsedRaw ?? []);
       this.lyrics.set(lyrics.length ? lyrics : null);
       this.lyricsLevel.set(lyrics.length ? (level ?? this.classifyParsedLyrics(lyrics)) : 'none');
       if (!lyrics.length) {
@@ -153,8 +169,10 @@ export class LyricsService {
         return false;
       }
       this.error.set(error instanceof Error ? error.message : 'Could not load stored lyrics.');
-      this.lyrics.set(null);
-      this.lyricsLevel.set('none');
+      if (!preserveExisting) {
+        this.lyrics.set(null);
+        this.lyricsLevel.set('none');
+      }
       return false;
     } finally {
       if (this.requestController === requestController) {

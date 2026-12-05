@@ -17,6 +17,48 @@
     ></div>
   }
 
+  <!-- Pinned Active Processing Section (isolated from the reorderable queue list) -->
+  @if (activeItems().length > 0) {
+    <section class="active-processing-block" aria-label="Currently processing">
+      <div class="processing-group-label">
+        <span>Processing now</span>
+      </div>
+
+      @for (item of activeItems(); track item.task_id) {
+        <div
+          [attr.data-task-id]="item.task_id"
+          class="active-processing-row"
+          [class.is-active]="item.status === 'processing'"
+          [class.is-cancelling]="item.status === 'cancelling'"
+          tabindex="0"
+          (contextmenu)="handleContextMenu(item, $event, activeActions)"
+        >
+          <app-queue-track-summary [item]="item" variant="processing" />
+          <app-queue-item-actions #activeActions
+            [item]="item"
+            queue="processing_queue"
+            [selectedCount]="0"
+            [selectedItems]="[]"
+            [isFirst]="true"
+            [isLast]="true"
+            [canBatchMoveUp]="false"
+            [canBatchMoveDown]="false"
+            (pause)="pause.emit(item)"
+            (resume)="resume.emit(item)"
+            (remove)="remove.emit(item)"
+          />
+        </div>
+      }
+    </section>
+  }
+
+  @if (activeItems().length > 0 && queuedItems().length > 0) {
+    <div class="processing-group-label queued-label">
+      <span>Queued</span>
+      <span class="group-count">{{ queuedItems().length }}</span>
+    </div>
+  }
+
   <div class="track-list-wrapper">
     <ol
       #trackListElement
@@ -36,17 +78,16 @@
           <span class="drop-icon" aria-hidden="true">
             <svg lucideFolderPlus [size]="20"></svg>
           </span>
-          <strong>Drop audio files or folders</strong>
-          <span>Click to browse tracks for stem separation and lyrics sync.</span>
+          <strong>Drop audio, MIDI/KAR, or folders</strong>
+          <span>Click to browse tracks for stem separation, instant MIDI import, and lyrics sync.</span>
         </li>
       }
 
-      @for (item of items(); track item.task_id; let i = $index) {
+      @for (item of queuedItems(); track item.task_id; let i = $index) {
         <li
           [attr.data-task-id]="item.task_id"
           class="queue-row"
           [class.is-selected]="isItemSelected(item)"
-          [class.is-active]="item.status === 'processing'"
           [class.is-paused]="item.status === 'paused'"
           [class.is-static]="!canDragProcessing(item)"
           [class.is-entering]="isUpload(item)"
@@ -64,8 +105,8 @@
             queue="processing_queue"
             [selectedCount]="isItemSelected(item) ? selectedTaskIds().size : 0"
             [selectedItems]="isItemSelected(item) ? selectedItems() : []"
-            [isFirst]="i === 0 || items()[i - 1]?.status !== 'pending'"
-            [isLast]="i === items().length - 1"
+            [isFirst]="i === 0"
+            [isLast]="i === queuedItems().length - 1"
             [canBatchMoveUp]="canMoveSelectedUp()"
             [canBatchMoveDown]="canMoveSelectedDown()"
             (moveUp)="moveItem(i, 'up')"

@@ -15,6 +15,7 @@ import {
   LucideListPlus,
   LucideMaximize2,
   LucideMinimize2,
+  LucideMusic,
   LucidePause,
   LucidePlay,
   LucideSkipBack,
@@ -22,7 +23,10 @@ import {
 } from '@lucide/angular';
 
 import { PlaylistPicker } from '../../../../shared/components/playlist-picker/playlist-picker';
-import { PopupHoverGroupService, PopupPanel } from '../../../../shared/components/popup-panel/popup-panel';
+import {
+  PopupHoverGroupService,
+  PopupPanel,
+} from '../../../../shared/components/popup-panel/popup-panel';
 import { Tooltip } from '../../../../shared/directives/tooltip';
 import { AudioPlayerService } from '../../../../shared/services/audio-player.service';
 import { PlaylistsService } from '../../../../shared/services/playlists.service';
@@ -30,6 +34,7 @@ import { NowPlayingControllerService } from '../../data-access/now-playing-contr
 import { KeyAdjustmentControl } from '../key-adjustment-control/key-adjustment-control';
 import { LyricsSizeControl } from '../lyrics-size-control/lyrics-size-control';
 import { LyricsTimingControl } from '../lyrics-timing-control/lyrics-timing-control';
+import { MicVoiceFxControl } from '../mic-voice-fx-control/mic-voice-fx-control';
 import { StemVolumeControl } from '../stem-volume-control/stem-volume-control';
 
 @Component({
@@ -41,6 +46,7 @@ import { StemVolumeControl } from '../stem-volume-control/stem-volume-control';
     Tooltip,
     LyricsSizeControl,
     LyricsTimingControl,
+    MicVoiceFxControl,
     StemVolumeControl,
     KeyAdjustmentControl,
     LucideSkipBack,
@@ -48,6 +54,7 @@ import { StemVolumeControl } from '../stem-volume-control/stem-volume-control';
     LucideListPlus,
     LucideMaximize2,
     LucideMinimize2,
+    LucideMusic,
     LucidePause,
     LucidePlay,
   ],
@@ -75,6 +82,18 @@ export class PlayerDock {
   readonly showRemainingTime = signal(false);
   readonly hoverRatio = signal<number | null>(null);
 
+  readonly isMidiMode = computed(() => this.controller.playbackMode() === 'midi');
+  readonly isMidiOnly = computed(() => this.controller.currentSong()?.is_midi_only === true);
+  readonly canSwitchPlaybackMode = this.controller.canSwitchPlaybackMode;
+  readonly switchingMode = computed(
+    () => this.controller.switchingMode() || this.audioPlayer.midiLoading(),
+  );
+  readonly lyricsTimingDisabled = computed(
+    () =>
+      !(this.controller.selectedManifest() && this.controller.lyricsService.lyrics()?.length) ||
+      (this.isMidiMode() && !!this.controller.selectedManifest()?.midi_lyrics_url),
+  );
+
   private resumeAfterSeek = false;
   private seekPointerId: number | null = null;
 
@@ -86,9 +105,14 @@ export class PlayerDock {
     });
   }
 
+  togglePlaybackMode(): void {
+    if (!this.canSwitchPlaybackMode() || this.switchingMode()) return;
+    void this.controller.setPlaybackMode(this.isMidiMode() ? 'audio' : 'midi');
+  }
+
   readonly hoverTimeLabel = computed(() => {
     const ratio = this.hoverRatio();
-    const duration = this.audioPlayer.duration();
+    const duration = this.controller.displayDurationSeconds();
     if (ratio === null || duration <= 0) return null;
     return this.controller.formatTime(ratio * duration);
   });
@@ -111,11 +135,48 @@ export class PlayerDock {
     return track?.raw_album ?? manifest?.display_album ?? manifest?.album ?? '';
   });
 
+  readonly processingProgress = computed(() => {
+    const track = this.controller.selectedTrack();
+    if (!track) return 0;
+    const p = track.pipeline;
+    if (
+      track.status === 'processing' &&
+      p?.stage === 'downloading_model' &&
+      p.download_total_mb &&
+      p.download_total_mb > 0
+    ) {
+      return Math.max(
+        0,
+        Math.min(100, Math.round(((p.download_done_mb ?? 0) / p.download_total_mb) * 100)),
+      );
+    }
+    return Math.max(0, Math.min(100, Math.round(track.progress ?? 0)));
+  });
+
   readonly processingLabel = computed(() => {
     const track = this.controller.selectedTrack();
     if (this.controller.selectedTrackPaused()) return 'Processing paused';
     if (track?.status === 'pending') return 'Waiting in queue…';
     if (track?.status === 'cancelling') return 'Cancelling…';
+
+    const p = track?.pipeline;
+    if (p?.stage === 'downloading_model') {
+      const mb =
+        p.download_total_mb && p.download_total_mb > 0
+          ? `${Math.round(p.download_done_mb ?? 0)}/${Math.round(p.download_total_mb)} MB`
+          : '';
+      const spd = p.download_mb_per_s ? ` · ${p.download_mb_per_s.toFixed(1)} MB/s` : '';
+      return mb ? `Downloading model (${mb})${spd}` : 'Downloading model…';
+    }
+    if (p?.stage === 'loading_model') {
+      const dev = p.device ? ` on ${p.device.toUpperCase()}` : '';
+      return `Loading separation model${dev}…`;
+    }
+    if (p?.stage === 'encoding_stems') return 'Encoding stems…';
+    if (p?.stage === 'analyzing_vocals' || p?.stage === 'analyzing_lead_split') {
+      return 'Analyzing lead vocals & FX…';
+    }
+    if (p?.stage === 'finalizing') return 'Finalizing track…';
     return track?.step || 'Preparing stems…';
   });
 
@@ -124,7 +185,7 @@ export class PlayerDock {
   }
 
   onTimelineHover(event: PointerEvent): void {
-    if (!this.audioPlayer.duration()) return;
+    if (!this.controller.displayDurationSeconds()) return;
     this.hoverRatio.set(this.ratioAtPointer(event));
   }
 
@@ -135,10 +196,25 @@ export class PlayerDock {
   }
 
   startSeek(event: PointerEvent): void {
-    if (event.button !== 0 || !this.audioPlayer.duration()) return;
+    if (event.button !== 0) return;
+    const inGate = !!this.controller.announcement() || this.controller.leadInActive();
+
+    if (!this.audioPlayer.duration()) {
+      if (inGate) {
+        event.preventDefault();
+        this.controller.dismissAnnouncement(true);
+      }
+      return;
+    }
+
     event.preventDefault();
     this.revealRequested.emit();
-    this.resumeAfterSeek = this.audioPlayer.isPlaying();
+    const wasPlaying = this.controller.isTransportPlaying();
+    if (inGate) {
+      this.controller.dismissAnnouncement(false);
+    }
+
+    this.resumeAfterSeek = wasPlaying;
     this.audioPlayer.pause();
     this.seeking.set(true);
     this.seekPointerId = event.pointerId;
@@ -150,7 +226,7 @@ export class PlayerDock {
     if (!this.seeking() || this.seekPointerId !== event.pointerId) return;
     const ratio = this.ratioAtPointer(event);
     this.hoverRatio.set(ratio);
-    this.audioPlayer.seek(ratio * this.audioPlayer.duration());
+    this.controller.seekDisplaySeconds(ratio * this.controller.displayDurationSeconds());
   }
 
   finishSeek(event: PointerEvent): void {
@@ -173,15 +249,21 @@ export class PlayerDock {
   }
 
   seekByKeyboard(event: KeyboardEvent): void {
+    const total = this.controller.displayDurationSeconds();
+    if (!total || !this.audioPlayer.duration()) return;
     const step = event.shiftKey ? 10 : 5;
+    const current = this.controller.displayCurrentSeconds();
     let time: number | null = null;
-    if (event.key === 'ArrowLeft') time = this.audioPlayer.currentTime() - step;
-    if (event.key === 'ArrowRight') time = this.audioPlayer.currentTime() + step;
+    if (event.key === 'ArrowLeft') time = current - step;
+    if (event.key === 'ArrowRight') time = current + step;
     if (event.key === 'Home') time = 0;
-    if (event.key === 'End') time = this.audioPlayer.duration();
+    if (event.key === 'End') time = total;
     if (time === null) return;
     event.preventDefault();
-    this.audioPlayer.seek(time);
+    if (this.controller.announcement() || this.controller.leadInActive()) {
+      this.controller.dismissAnnouncement(true);
+    }
+    this.controller.seekDisplaySeconds(time);
     this.revealRequested.emit();
   }
 

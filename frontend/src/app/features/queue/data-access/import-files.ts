@@ -1,6 +1,11 @@
 const AUDIO_EXTENSIONS = /\.(?:aac|aif|aiff|alac|flac|m4a|m4b|mp3|mp4|oga|ogg|opus|wav|wave|webm|wma)$/i;
+const MIDI_EXTENSIONS = /\.(?:mid|midi|kar|rmi)$/i;
 const LYRICS_EXTENSIONS = /\.(?:ttml|lrc)$/i;
 const LRC_TIMESTAMP_RE = /^\s*\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\]/m;
+
+export function isMidiFile(file: Pick<File, 'name' | 'type'>): boolean {
+  return MIDI_EXTENSIONS.test(file.name) || /^audio\/(?:midi|x-midi|sp-midi)$/i.test(file.type);
+}
 
 export interface AudioImportMetadata {
   artist: string;
@@ -103,6 +108,19 @@ export async function extractDroppedFiles(dataTransfer: DataTransfer | null): Pr
   return collected.length ? collected : fallbackFiles;
 }
 
+function inferMidiMetadata(file: File): AudioImportMetadata {
+  const stem = file.name.replace(/\.[^/.]+$/, '').replace(/_/g, ' ').trim();
+  if (stem.includes(' - ')) {
+    const [artist, ...rest] = stem.split(' - ');
+    return {
+      artist: artist.trim() || 'Unknown Artist',
+      album: 'MIDI Karaoke',
+      title: rest.join(' - ').trim() || stem,
+    };
+  }
+  return { artist: 'Unknown Artist', album: 'MIDI Karaoke', title: stem || file.name };
+}
+
 async function inspectAudio(file: File): Promise<MediaStreams> {
   const { parseBlob } = await import('music-metadata');
   const { format, common } = await parseBlob(file, { skipCovers: true });
@@ -134,6 +152,11 @@ export async function filterImportFiles(files: readonly File[], inspect = inspec
       const file = files[index];
       if (LYRICS_EXTENSIONS.test(file.name)) {
         results[index] = { kind: 'accepted' };
+        continue;
+      }
+      if (isMidiFile(file)) {
+        results[index] = { kind: 'accepted' };
+        metadata.set(file, inferMidiMetadata(file));
         continue;
       }
       if (!AUDIO_EXTENSIONS.test(file.name) && !file.type.startsWith('audio/')) {
@@ -175,6 +198,7 @@ export interface ImportMatch {
   audio: File;
   lyrics?: File;
   ambiguous: boolean;
+  isMidi?: boolean;
 }
 
 export function matchImportFiles(files: readonly File[]): {
@@ -182,9 +206,12 @@ export function matchImportFiles(files: readonly File[]): {
   unmatchedLyrics: File[];
 } {
   const lyricsFiles = files.filter((file) => LYRICS_EXTENSIONS.test(file.name));
+  const midiFiles = files.filter((file) => !LYRICS_EXTENSIONS.test(file.name) && isMidiFile(file));
   const audioFiles = files.filter(
     (file) =>
-      !LYRICS_EXTENSIONS.test(file.name) && (AUDIO_EXTENSIONS.test(file.name) || file.type.startsWith('audio/')),
+      !LYRICS_EXTENSIONS.test(file.name) &&
+      !isMidiFile(file) &&
+      (AUDIO_EXTENSIONS.test(file.name) || file.type.startsWith('audio/')),
   );
   const key = (file: File): string => {
     const rel = relativePathOf(file).replace(/\\/g, '/');
@@ -205,17 +232,26 @@ export function matchImportFiles(files: readonly File[]): {
   }
 
   const usedLyrics = new Set<File>();
-  const matches = audioFiles.map((audio): ImportMatch => {
+  const audioMatches = audioFiles.map((audio): ImportMatch => {
     const name = key(audio);
     const lyrics = lyricsByKey.get(name) ?? [];
     lyrics.forEach((file) => usedLyrics.add(file));
     const ttml = lyrics.filter((file) => /\.ttml$/i.test(file.name));
     const preferred = ttml.length ? ttml : lyrics;
     const ambiguous = preferred.length > 1 || (preferred.length > 0 && (audioCounts.get(name) ?? 0) > 1);
-    return { audio, lyrics: ambiguous ? undefined : preferred[0], ambiguous };
+    return { audio, lyrics: ambiguous ? undefined : preferred[0], ambiguous, isMidi: false };
   });
 
-  return { matches, unmatchedLyrics: lyricsFiles.filter((file) => !usedLyrics.has(file)) };
+  const midiMatches: ImportMatch[] = midiFiles.map((midi) => ({
+    audio: midi,
+    ambiguous: false,
+    isMidi: true,
+  }));
+
+  return {
+    matches: [...audioMatches, ...midiMatches],
+    unmatchedLyrics: lyricsFiles.filter((file) => !usedLyrics.has(file)),
+  };
 }
 
 async function scoreLyricsFile(file: File | undefined): Promise<number> {
@@ -246,6 +282,7 @@ function normalizeTagKey(value: string): string {
 /**
  * Deduplicates songs across subfolders within a single import batch, keeping one audio file
  * per (artist, album, title) and pairing it with the highest-quality lyrics file found.
+ * MIDI/KAR files are keyed separately so paired audio + MIDI drops both import cleanly.
  */
 export async function deduplicateImportMatches(
   matches: readonly ImportMatch[],
@@ -254,10 +291,11 @@ export async function deduplicateImportMatches(
   const groups = new Map<string, ImportMatch[]>();
 
   for (const match of matches) {
+    const prefix = match.isMidi ? 'midi\0' : 'audio\0';
     const meta = metadataByFile.get(match.audio);
     const identity = meta
-      ? `${normalizeTagKey(meta.artist)}\0${normalizeTagKey(meta.album)}\0${normalizeTagKey(meta.title)}`
-      : `file\0${match.audio.name.replace(/\.[^/.]+$/, '').toLocaleLowerCase()}`;
+      ? `${prefix}${normalizeTagKey(meta.artist)}\0${normalizeTagKey(meta.album)}\0${normalizeTagKey(meta.title)}`
+      : `${prefix}file\0${match.audio.name.replace(/\.[^/.]+$/, '').toLocaleLowerCase()}`;
     const list = groups.get(identity);
     if (list) list.push(match);
     else groups.set(identity, [match]);
@@ -272,6 +310,12 @@ export async function deduplicateImportMatches(
       continue;
     }
     duplicates += group.length - 1;
+    if (group[0].isMidi) {
+      // Prefer .kar over .mid when deduplicating identical MIDI filenames in a single drop.
+      const bestMidi = group.find((m) => /\.kar$/i.test(m.audio.name)) ?? group[0];
+      unique.push(bestMidi);
+      continue;
+    }
     // Prefer lossless source files (FLAC/WAV) when choosing which duplicate audio file to keep.
     const bestAudioMatch =
       group.find((m) => /\.(?:flac|wav|alac|aiff?)$/i.test(m.audio.name)) ?? group[0];
@@ -291,6 +335,7 @@ export async function deduplicateImportMatches(
       audio: bestAudioMatch.audio,
       lyrics: bestLyrics ?? bestAudioMatch.lyrics,
       ambiguous: group.every((m) => m.ambiguous) && !bestLyrics,
+      isMidi: false,
     });
   }
 

@@ -2,10 +2,17 @@
 @use './styles/tokens';
 @use './styles/scrollbars';
 @use './styles/switch';
+@use './styles/checkbox';
 
 @import '@braccato/core/styles/variables.css';
 @import '@braccato/core/styles/lyrics.css';
 @import '@braccato/core/styles/instrumental.css';
+
+:root {
+  --singer-chip-tint: 22%;       /* Idle pill fill intensity */
+  --singer-chip-tint-hover: 32%; /* Hover pill fill intensity */
+  --singer-chip-ring: 24%;       /* Subtle colored 1px inner border */
+}
 
 html {
   scrollbar-gutter: stable;

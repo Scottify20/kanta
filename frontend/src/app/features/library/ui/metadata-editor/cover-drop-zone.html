@@ -1,18 +1,187 @@
-<section class="cover-layout">
-  <div class="cover-preview" [class.empty]="!coverUrl">
-    @if (coverUrl) { <img [src]="coverUrl" alt="Current song cover" /> }
-    @else { <svg lucideImage [size]="42"></svg><span>No cover art</span> }
-    @if (busy()) { <div class="loading-cover">Updating cover…</div> }
+<!-- Current Artwork & Upload -->
+<section class="group">
+  <header class="group-head">
+    <svg lucideImage [size]="15" aria-hidden="true"></svg>
+    <h3>Artwork</h3>
+    @if (dimensions(); as dim) {
+      <span class="meta-pill">{{ dim }}</span>
+    }
+  </header>
+
+  <div class="group-card">
+    <div class="cover-layout">
+      <div class="cover-preview" [class.is-empty]="!coverUrl()">
+        @if (rawCoverUrl(); as fullCover) {
+          <img
+            [src]="coverUrl() ?? fullCover"
+            alt="Current song cover"
+            decoding="async"
+          />
+        } @else {
+          <svg lucideImage [size]="34" aria-hidden="true"></svg>
+          <span>No cover</span>
+        }
+        @if (busy()) {
+          <div class="cover-loading">Updating…</div>
+        }
+      </div>
+
+      <div class="cover-controls">
+        <div
+          class="drop-zone"
+          [class.is-over]="over()"
+          role="button"
+          tabindex="0"
+          aria-label="Drop or choose cover image"
+          (dragover)="onDragOver($event)"
+          (dragleave)="onDragLeave($event)"
+          (drop)="onDrop($event)"
+          (click)="filePicker.click()"
+          (keydown.enter)="filePicker.click()"
+          (keydown.space)="filePicker.click(); $event.preventDefault()"
+        >
+          <svg lucideUpload [size]="19" aria-hidden="true"></svg>
+          <strong>Drop image here</strong>
+          <span>JPG, PNG, or WebP · up to 20 MB</span>
+        </div>
+
+        <input #filePicker class="file-picker" type="file" accept="image/*" (change)="onPicked($event)" />
+
+        <div class="action-row">
+          <button
+            type="button"
+            class="pill-btn primary"
+            [disabled]="busy()"
+            (click)="filePicker.click()"
+          >
+            <svg lucideUpload [size]="14" aria-hidden="true"></svg>
+            <span>Choose file</span>
+          </button>
+
+          <button
+            type="button"
+            class="pill-btn danger"
+            appTooltip="Remove cover artwork"
+            [disabled]="busy() || !hasCover()"
+            (click)="remove()"
+          >
+            <svg lucideTrash2 [size]="14" aria-hidden="true"></svg>
+            <span>Remove</span>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    @if (error()) {
+      <p class="panel-error" role="alert">{{ error() }}</p>
+    }
   </div>
-  <div class="cover-actions">
-    <div class="drop-zone" [class.is-over]="over()" (dragover)="onDragOver($event)" (dragleave)="onDragLeave($event)" (drop)="onDrop($event)" (click)="filePicker.click()" role="button" tabindex="0" (keydown.enter)="filePicker.click()">
-      <svg lucideUpload [size]="22"></svg><strong>Drop an image here</strong><span>or browse files · up to 20 MB</span>
-    </div>
-    <input #filePicker class="file-picker" type="file" accept="image/*" (change)="onPicked($event)" />
-    <div class="action-row">
-      <button type="button" class="soft-button" (click)="filePicker.click()" [disabled]="busy()"><svg lucideUpload [size]="16"></svg>Choose image</button>
-      <button type="button" class="icon-button" appTooltip="Remove cover" aria-label="Remove cover" (click)="remove()" [disabled]="busy() || !song().covers?.length"><svg lucideTrash2 [size]="17"></svg></button>
-    </div>
-    @if (error()) { <p class="panel-error" role="alert">{{ error() }}</p> }
+</section>
+
+<!-- Online Album Cover Search -->
+<section class="group">
+  <header class="group-head">
+    <svg lucideSearch [size]="15" aria-hidden="true"></svg>
+    <h3>Search online</h3>
+    <app-info-tip text="Queries iTunes, Deezer, and MusicBrainz Cover Art Archive. Click any result to download and embed it." />
+  </header>
+
+  <div class="group-card">
+    <form class="search-form" (ngSubmit)="searchOnline()">
+      <div class="search-inputs">
+        <label class="mini-field">
+          <span>Artist</span>
+          <input
+            name="coverArtist"
+            placeholder="Artist"
+            [ngModel]="queryArtist()"
+            (ngModelChange)="queryArtist.set($event)"
+          />
+        </label>
+        <label class="mini-field">
+          <span>Album</span>
+          <input
+            name="coverAlbum"
+            placeholder="Album"
+            [ngModel]="queryAlbum()"
+            (ngModelChange)="queryAlbum.set($event)"
+          />
+        </label>
+        <label class="mini-field">
+          <span>Title</span>
+          <input
+            name="coverTitle"
+            placeholder="Track title"
+            [ngModel]="queryTitle()"
+            (ngModelChange)="queryTitle.set($event)"
+          />
+        </label>
+      </div>
+
+      <div class="search-bar-footer">
+        <span class="provider-note">iTunes · Deezer · MusicBrainz</span>
+        <button
+          type="submit"
+          class="pill-btn primary"
+          [disabled]="searching() || busy()"
+        >
+          @if (searching()) {
+            <svg lucideRefreshCw [size]="14" class="spin" aria-hidden="true"></svg>
+            <span>Searching…</span>
+          } @else {
+            <svg lucideSearch [size]="14" aria-hidden="true"></svg>
+            <span>Search covers</span>
+          }
+        </button>
+      </div>
+    </form>
+
+    @if (searchError()) {
+      <p class="panel-error" role="alert">{{ searchError() }}</p>
+    }
+
+    @if (candidates().length) {
+      <div class="results-grid" role="list" aria-label="Cover search results">
+        @for (item of candidates(); track item.url) {
+          <button
+            type="button"
+            class="result-card"
+            role="listitem"
+            [class.is-applying]="applyingUrl() === item.url"
+            [disabled]="busy()"
+            (click)="applyCandidate(item)"
+          >
+            <div class="result-art">
+              <img
+                [src]="item.preview_url || item.url"
+                [alt]="item.album || item.title"
+                loading="lazy"
+                decoding="async"
+                (load)="onCandidateImageLoad(item, $event)"
+              />
+              <span class="source-pill">{{ item.source }}</span>
+              @if (candidateResolution(item); as res) {
+                <span class="res-pill">{{ res }}</span>
+              }
+              <span class="apply-overlay">
+                @if (applyingUrl() === item.url) {
+                  <svg lucideRefreshCw [size]="18" class="spin" aria-hidden="true"></svg>
+                  <span>Applying…</span>
+                } @else {
+                  <svg lucideCheck [size]="18" aria-hidden="true"></svg>
+                  <span>Use cover</span>
+                }
+              </span>
+            </div>
+            <div class="result-meta">
+              <strong [attr.title]="item.album || item.title">{{ item.album || item.title }}</strong>
+              <small [attr.title]="item.artist">{{ item.artist }} · {{ (item.confidence * 100).toFixed(0) }}%</small>
+            </div>
+          </button>
+        }
+      </div>
+    } @else if (searched() && !searching()) {
+      <p class="empty-results">No matching covers found. Try simplifying the album or artist name.</p>
+    }
   </div>
 </section>

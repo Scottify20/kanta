@@ -2,6 +2,7 @@ import { CdkConnectedOverlay, CdkOverlayOrigin } from '@angular/cdk/overlay';
 import {
   ChangeDetectionStrategy,
   Component,
+  DestroyRef,
   ElementRef,
   HostListener,
   computed,
@@ -9,6 +10,7 @@ import {
   inject,
   input,
   signal,
+  untracked,
   viewChild,
 } from '@angular/core';
 import {
@@ -24,12 +26,18 @@ import { EntryActionsService } from '../../services/entry-actions.service';
 import { PlaylistsService } from '../../services/playlists.service';
 import { EntryAction, EntryMenu } from '../entry-menu/entry-menu';
 import { Tooltip } from '../../directives/tooltip';
-import { songArtist, songTitle } from '../../services/songs.service';
-import { PlaybackActions, isPlayable } from '../../services/playback-actions.service';
+import { SongManifest, songArtist, songTitle } from '../../services/songs.service';
+import {
+  PlaybackActions,
+  hasAudioStems,
+  isPlayable,
+} from '../../services/playback-actions.service';
 import { setQueueItemDragImage, writeDragPayload } from '../../util/drag-payload';
 import { sizedImageUrl } from '../../util/image-url';
 import { LayoutService } from '../../services/layout.service';
 import { ArtistInfoService } from '../../services/artist-info.service';
+
+export type SearchSourceFilter = 'all' | 'audio' | 'midi';
 
 @Component({
   selector: 'app-search-bar',
@@ -57,6 +65,7 @@ export class SearchBar {
   private readonly entryActions = inject(EntryActionsService);
   private readonly playlistsService = inject(PlaylistsService);
   private readonly artistInfo = inject(ArtistInfoService);
+  private readonly destroyRef = inject(DestroyRef);
   readonly playlists = this.playlistsService.playlists;
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly field = viewChild<ElementRef<HTMLInputElement>>('field');
@@ -67,36 +76,118 @@ export class SearchBar {
   readonly query = signal('');
   readonly focused = signal(false);
   readonly activeIndex = signal(0);
+  readonly sourceFilter = signal<SearchSourceFilter>('all');
   readonly menuHit = signal<SearchHit | null>(null);
 
-  readonly hits = computed<SearchHit[]>(() =>
-    this.library.search(this.query()).map((hit) => this.withArtistPhoto(hit)),
-  );
+  private readonly serverHits = signal<SearchHit[]>([]);
+  private searchTimer: ReturnType<typeof setTimeout> | null = null;
+  private searchSeq = 0;
+
+  readonly rawHits = computed<SearchHit[]>(() => {
+    const base = this.library.pagedMode()
+      ? this.serverHits()
+      : this.library.search(this.query());
+    return base.map((hit) => this.withArtistPhoto(hit));
+  });
+
+  readonly hits = computed<SearchHit[]>(() => {
+    const filter = this.sourceFilter();
+    const list = this.rawHits();
+    if (filter === 'all') return list;
+    return list.filter((hit) => {
+      if (filter === 'audio') return hit.songs.some((song) => hasAudioStems(song));
+      return hit.songs.some((song) => Boolean(song.has_midi_karaoke || song.is_midi_only));
+    });
+  });
+
   readonly open = computed(() => this.focused() && this.query().trim().length > 0);
   readonly menuPlayable = computed(() => {
     const hit = this.menuHit();
-    return hit ? hit.songs.some(isPlayable) : false;
+    return hit ? this.hitPlayable(hit) : false;
   });
 
   constructor() {
+    this.destroyRef.onDestroy(() => {
+      if (this.searchTimer) clearTimeout(this.searchTimer);
+    });
+
+    // Debounced SQLite FTS5 server search when catalog is in 100k paged mode.
+    effect(() => {
+      const paged = this.library.pagedMode();
+      const q = this.query().trim();
+      const isFocused = this.focused();
+
+      if (this.searchTimer) {
+        clearTimeout(this.searchTimer);
+        this.searchTimer = null;
+      }
+
+      if (!paged || !q || !isFocused) {
+        if (!q) untracked(() => this.serverHits.set([]));
+        return;
+      }
+
+      const seq = ++this.searchSeq;
+      this.searchTimer = setTimeout(() => {
+        this.searchTimer = null;
+        void this.library
+          .searchServer(q, 18)
+          .then((results) => {
+            if (seq === this.searchSeq) {
+              this.serverHits.set(results);
+            }
+          })
+          .catch(() => {
+            if (seq === this.searchSeq) {
+              this.serverHits.set([]);
+            }
+          });
+      }, 130);
+    });
+
     effect(() => {
       if (!this.open()) return;
       for (const hit of this.hits()) {
-        if (hit.kind === 'artist') this.artistInfo.request(hit.title, hit.songs[0]?.artist);
+        if (hit.kind === 'artist') {
+          this.artistInfo.request(hit.title, hit.artistRaw ?? hit.songs[0]?.artist);
+        }
       }
     });
   }
 
-kindLabel(kind: SearchHit['kind']): string | null {
+  kindLabel(kind: SearchHit['kind']): string | null {
     switch (kind) {
-      case 'album': return 'Album';
-      case 'artist': return 'Artist';
-      case 'playlist': return 'Playlist';
-      default: return null;
+      case 'album':
+        return 'Album';
+      case 'artist':
+        return 'Artist';
+      case 'playlist':
+        return 'Playlist';
+      default:
+        return null;
     }
   }
 
+  hitMidiBadge(hit: SearchHit): 'MIDI' | 'MIDI+' | null {
+    if (hit.kind !== 'song') return null;
+    const song = hit.songs[0];
+    if (!song) return null;
+    if (song.is_midi_only) return 'MIDI';
+    if (song.has_midi_karaoke) return 'MIDI+';
+    return null;
+  }
+
+  setSourceFilter(filter: SearchSourceFilter, event: MouseEvent): void {
+    event.preventDefault();
+    event.stopPropagation();
+    this.sourceFilter.set(filter);
+    this.activeIndex.set(0);
+  }
+
   hitPlayable(hit: SearchHit): boolean {
+    if (hit.kind !== 'song' && hit.songs.length === 0 && (hit.songCount ?? 0) > 0) {
+      return true;
+    }
     return hit.songs.some(isPlayable);
   }
 
@@ -113,6 +204,8 @@ kindLabel(kind: SearchHit['kind']): string | null {
 
   clear(input: HTMLInputElement): void {
     this.query.set('');
+    this.sourceFilter.set('all');
+    this.serverHits.set([]);
     input.focus();
   }
 
@@ -146,11 +239,11 @@ kindLabel(kind: SearchHit['kind']): string | null {
   @HostListener('document:keydown', ['$event'])
   onGlobalSearchShortcut(event: KeyboardEvent): void {
     if (
-      event.defaultPrevented
-      || !(event.ctrlKey || event.metaKey)
-      || event.altKey
-      || event.shiftKey
-      || event.key.toLowerCase() !== 'f'
+      event.defaultPrevented ||
+      !(event.ctrlKey || event.metaKey) ||
+      event.altKey ||
+      event.shiftKey ||
+      event.key.toLowerCase() !== 'f'
     ) {
       return;
     }
@@ -205,19 +298,49 @@ kindLabel(kind: SearchHit['kind']): string | null {
   }
 
   private withArtistPhoto(hit: SearchHit): SearchHit {
-    const rawCover = hit.kind === 'artist'
-      ? (this.artistInfo.info(hit.title)?.photo_url ?? hit.coverUrl)
-      : hit.coverUrl;
+    const rawCover =
+      hit.kind === 'artist'
+        ? (this.artistInfo.info(hit.title)?.photo_url ?? hit.coverUrl)
+        : hit.coverUrl;
     return { ...hit, coverUrl: sizedImageUrl(rawCover, 128) };
   }
 
+  private async resolveHitSongs(hit: SearchHit): Promise<SongManifest[]> {
+    if (hit.songs.length > 0) return hit.songs;
+    if (hit.kind === 'playlist' && hit.playlistId) {
+      const pl = this.playlists().find((p) => p.id === hit.playlistId);
+      return pl ? this.library.resolveSongManifests(pl.songs) : [];
+    }
+    if (hit.kind === 'album' || hit.kind === 'artist') {
+      const rawKey = hit.key.slice(hit.kind.length + 1);
+      return this.library.loadGroupSongs(hit.kind, rawKey);
+    }
+    return [];
+  }
+
   onAction(hit: SearchHit, action: EntryAction): void {
-    const target = { kind: hit.kind, title: hit.title, songs: hit.songs, playlistId: hit.playlistId };
-    if (action === 'play' || action === 'shuffle' || action === 'open' || action === 'edit' || action.startsWith('go-')) {
+    if (
+      action === 'play' ||
+      action === 'shuffle' ||
+      action === 'open' ||
+      action === 'edit' ||
+      action.startsWith('go-')
+    ) {
       this.focused.set(false);
     }
-    void this.entryActions.perform(target, action);
-    if (action === 'queue' || action === 'play-next') this.layout.openQueue();
+
+    if (action === 'open') {
+      this.entryActions.open(hit.key);
+      return;
+    }
+
+    void (async () => {
+      const songs = await this.resolveHitSongs(hit);
+      if (!songs.length && action !== 'delete-playlist') return;
+      const target = { kind: hit.kind, title: hit.title, songs, playlistId: hit.playlistId };
+      await this.entryActions.perform(target, action);
+      if (action === 'queue' || action === 'play-next') this.layout.openQueue();
+    })();
   }
 
   dragStart(event: DragEvent, hit: SearchHit): void {

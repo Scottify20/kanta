@@ -53,14 +53,27 @@
       aria-label="Lyrics timing slider"
     />
 
-    <button
-      class="reset-btn"
-      type="button"
-      [disabled]="offsetMs() === 0"
-      (click)="reset.emit()"
-    >
-      <svg lucideRotateCcw [size]="13"></svg>
-      <span>Reset sync</span>
-    </button>
+    <div class="timing-footer-actions">
+      <button
+        class="reset-btn auto-sync-btn"
+        type="button"
+        [disabled]="disabled() || autoSyncing()"
+        appTooltip="Align lyrics offset automatically against the vocal stem"
+        (click)="autoSync.emit()"
+      >
+        <svg lucideSparkles [size]="13" aria-hidden="true"></svg>
+        <span>{{ autoSyncing() ? 'Syncing…' : 'Auto-sync' }}</span>
+      </button>
+
+      <button
+        class="reset-btn"
+        type="button"
+        [disabled]="offsetMs() === 0 || autoSyncing()"
+        (click)="reset.emit()"
+      >
+        <svg lucideRotateCcw [size]="13" aria-hidden="true"></svg>
+        <span>Reset</span>
+      </button>
+    </div>
   </section>
 </app-popup-panel>

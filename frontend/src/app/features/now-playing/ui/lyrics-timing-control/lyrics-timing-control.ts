@@ -11,7 +11,7 @@ import {
   untracked,
   viewChild,
 } from '@angular/core';
-import { LucideRotateCcw, LucideTimer } from '@lucide/angular';
+import { LucideRotateCcw, LucideSparkles, LucideTimer } from '@lucide/angular';
 
 import { PopupPanel } from '../../../../shared/components/popup-panel/popup-panel';
 import { Tooltip } from '../../../../shared/directives/tooltip';
@@ -19,7 +19,7 @@ import { Tooltip } from '../../../../shared/directives/tooltip';
 @Component({
   selector: 'app-lyrics-timing-control',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [PopupPanel, Tooltip, LucideRotateCcw, LucideTimer],
+  imports: [PopupPanel, Tooltip, LucideRotateCcw, LucideSparkles, LucideTimer],
   templateUrl: './lyrics-timing-control.html',
   styleUrl: './lyrics-timing-control.scss',
 })
@@ -30,10 +30,12 @@ export class LyricsTimingControl {
   readonly offsetMs = input.required<number>();
   readonly maxOffsetMs = input(10_000);
   readonly disabled = input(false);
+  readonly autoSyncing = input(false);
   readonly adjust = output<number>();
   readonly offsetChange = output<number>();
   readonly save = output<void>();
   readonly reset = output<void>();
+  readonly autoSync = output<void>();
 
   private previousSeconds: number | null = null;
   private valueAnim: Animation | null = null;

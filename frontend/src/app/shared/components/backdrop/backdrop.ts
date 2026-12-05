@@ -13,16 +13,34 @@ import { toSignal } from '@angular/core/rxjs-interop';
 import { distinctUntilChanged, map } from 'rxjs';
 
 import { QueueService } from '../../../features/queue/data-access/queue.service';
+import { AudioPlayerService } from '../../services/audio-player.service';
+import { LyricsColorService } from '../../services/lyrics-color.service';
 import { SongsService } from '../../services/songs.service';
 import { songCover } from '../../services/library.service';
 import { sizedImageUrl } from '../../util/image-url';
 
 const BACKDROP_SWITCH_STAGGER_MS = 130;
 
+function withCorsParam(url: string): string {
+  if (/^(?:data:|blob:)/i.test(url)) return url;
+  return url.includes('?') ? `${url}&cors=1` : `${url}?cors=1`;
+}
+
 @Component({
   selector: 'app-backdrop',
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
+    <div
+      class="ambient-layer"
+      [class.is-hidden]="hasImage()"
+      [class.is-paused]="audioPlayer.isPlaying()"
+      aria-hidden="true"
+    >
+      <span class="ambient-blob blob-1"></span>
+      <span class="ambient-blob blob-2"></span>
+      <span class="ambient-blob blob-3"></span>
+      <span class="ambient-blob blob-4"></span>
+    </div>
     <canvas #canvasA class="layer" [class.active]="activeSlot() === 0 && hasImage()" width="160" height="90"></canvas>
     <canvas #canvasB class="layer" [class.active]="activeSlot() === 1 && hasImage()" width="160" height="90"></canvas>
     <div class="scrim"></div>
@@ -31,6 +49,9 @@ const BACKDROP_SWITCH_STAGGER_MS = 130;
 })
 export class Backdrop {
   private readonly songs = inject(SongsService);
+  private readonly lyricsColors = inject(LyricsColorService);
+  protected readonly audioPlayer = inject(AudioPlayerService);
+
   private readonly karaokeQueue = toSignal(
     inject(QueueService).queue$.pipe(
       map((snapshot) => snapshot.karaoke_queue),
@@ -78,6 +99,7 @@ export class Backdrop {
         untracked(() => {
           this.lastRenderedUrl = null;
           this.hasImage.set(false);
+          this.lyricsColors.clearAlbumAccents();
         });
         return;
       }
@@ -87,11 +109,15 @@ export class Backdrop {
 
       let cancelled = false;
       let timer: ReturnType<typeof setTimeout> | null = null;
-      const img = new Image();
-      img.decoding = 'async';
+      let activeImg: HTMLImageElement | null = null;
 
-      const startLoad = (): void => {
+      const loadImage = (withCors: boolean): void => {
         if (cancelled) return;
+        const img = new Image();
+        activeImg = img;
+        img.decoding = 'async';
+        if (withCors) img.crossOrigin = 'anonymous';
+
         img.onload = () => {
           if (cancelled) return;
           const targetSlot: 0 | 1 = untracked(() =>
@@ -99,29 +125,55 @@ export class Backdrop {
           );
           const targetCanvas = targetSlot === 0 ? elA : elB;
           this.paintBlurred(targetCanvas, img);
+          if (withCors) this.extractAlbumColors(img);
           this.lastRenderedUrl = url;
           this.activeSlot.set(targetSlot);
           this.hasImage.set(true);
         };
-        img.src = url;
+
+        img.onerror = () => {
+          if (cancelled) return;
+          if (withCors) {
+            loadImage(false);
+          }
+        };
+
+        img.src = withCors ? withCorsParam(url) : url;
       };
 
-      // Paint immediately on initial boot; stagger song-to-song switches off the header FLIP frames.
       if (alreadyShowing) {
         timer = setTimeout(() => {
           timer = null;
-          startLoad();
+          loadImage(true);
         }, BACKDROP_SWITCH_STAGGER_MS);
       } else {
-        startLoad();
+        loadImage(true);
       }
 
       onCleanup(() => {
         cancelled = true;
         if (timer) clearTimeout(timer);
-        img.onload = null;
+        if (activeImg) {
+          activeImg.onload = null;
+          activeImg.onerror = null;
+        }
       });
     });
+  }
+
+  private extractAlbumColors(img: HTMLImageElement): void {
+    try {
+      const sample = document.createElement('canvas');
+      sample.width = 64;
+      sample.height = 64;
+      const ctx = sample.getContext('2d', { willReadFrequently: true });
+      if (!ctx) return;
+      ctx.drawImage(img, 0, 0, 64, 64);
+      const isDuet = untracked(() => this.songs.currentSong()?.is_duet === true);
+      this.lyricsColors.extractFromCanvas(sample, isDuet);
+    } catch {
+      // Ignore tainted canvas / decode errors gracefully.
+    }
   }
 
   private paintBlurred(canvas: HTMLCanvasElement, img: HTMLImageElement): void {
@@ -149,7 +201,6 @@ export class Backdrop {
     ctx.fillStyle = '#2a3033';
     ctx.fillRect(0, 0, w, h);
 
-    // Pre-blur once into the 160x90 canvas so the GPU only composites opacity during song transitions.
     const supportsFilter = typeof (ctx as { filter?: unknown }).filter === 'string';
     if (supportsFilter) {
       ctx.filter = 'blur(12px) brightness(0.65) saturate(0.88)';

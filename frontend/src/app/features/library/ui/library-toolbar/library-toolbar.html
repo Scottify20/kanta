@@ -10,7 +10,7 @@
       ></span>
     }
 
-      @for (item of tabs; track item.id) {
+    @for (item of tabs; track item.id) {
       <button
         #tabBtn
         type="button"
@@ -100,6 +100,58 @@
           }
         </div>
       }
+
+      <div class="pill-group" [class.is-active]="sourceFilter() !== 'all'">
+        <app-popup-panel
+          popupId="library-source-filter"
+          group="library-toolbar"
+          placement="below"
+          [closeOnContentClick]="true"
+          label="Source filter"
+        >
+          <button popup-trigger class="control-pill" type="button">
+            <svg class="pill-icon" lucideMusic [size]="16" aria-hidden="true"></svg>
+            <span class="pill-label">Source</span>
+            <span class="pill-value">{{ sourceFilterLabel() }}</span>
+            <svg class="chevron" lucideChevronDown [size]="16" aria-hidden="true"></svg>
+          </button>
+
+          <div popup-content class="menu-list filter-menu-list" role="menu">
+            <div class="menu-section-header">
+              <strong>Track source</strong>
+            </div>
+            @for (option of sourceFilters; track option.value) {
+              <button
+                type="button"
+                role="menuitemradio"
+                [attr.aria-checked]="sourceFilter() === option.value"
+                [class.active]="sourceFilter() === option.value"
+                (click)="selectSourceFilter(option.value)"
+              >
+                <span class="menu-item-copy">
+                  <span class="menu-item-label">{{ option.label }}</span>
+                  <small class="menu-item-hint">{{ option.hint }}</small>
+                </span>
+                @if (sourceFilter() === option.value) {
+                  <svg class="menu-check" lucideCheck [size]="16" aria-hidden="true"></svg>
+                }
+              </button>
+            }
+          </div>
+        </app-popup-panel>
+
+        @if (sourceFilter() !== 'all') {
+          <button
+            type="button"
+            class="pill-clear"
+            appTooltip="Clear source filter"
+            aria-label="Clear source filter"
+            (click)="clearSourceFilter($event)"
+          >
+            <svg lucideX [size]="15" aria-hidden="true"></svg>
+          </button>
+        }
+      </div>
 
       <div class="pill-group" [class.is-active]="lyricsFilter() !== 'all'">
         <app-popup-panel

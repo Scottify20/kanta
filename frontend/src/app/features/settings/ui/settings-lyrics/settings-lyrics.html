@@ -1,0 +1,155 @@
+<div class="rows">
+  <label class="row is-clickable">
+    <span class="row-label">
+      <span>Auto-fetch lyrics</span>
+      <app-info-tip text="Automatically searches for word-synced lyrics when adding or playing songs without them." />
+    </span>
+    <input
+      class="switch"
+      type="checkbox"
+      role="switch"
+      [checked]="autoFetch()"
+      (change)="setAutoFetch($any($event.target).checked)"
+    />
+  </label>
+
+  <div class="row">
+    <div class="row-label">
+      <span>Providers &amp; priority</span>
+      <span class="summary-chip">
+        {{ enabledCount() }}/{{ providers().length }} active · {{ wordLevelEnabledCount() }} word-sync
+      </span>
+    </div>
+    <button class="manage-btn" type="button" (click)="open.set(true)">
+      <svg lucideListOrdered [size]="14" aria-hidden="true"></svg>
+      <span>Manage</span>
+    </button>
+  </div>
+</div>
+
+@if (error()) {
+  <p class="error" role="alert">{{ error() }}</p>
+}
+
+<app-modal-shell
+  [open]="open()"
+  maxWidth="36rem"
+  ariaLabelledBy="lyrics-providers-title"
+  (closed)="closeModal()"
+>
+  <div class="providers-modal">
+    <header class="modal-header">
+      <div>
+        <h2 id="lyrics-providers-title">Lyrics providers</h2>
+        <p>Drag to set search priority. Keep word-synced sources at the top.</p>
+      </div>
+      <button
+        class="icon-button"
+        type="button"
+        aria-label="Close lyrics providers"
+        (click)="closeModal()"
+      >
+        <svg lucideX [size]="17" aria-hidden="true"></svg>
+      </button>
+    </header>
+
+    <div class="list" cdkDropList (cdkDropListDropped)="drop($event)">
+      @for (provider of providers(); track provider.id) {
+        <div
+          class="provider kanta-provider-drag"
+          cdkDrag
+          cdkDragLockAxis="y"
+          [class.disabled]="!provider.enabled"
+        >
+          <div class="provider-main">
+            <span class="handle" cdkDragHandle aria-label="Drag to reorder">
+              <svg lucideGripVertical [size]="16" aria-hidden="true"></svg>
+            </span>
+
+            <span class="provider-copy">
+              <strong>
+                <span>{{ provider.label }}</span>
+                <em [class.word]="provider.word_level">
+                  {{ provider.word_level ? 'Word' : 'Line' }}
+                </em>
+                <app-info-tip [text]="provider.description" [ariaLabel]="'About ' + provider.label" />
+              </strong>
+            </span>
+
+            @if (provider.key_fields.length) {
+              <button
+                class="icon-button"
+                type="button"
+                [class.is-expanded]="expanded() === provider.id"
+                [attr.aria-expanded]="expanded() === provider.id"
+                [attr.aria-label]="provider.label + ' credentials'"
+                (click)="toggleKeys(provider.id)"
+              >
+                <svg
+                  lucideKeyRound
+                  [size]="15"
+                  [class.missing]="provider.key_required && !hasKeys(provider)"
+                  aria-hidden="true"
+                ></svg>
+              </button>
+            }
+
+            <input
+              class="switch"
+              type="checkbox"
+              role="switch"
+              [attr.aria-label]="'Use ' + provider.label"
+              [checked]="provider.enabled"
+              (change)="setProvider(provider, $any($event.target).checked)"
+            />
+          </div>
+
+          <div class="keys-collapse" [class.is-open]="expanded() === provider.id">
+            <div class="keys-inner">
+              <div class="keys">
+                <p>
+                  {{ provider.key_required ? 'Required to use this provider.' : 'Optional key raises rate limits.' }}
+                  @if (provider.key_url) {
+                    <a [href]="provider.key_url" target="_blank" rel="noopener noreferrer">
+                      Get key <svg lucideExternalLink [size]="11" aria-hidden="true"></svg>
+                    </a>
+                  }
+                </p>
+
+                @for (field of provider.key_fields; track field.id) {
+                  <label class="key-field">
+                    <span>{{ field.label }}</span>
+                    <div class="key-input-wrap">
+                      <input
+                        [type]="field.secret && !isFieldRevealed(provider.id, field.id) ? 'password' : 'text'"
+                        autocomplete="off"
+                        spellcheck="false"
+                        [attr.aria-label]="provider.label + ' ' + field.label"
+                        [value]="field.value"
+                        (change)="setKey(provider, field.id, $any($event.target).value)"
+                      />
+                      @if (field.secret) {
+                        <button
+                          class="reveal-btn"
+                          type="button"
+                          [attr.aria-label]="isFieldRevealed(provider.id, field.id) ? 'Hide value' : 'Show value'"
+                          (click)="toggleFieldReveal(provider.id, field.id)"
+                        >
+                          @if (isFieldRevealed(provider.id, field.id)) {
+                            <svg lucideEyeOff [size]="14" aria-hidden="true"></svg>
+                          } @else {
+                            <svg lucideEye [size]="14" aria-hidden="true"></svg>
+                          }
+                        </button>
+                      }
+                    </div>
+                  </label>
+                }
+              </div>
+            </div>
+          </div>
+        </div>
+      }
+    </div>
+  </div>
+</app-modal-shell>

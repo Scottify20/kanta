@@ -1,49 +1,244 @@
-<section class="lyrics-panel">
-  <header class="panel-heading"><div><p class="eyebrow">TIMED LYRICS</p><h3>Lyrics files</h3></div><span class="level-badge">{{ song().lyrics_level || 'none' }} level</span></header>
-  @if (song().lyrics?.length) {
-    <ul class="lyrics-list">
-      @for (file of song().lyrics; track file.url) {
-        <li><div class="file-info"><svg lucideFileText [size]="18"></svg><span class="filename">{{ file.name }}</span><span class="file-level">{{ file.level || song().lyrics_level || 'lyrics' }}</span></div>
-          <button type="button" appTooltip="Remove lyrics" aria-label="Remove lyrics" class="icon-button" (click)="remove()" [disabled]="busy()"><svg lucideTrash2 [size]="17"></svg></button>
-        </li>
+<!-- Active Lyrics & Timing Offset -->
+<section class="group">
+  <header class="group-head">
+    <svg lucideFileText [size]="15" aria-hidden="true"></svg>
+    <h3>Timed lyrics</h3>
+    <div class="head-badges">
+      @if (song().is_duet) {
+        <span class="badge duet">Duet</span>
       }
-    </ul>
-    <p class="helper-note">The lyrics endpoint manages one active set, so removing any entry clears the set.</p>
-  } @else { <div class="empty-state"><svg lucideFileText [size]="26"></svg><span>No lyrics files yet</span></div> }
-  <div class="drop-zone" [class.is-over]="over()" (dragover)="onDragOver($event)" (dragleave)="onDragLeave($event)" (drop)="onDrop($event)">
-    <svg lucideUpload [size]="21"></svg><strong>Drop a lyrics file</strong><span>or choose .lrc, .ttml, .srt, .vtt · up to 5 MB</span>
-    <label class="choose-button">Choose file<input type="file" accept=".lrc,.ttml,.srt,.vtt" (change)="onPicked($event)" [disabled]="busy()" /></label>
-  </div>
-  <div class="refetch">
-    <div class="refetch-controls">
-      <div class="mode-toggle" role="radiogroup" aria-label="Lyrics format to search">
-        <button type="button" role="radio" [attr.aria-checked]="fetchMode() === 'auto'" [class.active]="fetchMode() === 'auto'" (click)="fetchMode.set('auto')">Any</button>
-        <button type="button" role="radio" [attr.aria-checked]="fetchMode() === 'ttml'" [class.active]="fetchMode() === 'ttml'" (click)="fetchMode.set('ttml')">TTML</button>
-        <button type="button" role="radio" [attr.aria-checked]="fetchMode() === 'lrc'" [class.active]="fetchMode() === 'lrc'" (click)="fetchMode.set('lrc')">LRC</button>
+      @if (hasMidiLyrics()) {
+        <span class="badge midi" appTooltip="Dedicated word-synced timeline available for Karaoke MIDI mode">
+          MIDI sync
+        </span>
+      }
+      <span class="badge" [class.word]="song().lyrics_level === 'word'">
+        {{ song().lyrics_level === 'word' ? 'Word-sync' : song().lyrics_level === 'line' ? 'Line-sync' : 'None' }}
+      </span>
+    </div>
+  </header>
+
+  <div class="group-card">
+    @if (song().lyrics?.length) {
+      <ul class="lyrics-list">
+        @for (file of song().lyrics; track file.url) {
+          <li>
+            <div class="file-info">
+              <svg lucideFileText [size]="16" aria-hidden="true"></svg>
+              <span class="filename" [attr.title]="file.name">{{ file.name }}</span>
+              <span class="file-tag">{{ file.level || song().lyrics_level || 'lyrics' }}</span>
+            </div>
+            <button
+              type="button"
+              class="icon-btn danger"
+              appTooltip="Remove lyrics"
+              aria-label="Remove lyrics"
+              [disabled]="busy()"
+              (click)="remove()"
+            >
+              <svg lucideTrash2 [size]="15" aria-hidden="true"></svg>
+            </button>
+          </li>
+        }
+      </ul>
+    } @else {
+      <p class="empty-note">No synchronized lyrics saved for this track yet.</p>
+    }
+
+    @if (hasMidiLyrics()) {
+      <div class="midi-lyrics-note">
+        <svg lucideMusic [size]="14" aria-hidden="true"></svg>
+        <span>
+          @if (isMidiOnly()) {
+            Karaoke MIDI lyrics are locked directly to the MIDI timeline with zero timing drift.
+          } @else {
+            Karaoke MIDI playback uses its own MIDI-locked TTML timeline (preferring inverse-warped studio TTML when confidence is high).
+          }
+        </span>
       </div>
-      <button type="button" class="refetch-button" (click)="refetch()" [disabled]="busy() || searching()">
-        <svg lucideRefreshCw [size]="16" [class.spinning]="searching()"></svg>
-        {{ searching() ? 'Searching providers…' : 'Re-fetch lyrics' }}
+    }
+
+    @if (!isMidiOnly()) {
+      <div class="hairline"></div>
+
+      <!-- Timing Offset & Auto-Sync Control -->
+      <div class="offset-row">
+        <span class="row-label">
+          <svg lucideClock [size]="14" aria-hidden="true"></svg>
+          <span>Timing offset</span>
+          <app-info-tip text="Positive values delay lyrics; negative values show lyrics earlier." />
+        </span>
+
+        <div class="offset-controls">
+          @if (canAutoSync()) {
+            <button
+              type="button"
+              class="nudge-btn is-accent"
+              appTooltip="Align lyrics automatically against the isolated vocal stem"
+              [disabled]="savingOffset() || autoSyncing()"
+              (click)="autoSync()"
+            >
+              <svg lucideSparkles [size]="12" aria-hidden="true"></svg>
+              <span>{{ autoSyncing() ? 'Syncing…' : 'Auto-sync' }}</span>
+            </button>
+          }
+          <button
+            type="button"
+            class="nudge-btn"
+            [disabled]="savingOffset() || autoSyncing()"
+            (click)="adjustOffset(-100)"
+          >
+            -0.1s
+          </button>
+          <output class="offset-value">{{ offsetLabel() }}</output>
+          <button
+            type="button"
+            class="nudge-btn"
+            [disabled]="savingOffset() || autoSyncing()"
+            (click)="adjustOffset(100)"
+          >
+            +0.1s
+          </button>
+          @if ((song().lyrics_offset_ms ?? 0) !== 0) {
+            <button
+              type="button"
+              class="icon-btn"
+              appTooltip="Reset offset"
+              aria-label="Reset lyrics offset"
+              [disabled]="savingOffset() || autoSyncing()"
+              (click)="resetOffset()"
+            >
+              <svg lucideRotateCcw [size]="14" aria-hidden="true"></svg>
+            </button>
+          }
+        </div>
+      </div>
+    }
+  </div>
+</section>
+
+<!-- Upload or Re-fetch from Providers -->
+<section class="group">
+  <header class="group-head">
+    <svg lucideRefreshCw [size]="15" aria-hidden="true"></svg>
+    <h3>Replace or fetch</h3>
+    <app-info-tip text="Uploaded or applied lyrics are locked so auto-fetch won't overwrite your choice." />
+  </header>
+
+  <div class="group-card">
+    <div
+      class="drop-zone"
+      [class.is-over]="over()"
+      role="button"
+      tabindex="0"
+      aria-label="Drop or choose a lyrics file"
+      (dragover)="onDragOver($event)"
+      (dragleave)="onDragLeave($event)"
+      (drop)="onDrop($event)"
+      (click)="lyricsPicker.click()"
+      (keydown.enter)="lyricsPicker.click()"
+      (keydown.space)="lyricsPicker.click(); $event.preventDefault()"
+    >
+      <svg lucideUpload [size]="18" aria-hidden="true"></svg>
+      <strong>Drop a lyrics file</strong>
+      <span>.ttml, .lrc, .srt, or .vtt · up to 5 MB</span>
+    </div>
+    <input
+      #lyricsPicker
+      class="file-picker"
+      type="file"
+      accept=".lrc,.ttml,.srt,.vtt"
+      [disabled]="busy()"
+      (change)="onPicked($event)"
+    />
+
+    <div class="hairline"></div>
+
+    <div class="refetch-row">
+      <div class="segmented" role="radiogroup" aria-label="Lyrics format">
+        <button
+          type="button"
+          role="radio"
+          [attr.aria-checked]="fetchMode() === 'auto'"
+          [class.selected]="fetchMode() === 'auto'"
+          (click)="fetchMode.set('auto')"
+        >
+          Any
+        </button>
+        <button
+          type="button"
+          role="radio"
+          [attr.aria-checked]="fetchMode() === 'ttml'"
+          [class.selected]="fetchMode() === 'ttml'"
+          (click)="fetchMode.set('ttml')"
+        >
+          TTML
+        </button>
+        <button
+          type="button"
+          role="radio"
+          [attr.aria-checked]="fetchMode() === 'lrc'"
+          [class.selected]="fetchMode() === 'lrc'"
+          (click)="fetchMode.set('lrc')"
+        >
+          LRC
+        </button>
+      </div>
+
+      <button
+        type="button"
+        class="pill-btn primary"
+        [disabled]="busy() || searching()"
+        (click)="refetch()"
+      >
+        <svg lucideRefreshCw [size]="14" [class.spin]="searching()" aria-hidden="true"></svg>
+        <span>{{ searching() ? 'Searching…' : 'Search providers' }}</span>
       </button>
     </div>
-    <span>Choose TTML (word-synced), LRC (line-synced), or Any to search enabled providers.</span>
-  </div>
-  @if (notFound()) { <p class="status-note">No lyrics were found by the enabled providers.</p> }
-  @if (candidate(); as found) {
-    <div class="candidate" role="group" aria-label="Fetched lyrics">
-      <p><strong>{{ found.level }}-level lyrics</strong> found on {{ found.provider }}. {{ song().lyrics?.length ? 'Replace the existing lyrics with these?' : 'Use these lyrics?' }}</p>
-      <div class="candidate-actions">
-        <button type="button" class="secondary" (click)="previewing.set(!previewing())"><svg lucideEye [size]="15"></svg>{{ previewing() ? 'Hide preview' : 'Preview' }}</button>
-        <button type="button" class="secondary" (click)="discardCandidate()" [disabled]="busy()">Keep current</button>
-        <button type="button" class="primary" (click)="replaceWithCandidate()" [disabled]="busy()">{{ song().lyrics?.length ? 'Replace' : 'Use lyrics' }}</button>
+
+    @if (notFound()) {
+      <p class="empty-note">No matching lyrics found across enabled providers.</p>
+    }
+
+    @if (candidate(); as found) {
+      <div class="candidate-box" role="group" aria-label="Fetched lyrics">
+        <div class="candidate-head">
+          <p>
+            <strong>{{ found.level === 'word' ? 'Word-synced' : 'Line-synced' }}</strong>
+            found via {{ found.provider }}
+          </p>
+          <div class="candidate-actions">
+            <button type="button" class="pill-btn" (click)="previewing.set(!previewing())">
+              <svg lucideEye [size]="13" aria-hidden="true"></svg>
+              <span>{{ previewing() ? 'Hide' : 'Preview' }}</span>
+            </button>
+            <button type="button" class="pill-btn" [disabled]="busy()" (click)="discardCandidate()">
+              Dismiss
+            </button>
+            <button type="button" class="pill-btn primary" [disabled]="busy()" (click)="replaceWithCandidate()">
+              <svg lucideCheck [size]="14" aria-hidden="true"></svg>
+              <span>{{ song().lyrics?.length ? 'Replace' : 'Apply' }}</span>
+            </button>
+          </div>
+        </div>
+
+        @if (previewing()) {
+          <ol class="preview-list" aria-label="Lyrics preview">
+            @for (line of previewLines(); track $index) {
+              <li>
+                <time>{{ line.time }}</time>
+                <span>{{ line.text }}</span>
+              </li>
+            } @empty {
+              <li class="preview-empty">Preview unavailable for this format.</li>
+            }
+          </ol>
+        }
       </div>
-      @if (previewing()) {
-        <ol class="preview" aria-label="Lyrics preview">
-          @for (line of previewLines(); track $index) { <li><time>{{ line.time }}</time><span>{{ line.text }}</span></li> }
-        </ol>
-      }
-    </div>
-  }
-  @if (busy()) { <p class="status-note">Updating lyrics…</p> }
-  @if (error()) { <p class="panel-error" role="alert">{{ error() }}</p> }
+    }
+
+    @if (error()) {
+      <p class="panel-error" role="alert">{{ error() }}</p>
+    }
+  </div>
 </section>

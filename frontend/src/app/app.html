@@ -102,6 +102,13 @@
           <span>Pin queue</span>
         }
       </button>
+      @if (settings.developerMode()) {
+        <hr />
+        <button type="button" role="menuitem" (click)="openDevLogs()">
+          <svg lucideTerminal [size]="16" aria-hidden="true"></svg>
+          <span>Open developer logs</span>
+        </button>
+      }
     } @else if (!menu.selection && !menu.input) {
       <span class="menu-empty">No actions available</span>
     }

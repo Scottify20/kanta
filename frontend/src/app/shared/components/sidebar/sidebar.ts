@@ -16,6 +16,7 @@ import {
   LucideSettings,
 } from '@lucide/angular';
 
+import { LibraryToolsService } from '../../../features/settings/data-access/library-tools.service';
 import { LayoutService } from '../../services/layout.service';
 import { OverlayScrollbarService } from '../../services/overlay-scrollbar.service';
 import { EdgeRevealDetector } from '../../util/edge-reveal';
@@ -36,6 +37,7 @@ import { EdgeRevealDetector } from '../../util/edge-reveal';
 })
 export class Sidebar {
   readonly layout = inject(LayoutService);
+  protected readonly libraryTools = inject(LibraryToolsService);
   private readonly scrollbar = inject(OverlayScrollbarService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly edgeTabEl = viewChild<ElementRef<HTMLElement>>('edgeTab');
@@ -67,6 +69,7 @@ export class Sidebar {
 
   constructor() {
     this.edgeSensor.attach();
+    this.libraryTools.syncActiveTasks();
     this.destroyRef.onDestroy(() => {
       this.edgeSensor.destroy();
       if (this.leaveTimer) clearTimeout(this.leaveTimer);

@@ -21,6 +21,38 @@ import { QueueItem, QueuePriority, QueueSnapshot } from '../interfaces/queue.mod
 import { API_URL } from '../../../app.config';
 import { cleanStemTitle } from '../../../shared/services/songs.service';
 
+export interface MidiImportSummary {
+  artist: string;
+  album: string;
+  title: string;
+  display_artist: string;
+  display_album: string;
+  display_title: string;
+  is_standalone: boolean;
+  midi_file: string;
+  verdict: string;
+  note_count: number;
+  has_midi_lyrics: boolean;
+  applied_to_original: boolean;
+  filled_lyrics: boolean;
+}
+
+export interface AddTrackResponse {
+  item: QueueItem | null;
+  skipped?: 'already_in_library' | 'already_queued' | null;
+  message?: string;
+  midi_import?: MidiImportSummary;
+  existing?: {
+    artist: string;
+    album: string;
+    title: string;
+    display_title: string;
+    display_artist: string;
+    display_album: string;
+    upgraded_lyrics?: boolean;
+  };
+}
+
 export function sanitizeQueueItem(item: QueueItem): QueueItem {
   return {
     ...item,
@@ -58,7 +90,8 @@ export class QueueService {
 
   readonly queue$: Observable<QueueSnapshot> = new Observable<QueueSnapshot>((subscriber) => {
     this.streaming = false;
-    const source = typeof EventSource === 'undefined' ? null : new EventSource(`${API_URL}/api/queue/stream`);
+    const source =
+      typeof EventSource === 'undefined' ? null : new EventSource(`${API_URL}/api/queue/stream`);
     const closeSource = (): void => {
       this.streaming = false;
       source?.close();
@@ -82,7 +115,9 @@ export class QueueService {
     }
 
     const polling = merge(
-      timer(source ? POLL_INITIAL_DELAY_MS : 0, POLL_INTERVAL_MS).pipe(filter(() => !this.streaming)),
+      timer(source ? POLL_INITIAL_DELAY_MS : 0, POLL_INTERVAL_MS).pipe(
+        filter(() => !this.streaming),
+      ),
       this.refresh$,
     )
       .pipe(
@@ -114,27 +149,26 @@ export class QueueService {
     }
   }
 
-addTrack(
+  addTrack(
     file: File,
     priority: 1 | 2 = 2,
     lyrics?: File,
-  ): Observable<{ item: QueueItem | null; skipped?: 'already_in_library' | 'already_queued' | null; message?: string }> {
+    forceReprocess = false,
+    midiMode: 'auto' | 'attach' | 'standalone' = 'auto',
+  ): Observable<AddTrackResponse> {
     const form = new FormData();
     form.append('file', file);
     form.append('priority', String(priority));
     if (lyrics) form.append('lyrics', lyrics);
-    return this.http
-      .post<{ item: QueueItem | null; skipped?: 'already_in_library' | 'already_queued' | null; message?: string }>(
-        `${API_URL}/api/queue/add`,
-        form,
-      )
-      .pipe(
-        map((res) => (res.item ? { ...res, item: sanitizeQueueItem(res.item) } : res)),
-        tap(({ item }) => {
-          if (item) this.trackAdded$.next(item);
-          this.refresh(false);
-        }),
-      );
+    if (forceReprocess) form.append('force_reprocess', 'true');
+    if (midiMode !== 'auto') form.append('midi_mode', midiMode);
+    return this.http.post<AddTrackResponse>(`${API_URL}/api/queue/add`, form).pipe(
+      map((res) => (res.item ? { ...res, item: sanitizeQueueItem(res.item) } : res)),
+      tap(({ item }) => {
+        if (item) this.trackAdded$.next(item);
+        this.refresh(false);
+      }),
+    );
   }
 
   addProcessedTrack(

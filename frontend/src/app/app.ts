@@ -23,8 +23,9 @@ import {
   LucideRefreshCw,
   LucideScissors,
   LucideSettings,
+  LucideTerminal,
 } from '@lucide/angular';
-import { filter, map, startWith } from 'rxjs';
+import { EMPTY, catchError, filter, map, retry, startWith } from 'rxjs';
 
 import { MetadataEditor } from './features/library/ui/metadata-editor/metadata-editor';
 import { QueueSheet } from './features/queue/ui/queue-sheet/queue-sheet';
@@ -36,13 +37,19 @@ import { ToastHost } from './shared/components/toast-host/toast-host';
 import { SetupModal } from './shared/components/setup-modal/setup-modal';
 import { Sidebar } from './shared/components/sidebar/sidebar';
 import { AudioPlayerService } from './shared/services/audio-player.service';
+import { DevLogsService } from './shared/services/dev-logs.service';
 import { FullscreenService } from './shared/services/fullscreen.service';
 import { KANTA_DRAG_TYPE, LayoutService } from './shared/services/layout.service';
 import { OverlayScrollbarService } from './shared/services/overlay-scrollbar.service';
 import { autoScrollDuringDrag } from './shared/util/drag-autoscroll';
 import { EntryActionsService } from './shared/services/entry-actions.service';
 import { LibraryService } from './shared/services/library.service';
+import { LyricsColorService } from './shared/services/lyrics-color.service';
+import { LyricsDisplayService } from './shared/services/lyrics-display.service';
+import { PartySessionService } from './shared/services/party-session.service';
+import { PlaybackSettingsService } from './shared/services/playback-settings.service';
 import { SetupService } from './shared/services/setup.service';
+import { SettingsService } from './shared/services/settings.service';
 import { SongManifest, SongsService } from './shared/services/songs.service';
 import { QueueItem } from './features/queue/interfaces/queue.models';
 import { PopupStateService } from './shared/services/popup-state.service';
@@ -72,6 +79,7 @@ import { ToastService } from './shared/services/toast.service';
     LucideRefreshCw,
     LucideScissors,
     LucideSettings,
+    LucideTerminal,
   ],
   templateUrl: './app.html',
   styleUrl: './app.scss',
@@ -81,8 +89,16 @@ export class App implements OnDestroy {
   readonly songs = inject(SongsService);
   readonly audioPlayer = inject(AudioPlayerService);
   readonly setup = inject(SetupService);
+  readonly settings = inject(SettingsService);
   readonly entryActions = inject(EntryActionsService);
   readonly library = inject(LibraryService);
+
+  private readonly devLogs = inject(DevLogsService);
+  private readonly partySession = inject(PartySessionService);
+  private readonly playbackSettings = inject(PlaybackSettingsService);
+  private readonly lyricsColors = inject(LyricsColorService);
+  private readonly lyricsDisplay = inject(LyricsDisplayService);
+
   private readonly router = inject(Router);
   private readonly route = toSignal(
     this.router.events.pipe(
@@ -173,7 +189,25 @@ export class App implements OnDestroy {
     this.document.addEventListener('dragleave', this.onDocumentDragLeave);
     this.resetIdleCursorTimer();
 
-    // Reset shared .content scroll only when navigating to non-library routes; Library owns its own scroll.
+    // Hydrate backend preferences once Python finishes booting (skipped in the standalone /logs popup).
+    if (!this.logsWindow) {
+      this.settings
+        .getSettings()
+        .pipe(
+          retry({ count: 15, delay: 1500 }),
+          catchError(() => EMPTY),
+          takeUntilDestroyed(),
+        )
+        .subscribe((appSettings) => {
+          const ui = appSettings.ui ?? appSettings.ui_defaults;
+          this.playbackSettings.hydrateFromBackend(ui);
+          this.partySession.hydrateUiFromBackend(ui);
+          this.lyricsColors.hydrateFromBackend(ui);
+          this.lyricsDisplay.hydrateFromBackend(ui);
+          this.audioPlayer.hydrateFromBackend(ui);
+        });
+    }
+
     this.router.events
       .pipe(
         filter((event): event is NavigationEnd => event instanceof NavigationEnd),
@@ -237,12 +271,15 @@ export class App implements OnDestroy {
     event.preventDefault();
     this.popups.closeAll();
     const target = event.target instanceof Element ? event.target.closest('input, textarea') : null;
-    const candidate = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement ? target : null;
+    const candidate =
+      target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement ? target : null;
     const input = candidate && candidate.selectionStart !== null ? candidate : null;
     const secret = input instanceof HTMLInputElement && input.type === 'password';
     const selection = input
-      ? secret ? '' : input.value.slice(input.selectionStart ?? 0, input.selectionEnd ?? 0)
-      : window.getSelection()?.toString() ?? '';
+      ? secret
+        ? ''
+        : input.value.slice(input.selectionStart ?? 0, input.selectionEnd ?? 0)
+      : (window.getSelection()?.toString() ?? '');
     const url = this.route();
     this.contextMenu.set({
       x: event.clientX,
@@ -273,7 +310,9 @@ export class App implements OnDestroy {
         if (!context.input || context.input.readOnly || context.input.disabled) {
           throw new Error('The text field is no longer editable');
         }
-        if (context.input.value !== context.value) throw new Error('Text changed while accessing the clipboard');
+        if (context.input.value !== context.value) {
+          throw new Error('Text changed while accessing the clipboard');
+        }
         context.input.setRangeText(text, context.start, context.end, 'end');
         context.input.dispatchEvent(new Event('input', { bubbles: true }));
         context.input.focus();
@@ -283,7 +322,9 @@ export class App implements OnDestroy {
           if (!context.input || context.input.readOnly || context.input.disabled) {
             throw new Error('The text field is no longer editable');
           }
-          if (context.input.value !== context.value) throw new Error('Text changed while accessing the clipboard');
+          if (context.input.value !== context.value) {
+            throw new Error('Text changed while accessing the clipboard');
+          }
           context.input.setRangeText('', context.start, context.end, 'end');
           context.input.dispatchEvent(new Event('input', { bubbles: true }));
           context.input.focus();
@@ -329,14 +370,27 @@ export class App implements OnDestroy {
     });
   }
 
+  openDevLogs(): void {
+    this.contextMenu.set(null);
+    void this.devLogs.openWindow();
+  }
+
   @HostListener('document:keydown', ['$event'])
   onPlaybackShortcut(event: KeyboardEvent): void {
     const target = event.target as HTMLElement | null;
     if (
-      this.logsWindow || event.code !== 'Space' || event.repeat || event.defaultPrevented ||
-      event.ctrlKey || event.metaKey || event.altKey || event.shiftKey ||
-      target?.isContentEditable || target?.closest('input, textarea, select, button, a, [role="button"], [role="slider"]')
-    ) return;
+      this.logsWindow ||
+      event.code !== 'Space' ||
+      event.repeat ||
+      event.defaultPrevented ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      event.shiftKey ||
+      target?.isContentEditable ||
+      target?.closest('input, textarea, select, button, a, [role="button"], [role="slider"]')
+    )
+      return;
     if (this.audioPlayer.isPlaying()) {
       event.preventDefault();
       this.audioPlayer.pause();
@@ -358,7 +412,9 @@ export class App implements OnDestroy {
     if (this.layout.dragActive() || event.button !== 0) return;
     const target = event.target as Element | null;
     if (!target?.isConnected) return;
-    if (target.closest('.panel, .cdk-overlay-container, [aria-expanded], [role="dialog"], dialog')) return;
+    if (target.closest('.panel, .cdk-overlay-container, [aria-expanded], [role="dialog"], dialog')) {
+      return;
+    }
     if (this.overlayScrollbar.isScrollbarInside(target, '.panel')) return;
     this.layout.closeSidebar();
     if (!this.layout.queuePinned() && !target.closest('[draggable="true"]')) {
@@ -385,10 +441,15 @@ export class App implements OnDestroy {
   onMetadataSaved(song: SongManifest): void {
     const previous = this.entryActions.editingSong();
     if (previous) {
-      this.library.songs.update((songs) => songs.map((entry) =>
-        entry.artist === previous.artist && entry.album === previous.album && entry.title === previous.title
-          ? song : entry,
-      ));
+      this.library.songs.update((songs) =>
+        songs.map((entry) =>
+          entry.artist === previous.artist &&
+          entry.album === previous.album &&
+          entry.title === previous.title
+            ? song
+            : entry,
+        ),
+      );
     }
     this.entryActions.editingSong.set(song);
     this.library.load(true).catch((error: unknown) => {

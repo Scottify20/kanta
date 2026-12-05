@@ -1,0 +1,234 @@
+<!-- Export Surface -->
+<section class="glass-card">
+  <header class="card-head">
+    <span class="card-title">
+      <span>Export backup</span>
+      <app-info-tip text="Downloads a versioned JSON snapshot of the selected Kanta settings and data." />
+    </span>
+    <button
+      class="pill-btn primary"
+      type="button"
+      [disabled]="!canExport()"
+      (click)="exportBackup()"
+    >
+      <svg lucideDownload [size]="14" aria-hidden="true"></svg>
+      <span>{{ exporting() ? 'Exporting…' : 'Export JSON' }}</span>
+    </button>
+  </header>
+
+  <div class="cat-grid">
+    @for (cat of categories; track cat.id) {
+      <div class="cat-pill" [class.selected]="exportSelected().has(cat.id)">
+        <label class="cat-hit">
+          <input
+            type="checkbox"
+            [checked]="exportSelected().has(cat.id)"
+            (change)="toggleExportCategory(cat.id)"
+          />
+          <span class="cat-label">
+            <span>{{ cat.label }}</span>
+            @if (cat.sensitive) { <em class="tag-warn">Private</em> }
+            @if (cat.machineSpecific) { <em class="tag-note">This PC</em> }
+          </span>
+        </label>
+        <app-info-tip [text]="cat.tip" [ariaLabel]="'About ' + cat.label" />
+      </div>
+    }
+  </div>
+</section>
+
+<!-- Import Surface -->
+<section class="glass-card">
+  <header class="card-head">
+    <span class="card-title">
+      <span>Import backup</span>
+      <app-info-tip text="Inspect a backup JSON file first and pick which categories to restore." />
+    </span>
+    <label class="pill-btn file-btn">
+      <input type="file" accept="application/json,.json" (change)="onImportFileSelected($event)" />
+      <svg lucideUpload [size]="14" aria-hidden="true"></svg>
+      <span>{{ inspecting() ? 'Checking…' : 'Choose file' }}</span>
+    </label>
+  </header>
+
+  @if (!importInspect()) {
+    <div class="drop-zone" (dragover)="$event.preventDefault()" (drop)="onImportDrop($event)">
+      <svg lucideUpload [size]="16" aria-hidden="true"></svg>
+      <span>Drop <code>kanta-backup-*.json</code> here</span>
+    </div>
+  } @else {
+    @let info = importInspect()!;
+    <div class="import-preview">
+      <div class="preview-meta">
+        <div>
+          <strong>{{ importFileName() }}</strong>
+          <small>{{ formatExportDate(info.exported_at) }} · v{{ info.schema_version }}</small>
+        </div>
+        <button class="icon-btn" type="button" aria-label="Cancel import" (click)="clearImport()">
+          <svg lucideX [size]="15" aria-hidden="true"></svg>
+        </button>
+      </div>
+
+      @if (info.warnings.length) {
+        <div class="warning-list">
+          @for (warn of info.warnings; track warn) {
+            <p>
+              <svg lucideCircleAlert [size]="13" aria-hidden="true"></svg>
+              <span>{{ warn }}</span>
+            </p>
+          }
+        </div>
+      }
+
+      <div class="cat-grid">
+        @for (cat of availableImportCategories(); track cat.id) {
+          <div class="cat-pill" [class.selected]="importSelected().has(cat.id)">
+            <label class="cat-hit">
+              <input
+                type="checkbox"
+                [checked]="importSelected().has(cat.id)"
+                (change)="toggleImportCategory(cat.id)"
+              />
+              <span class="cat-label">
+                <span>{{ cat.label }}</span>
+                <em class="tag-count">{{ cat.count }}</em>
+              </span>
+            </label>
+            <app-info-tip [text]="cat.tip" [ariaLabel]="'About ' + cat.label" />
+          </div>
+        }
+      </div>
+
+      @if (importSelected().has('singer_profiles') || importSelected().has('playlists')) {
+        <div class="merge-row-group">
+          @if (importSelected().has('singer_profiles')) {
+            <div class="merge-row">
+              <span>Singers</span>
+              <div class="mini-segment" role="radiogroup" aria-label="Singer profile restore mode">
+                <button type="button" [class.selected]="mergeProfiles()" (click)="mergeProfiles.set(true)">Merge</button>
+                <button type="button" [class.selected]="!mergeProfiles()" (click)="mergeProfiles.set(false)">Replace</button>
+              </div>
+            </div>
+          }
+          @if (importSelected().has('playlists')) {
+            <div class="merge-row">
+              <span>Playlists</span>
+              <div class="mini-segment" role="radiogroup" aria-label="Playlist restore mode">
+                <button type="button" [class.selected]="mergePlaylists()" (click)="mergePlaylists.set(true)">Merge</button>
+                <button type="button" [class.selected]="!mergePlaylists()" (click)="mergePlaylists.set(false)">Replace</button>
+              </div>
+            </div>
+          }
+        </div>
+      }
+
+      <div class="preview-footer">
+        <button class="pill-btn" type="button" (click)="clearImport()">Cancel</button>
+        <button
+          class="pill-btn primary"
+          type="button"
+          [disabled]="!canImport()"
+          (click)="confirmImport()"
+        >
+          <svg lucideCheck [size]="14" aria-hidden="true"></svg>
+          <span>{{ importing() ? 'Restoring…' : 'Restore' }}</span>
+        </button>
+      </div>
+    </div>
+  }
+
+  @if (importError()) {
+    <p class="error-msg" role="alert">{{ importError() }}</p>
+  }
+</section>
+
+<!-- Diagnostics & Reset Surface -->
+<section class="glass-card is-flush">
+  <div class="list-row">
+    <span class="row-label">
+      <svg lucideTerminal [size]="14" class="inline-icon" aria-hidden="true"></svg>
+      <label for="settings-dev-mode">Developer mode</label>
+      <app-info-tip text="Adds 'Open developer logs' to the right-click context menu. Off by default." />
+    </span>
+    <input
+      id="settings-dev-mode"
+      class="switch"
+      type="checkbox"
+      role="switch"
+      aria-label="Enable developer mode"
+      [checked]="developerMode()"
+      (change)="developerModeChange.emit($any($event.target).checked)"
+    />
+  </div>
+
+  <div class="list-row">
+    <span class="row-label">
+      <span>Reset to defaults</span>
+      <app-info-tip text="Restores default Kanta settings. You can keep your folders, API keys, and singers." />
+    </span>
+    <button class="pill-btn danger" type="button" (click)="resetModalOpen.set(true)">
+      <svg lucideRotateCcw [size]="14" aria-hidden="true"></svg>
+      <span>Reset…</span>
+    </button>
+  </div>
+</section>
+
+<!-- Selective Reset Confirmation Modal -->
+<app-modal-shell
+  [open]="resetModalOpen()"
+  maxWidth="28rem"
+  ariaLabelledBy="reset-modal-title"
+  (closed)="resetModalOpen.set(false)"
+>
+  <div class="reset-modal">
+    <header class="reset-head">
+      <h2 id="reset-modal-title">Reset settings?</h2>
+      <p>Choose what to keep before restoring defaults.</p>
+    </header>
+
+    <div class="reset-list">
+      <label class="reset-row">
+        <span>Keep output &amp; models folders</span>
+        <input
+          class="switch"
+          type="checkbox"
+          role="switch"
+          [checked]="resetKeepFolders()"
+          (change)="resetKeepFolders.set($any($event.target).checked)"
+        />
+      </label>
+
+      <label class="reset-row">
+        <span>Keep API keys</span>
+        <input
+          class="switch"
+          type="checkbox"
+          role="switch"
+          [checked]="resetKeepKeys()"
+          (change)="resetKeepKeys.set($any($event.target).checked)"
+        />
+      </label>
+
+      <label class="reset-row">
+        <span>Keep saved singer profiles</span>
+        <input
+          class="switch"
+          type="checkbox"
+          role="switch"
+          [checked]="resetKeepProfiles()"
+          (change)="resetKeepProfiles.set($any($event.target).checked)"
+        />
+      </label>
+    </div>
+
+    <footer class="reset-footer">
+      <button class="pill-btn" type="button" [disabled]="resetting()" (click)="resetModalOpen.set(false)">
+        Cancel
+      </button>
+      <button class="pill-btn danger-solid" type="button" [disabled]="resetting()" (click)="confirmReset()">
+        <svg lucideRotateCcw [size]="14" aria-hidden="true"></svg>
+        <span>{{ resetting() ? 'Resetting…' : 'Reset' }}</span>
+      </button>
+    </footer>
+  </div>
+</app-modal-shell>

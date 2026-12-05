@@ -2,12 +2,20 @@ import { Injectable, signal } from '@angular/core';
 
 export type ToastKind = 'success' | 'error' | 'info';
 
+export interface ToastAction {
+  label: string;
+  variant?: 'primary' | 'default' | 'danger';
+  onClick: () => void;
+}
+
 export interface Toast {
   id: number;
   kind: ToastKind;
   message: string;
   detail?: string;
   loading?: boolean;
+  actions?: ToastAction[];
+  onDismiss?: () => void;
 }
 
 @Injectable({ providedIn: 'root' })
@@ -20,7 +28,12 @@ export class ToastService {
     message: string,
     kind: ToastKind = 'info',
     durationMs: number | null = 4500,
-    extra?: { detail?: string; loading?: boolean },
+    extra?: {
+      detail?: string;
+      loading?: boolean;
+      actions?: ToastAction[];
+      onDismiss?: () => void;
+    },
   ): number {
     const toast: Toast = { id: this.nextId++, kind, message, ...extra };
     this.toasts.update((list) => [...list.slice(-3), toast]);
@@ -50,9 +63,11 @@ export class ToastService {
     return this.show(message, 'error', 8000, detail ? { detail } : undefined);
   }
 
-  dismiss(id: number): void {
+  dismiss(id: number, notifyCallback = true): void {
     this.clearTimer(id);
+    const existing = this.toasts().find((t) => t.id === id);
     this.toasts.update((list) => list.filter((toast) => toast.id !== id));
+    if (notifyCallback) existing?.onDismiss?.();
   }
 
   private scheduleDismiss(id: number, durationMs: number): void {

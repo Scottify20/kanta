@@ -112,3 +112,24 @@
 .reset-btn {
   @include controls.reset-pill-button;
 }
+
+.timing-footer-actions {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 0.4rem;
+
+  .reset-btn {
+    justify-self: stretch;
+    justify-content: center;
+  }
+
+  .auto-sync-btn {
+    color: #fff;
+    background: color-mix(in srgb, var(--color-accent, #ffffff) 22%, rgba(255, 255, 255, 0.12));
+    box-shadow: inset 0 1px 0 color-mix(in srgb, var(--color-accent, #ffffff) 42%, rgba(255, 255, 255, 0.24));
+
+    &:hover:not(:disabled) {
+      background: color-mix(in srgb, var(--color-accent, #ffffff) 32%, rgba(255, 255, 255, 0.16));
+    }
+  }
+}

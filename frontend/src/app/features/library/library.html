@@ -69,6 +69,7 @@
             (sortChange)="setSort($event)"
             [(layout)]="layout"
             [(lyricsFilter)]="lyricsFilter"
+            [(sourceFilter)]="sourceFilter"
             [showNewPlaylist]="playlists().length > 0"
             (tabDoubleClick)="scrollToTopSmooth()"
             (createPlaylist)="playlistDraft.set({ id: null, name: '' })"
@@ -139,12 +140,12 @@
               </section>
             }
           </div>
-        } @else if (!library.loading()) {
+        } @else if (!library.loading() && !detailLoading()) {
           <div class="empty-state">
             <p class="empty">No songs found for this artist.</p>
           </div>
         }
-      } @else if (entries().length) {
+      } @else if (totalEntryCount() > 0) {
         @let vr = virtualRange();
         <div
           #entriesEl
@@ -163,19 +164,19 @@
             />
           }
         </div>
-      } @else if (!library.loading()) {
+      } @else if (!library.loading() && !library.loadingPage() && !detailLoading() && pagedMeta().initialized) {
         <div class="empty-state">
           <p class="empty">
-            @if (!detail() && tab() === 'songs' && lyricsFilter() !== 'all') {
-              No songs match this filter.
+            @if (!detail() && tab() === 'songs' && hasActiveSongFilters()) {
+              No songs match your active filters.
             } @else if (!detail() && tab() === 'playlists') {
               No playlists yet. Create one to group songs for your session.
             } @else {
-              Your catalog is empty. Drop songs into the queue to process and add them here.
+              Your catalog is empty. Drop audio or MIDI/KAR files into the queue to add them here.
             }
           </p>
-          @if (!detail() && tab() === 'songs' && lyricsFilter() !== 'all') {
-            <button type="button" class="empty-reset" (click)="lyricsFilter.set('all')">
+          @if (!detail() && tab() === 'songs' && hasActiveSongFilters()) {
+            <button type="button" class="empty-reset" (click)="resetSongFilters()">
               Show all songs
             </button>
           } @else if (!detail() && tab() === 'playlists' && !playlistDraft()) {
@@ -198,7 +199,7 @@
         [layout]="effectiveLayout()"
         [selected]="catalogSelection.selection().has(entry.key)"
         [current]="currentSongEntryKey() === entry.key"
-        [disabled]="processing.isEntryUnavailable(entry)"
+        [disabled]="isEntryDisabled(entry)"
         [progress]="processing.progressOf(entry)"
         [fitSinger]="fitSinger()"
         [showAlbum]="showAlbumColumn()"
@@ -206,12 +207,12 @@
         (selectOnly)="catalogSelection.selectOnly(entry)"
         (quickAction)="onQuickAction(entry, $event)"
         (menuRequested)="openEntryMenu(entry, $event)"
-        (dragStarted)="catalogSelection.startDrag($event, entry, entries())"
+        (dragStarted)="catalogSelection.startDrag($event, entry, visibleEntries())"
         (dragEnded)="catalogSelection.endDrag()"
       />
     </ng-template>
 
-    @if (library.loading()) {
+    @if (library.loading() || detailLoading() || (library.loadingPage() && renderedEntries().length === 0)) {
       <p class="loading" role="status"><span class="spinner" aria-hidden="true"></span>Loading catalog…</p>
     }
   </div>

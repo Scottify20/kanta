@@ -19,7 +19,8 @@
         "fullscreen": false,
         "minWidth": 900,
         "minHeight": 600,
-        "dragDropEnabled": false
+        "dragDropEnabled": false,
+        "additionalBrowserArgs": "--disable-features=WASAPIRawAudioCapture"
       }
     ],
     "security": {

@@ -15,12 +15,19 @@ import {
   viewChild,
 } from '@angular/core';
 import { RouterLink } from '@angular/router';
-import { LucideDisc3, LucideListMusic, LucideMusic, LucideX } from '@lucide/angular';
+import {
+  LucideLayoutGrid,
+  LucideListMusic,
+  LucideMicVocal,
+  LucideMusic,
+  LucideX,
+} from '@lucide/angular';
 
 import { SearchBar } from '../../shared/components/search-bar/search-bar';
 import { FullscreenService } from '../../shared/services/fullscreen.service';
 import { LayoutService } from '../../shared/services/layout.service';
 import { PopupStateService } from '../../shared/services/popup-state.service';
+import { isImageReady, markImageReady } from '../../shared/util/image-preload';
 import { NowPlayingControllerService } from './data-access/now-playing-controller.service';
 import { LyricsStage } from './ui/lyrics-stage/lyrics-stage';
 import { PartyHeaderStrip } from './ui/party-header-strip/party-header-strip';
@@ -40,8 +47,9 @@ const EXIT_MORPH_MS = 460;
     LyricsStage,
     PlayerDock,
     PartyHeaderStrip,
-    LucideDisc3,
+    LucideLayoutGrid,
     LucideListMusic,
+    LucideMicVocal,
     LucideMusic,
     LucideX,
   ],
@@ -73,6 +81,18 @@ export class NowPlaying implements OnDestroy {
 
   readonly trackAreaCollapsed = signal(false);
   readonly isSeeking = signal(false);
+  private readonly loadedAnnouncementCover = signal<string | null>(null);
+
+  readonly announcementCoverInstant = computed(() => {
+    const url = this.controller.announcement()?.coverUrl;
+    return !!url && isImageReady(url);
+  });
+
+  readonly announcementCoverLoaded = computed(() => {
+    const url = this.controller.announcement()?.coverUrl;
+    return !!url && (this.announcementCoverInstant() || this.loadedAnnouncementCover() === url);
+  });
+
   private hideTimer: ReturnType<typeof setTimeout> | null = null;
   private lastAnimatedAnnouncementId = 0;
   private morphSeq = 0;
@@ -96,7 +116,15 @@ export class NowPlaying implements OnDestroy {
     effect(() => {
       const isActive = this.active();
       const intro = this.controller.announcement();
-      if (!isActive || !intro || intro.exiting || intro.id === this.lastAnimatedAnnouncementId) {
+      if (!intro) {
+        untracked(() => {
+          this.morphSeq++;
+          this.cancelMorphAnimations();
+          this.cancelProgressAnimation();
+        });
+        return;
+      }
+      if (!isActive || intro.exiting || intro.id === this.lastAnimatedAnnouncementId) {
         return;
       }
       this.lastAnimatedAnnouncementId = intro.id;
@@ -130,6 +158,36 @@ export class NowPlaying implements OnDestroy {
       onCleanup(() => this.document.removeEventListener('keydown', onKeydown, { capture: true }));
     });
 
+    // Stage shortcuts: 'M' cycles Guide Melody (Off/Manual/Auto), 'S' toggles Original <-> Karaoke MIDI.
+    effect((onCleanup) => {
+      if (!this.active()) return;
+      const onShortcut = (event: KeyboardEvent): void => {
+        if (
+          event.ctrlKey ||
+          event.metaKey ||
+          event.altKey ||
+          event.repeat ||
+          this.controller.announcement() ||
+          this.searchActive()
+        ) {
+          return;
+        }
+        const target = event.target as HTMLElement | null;
+        if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
+
+        const key = event.key.toLowerCase();
+        if (key === 'm' && this.controller.canControlGuideMelody()) {
+          event.preventDefault();
+          this.controller.cycleGuideMelodyModeShortcut();
+        } else if (key === 's' && this.controller.canSwitchPlaybackMode()) {
+          event.preventDefault();
+          this.controller.togglePlaybackModeShortcut();
+        }
+      };
+      this.document.addEventListener('keydown', onShortcut);
+      onCleanup(() => this.document.removeEventListener('keydown', onShortcut));
+    });
+
     effect(() => {
       if (this.fullscreen.active()) {
         untracked(() => this.startHideTimer());
@@ -146,6 +204,11 @@ export class NowPlaying implements OnDestroy {
         untracked(() => this.startHideTimer());
       }
     });
+  }
+
+  onAnnouncementCoverLoad(url: string): void {
+    markImageReady(url);
+    this.loadedAnnouncementCover.set(url);
   }
 
   onAnnouncementOrigin(rect: DOMRect): void {

@@ -1,109 +1,778 @@
-<div class="editor-backdrop" [class.leaving]="leaving()" (click)="requestClose()">
-  <section class="editor-sheet" [class.leaving]="leaving()" (click)="$event.stopPropagation()" aria-label="Edit song metadata" role="dialog" aria-modal="true">
-    <header class="editor-header">
-      <div><p class="eyebrow">LIBRARY / SONG DETAILS</p><h2>Edit metadata</h2><p class="song-caption">{{ manifest()?.title }} · {{ manifest()?.artist }}</p></div>
-      <button class="icon-button" type="button" appTooltip="Close editor" aria-label="Close editor" (click)="requestClose()"><svg lucideX [size]="18"></svg></button>
+<div
+  class="editor-backdrop"
+  [class.leaving]="leaving()"
+  [style.--cat-accent]="activeTabMeta().accent"
+  (click)="requestClose()"
+>
+  <section
+    class="editor-sheet"
+    [class.leaving]="leaving()"
+    (click)="$event.stopPropagation(); keyPickerOpen.set(false)"
+    aria-label="Edit song metadata"
+    role="dialog"
+    aria-modal="true"
+  >
+    <!-- Header + Library/Queue-style Pill Tab Bar -->
+    <header class="editor-header-shell" [class.is-stuck]="headerStuck()">
+      <div class="editor-header">
+        <div class="header-song">
+          <span class="header-thumb" [class.is-midi]="isMidiOnly() && !headerThumbUrl()" aria-hidden="true">
+            @if (headerThumbUrl(); as thumb) {
+              <img [src]="thumb" alt="" decoding="async" />
+            } @else {
+              <svg lucideMusic [size]="20"></svg>
+            }
+          </span>
+          <div class="header-copy">
+            <div class="header-title-row">
+              <h2>{{ headerTitle() || 'Edit song' }}</h2>
+              @if (isMidiOnly()) {
+                <span class="source-pill is-midi" appTooltip="Playable MIDI Karaoke track">MIDI</span>
+              } @else if (isHybridMidi()) {
+                <span class="source-pill is-hybrid" appTooltip="Includes Original Audio & Karaoke MIDI">
+                  MIDI+
+                </span>
+              }
+            </div>
+            <p>{{ headerSubtitle() }}</p>
+          </div>
+        </div>
+
+        <button
+          class="close-btn"
+          type="button"
+          appTooltip="Close (Esc)"
+          aria-label="Close editor"
+          (click)="requestClose()"
+        >
+          <svg lucideX [size]="18" aria-hidden="true"></svg>
+        </button>
+      </div>
+
+      <nav #tabBarEl class="editor-tabs" role="tablist" aria-label="Metadata sections">
+        <span
+          class="tab-indicator"
+          [class.is-ready]="indicator().ready"
+          [class.is-animated]="indicatorAnimated()"
+          [style.transform]="indicatorTransform()"
+          [style.width.px]="indicator().width"
+          aria-hidden="true"
+        ></span>
+
+        @for (tab of tabs; track tab.id) {
+          <button
+            #tabBtn
+            type="button"
+            role="tab"
+            class="tab-btn"
+            [style.--item-accent]="tab.accent"
+            [class.active]="activeTab() === tab.id"
+            [attr.aria-selected]="activeTab() === tab.id"
+            (click)="selectTab(tab.id)"
+          >
+            <span class="tab-icon" aria-hidden="true">
+              @switch (tab.id) {
+                @case ('details') { <svg lucideTag [size]="14"></svg> }
+                @case ('cover') { <svg lucideImage [size]="14"></svg> }
+                @case ('lyrics') { <svg lucideFileText [size]="14"></svg> }
+                @case ('audio') { <svg lucideSlidersHorizontal [size]="14"></svg> }
+                @case ('info') { <svg lucideInfo [size]="14"></svg> }
+              }
+            </span>
+            <span>{{ tab.label }}</span>
+          </button>
+        }
+      </nav>
     </header>
-    <nav class="tabs" aria-label="Metadata sections">
-      <button [class.active]="activeTab() === 'general'" (click)="activeTab.set('general')"><span>General</span></button>
-      <button [class.active]="activeTab() === 'cover'" (click)="activeTab.set('cover')"><svg lucideImage [size]="16"></svg><span>Cover</span></button>
-      <button [class.active]="activeTab() === 'lyrics'" (click)="activeTab.set('lyrics')"><svg lucideFileText [size]="16"></svg><span>Lyrics</span></button>
-      <button [class.active]="activeTab() === 'replaygain'" (click)="activeTab.set('replaygain')"><svg lucideSlidersHorizontal [size]="16"></svg><span>ReplayGain</span></button>
-    </nav>
-    <main class="editor-content">
-      @if (activeTab() === 'general') {
-        <form class="field-grid" (ngSubmit)="saveMetadata()">
-          <label class="wide">Title<input name="title" [ngModel]="draft().title" (ngModelChange)="setText('title', $event)" required /></label>
-          <label>Artist<input name="artist" [ngModel]="draft().artist" (ngModelChange)="setText('artist', $event)" required /></label>
-          <label>Album<input name="album" [ngModel]="draft().album" (ngModelChange)="setText('album', $event)" required /></label>
-          <label>Album artist<input name="albumArtist" [ngModel]="draft().album_artist" (ngModelChange)="setText('album_artist', $event)" /></label>
-          <label>Year<input name="year" [ngModel]="draft().year" (ngModelChange)="setText('year', $event)" /></label>
-          <label>Genre<input name="genre" [ngModel]="draft().genre" (ngModelChange)="setText('genre', $event)" /></label>
-          <label>Track number<input name="track" type="number" min="1" [ngModel]="draft().track_number" (ngModelChange)="setNumber('track_number', $event)" /></label>
-          <label>Disc number<input name="disc" type="number" min="1" [ngModel]="draft().disc_number" (ngModelChange)="setNumber('disc_number', $event)" /></label>
-          <label>Composer<input name="composer" [ngModel]="draft().composer" (ngModelChange)="setText('composer', $event)" /></label>
-          <label>BPM<input name="bpm" type="number" min="1" [ngModel]="draft().bpm" (ngModelChange)="setNumber('bpm', $event)" /></label>
-          <div class="key-field wide" (click)="$event.stopPropagation()">
-            <div class="key-heading">
-              <span class="key-label">Musical key</span>
-              <button
-                class="analyze-stem-button"
-                type="button"
-                [disabled]="saving() || analyzingVocalRange() || analyzingMusicalKey() || !analysisAudioAvailable()"
-                (click)="analyzeMusicalKey()"
-              >
-                {{ analyzingMusicalKey() ? 'Analyzing…' : 'Re-analyze key' }}
-              </button>
-            </div>
-            <div class="key-control">
-              <input name="musicalKey" [ngModel]="draft().musical_key" (ngModelChange)="setText('musical_key', $event)" placeholder="Select or enter a key" />
-              <button class="key-picker-trigger" type="button" aria-label="Choose musical key" [attr.aria-expanded]="keyPickerOpen()" (click)="keyPickerOpen.update((open) => !open)">
-                @if (camelotCode(); as camelot) { <span class="camelot-badge">{{ camelot }}</span> }
-                <svg lucideChevronDown [size]="16"></svg>
-              </button>
-            </div>
-            @if (musicalKeyError()) { <p class="error-message" role="alert">{{ musicalKeyError() }}</p> }
-            @if (keyPickerOpen()) {
-              <section class="key-popover" role="dialog" aria-label="Choose musical key">
-                @for (mode of ['Major', 'Minor']; track mode) {
-                  <h3>{{ mode }}</h3>
-                  <div class="key-options">
-                    @for (option of musicalKeyOptions; track option.key) {
-                      @if (option.mode === mode) {
-                        <button type="button" [class.selected]="draft().musical_key.toLocaleLowerCase() === option.key.toLocaleLowerCase()" [attr.aria-pressed]="draft().musical_key.toLocaleLowerCase() === option.key.toLocaleLowerCase()" (click)="selectMusicalKey(option.key)">
-                          <span>{{ option.key }}</span><small>{{ option.camelot }}</small>
+
+    <!-- Scrollable Tab Body -->
+    <main #scrollHost class="editor-content" (scroll)="onContentScroll($event)">
+      @if (manifest(); as song) {
+        <!-- TAB 1: DETAILS -->
+        @if (activeTab() === 'details') {
+          <form class="tab-panel" (ngSubmit)="saveMetadata()">
+            <section class="group">
+              <header class="group-head">
+                <svg lucideTag [size]="15" aria-hidden="true"></svg>
+                <h3>Core identity</h3>
+                @if (isMidiOnly()) {
+                  <span class="head-meta-note">Stored in .kanta.json</span>
+                }
+              </header>
+              <div class="group-card">
+                <div class="field-grid">
+                  <label class="field wide">
+                    <span>Title</span>
+                    <input
+                      name="title"
+                      required
+                      [ngModel]="draft().title"
+                      (ngModelChange)="setText('title', $event)"
+                    />
+                  </label>
+                  <label class="field">
+                    <span>Artist</span>
+                    <input
+                      name="artist"
+                      required
+                      [ngModel]="draft().artist"
+                      (ngModelChange)="setText('artist', $event)"
+                    />
+                  </label>
+                  <label class="field">
+                    <span>Album</span>
+                    <input
+                      name="album"
+                      required
+                      [ngModel]="draft().album"
+                      (ngModelChange)="setText('album', $event)"
+                    />
+                  </label>
+                  <label class="field wide">
+                    <span>Album artist</span>
+                    <input
+                      name="albumArtist"
+                      placeholder="Optional"
+                      [ngModel]="draft().album_artist"
+                      (ngModelChange)="setText('album_artist', $event)"
+                    />
+                  </label>
+                </div>
+              </div>
+            </section>
+
+            <section class="group">
+              <header class="group-head">
+                <svg lucideMusic [size]="15" aria-hidden="true"></svg>
+                <h3>Catalog tags</h3>
+              </header>
+              <div class="group-card">
+                <div class="field-grid">
+                  <label class="field">
+                    <span>Genre</span>
+                    <input
+                      name="genre"
+                      placeholder="e.g. Pop, Rock"
+                      [ngModel]="draft().genre"
+                      (ngModelChange)="setText('genre', $event)"
+                    />
+                  </label>
+                  <label class="field">
+                    <span>Year</span>
+                    <input
+                      name="year"
+                      inputmode="numeric"
+                      placeholder="e.g. 2024"
+                      [ngModel]="draft().year"
+                      (ngModelChange)="setText('year', $event)"
+                    />
+                  </label>
+                  <label class="field">
+                    <span>Track #</span>
+                    <input
+                      name="track"
+                      type="number"
+                      min="1"
+                      placeholder="—"
+                      [ngModel]="draft().track_number"
+                      (ngModelChange)="setNumber('track_number', $event)"
+                    />
+                  </label>
+                  <label class="field">
+                    <span>Disc #</span>
+                    <input
+                      name="disc"
+                      type="number"
+                      min="1"
+                      placeholder="—"
+                      [ngModel]="draft().disc_number"
+                      (ngModelChange)="setNumber('disc_number', $event)"
+                    />
+                  </label>
+                  <label class="field wide">
+                    <span>Composer</span>
+                    <input
+                      name="composer"
+                      placeholder="Optional"
+                      [ngModel]="draft().composer"
+                      (ngModelChange)="setText('composer', $event)"
+                    />
+                  </label>
+                  <label class="field wide">
+                    <span>Comment</span>
+                    <textarea
+                      name="comment"
+                      rows="2"
+                      placeholder="Optional notes…"
+                      [ngModel]="draft().comment"
+                      (ngModelChange)="setText('comment', $event)"
+                    ></textarea>
+                  </label>
+                </div>
+              </div>
+            </section>
+          </form>
+        }
+
+        <!-- TAB 2: COVER ART & ONLINE SEARCH -->
+        @else if (activeTab() === 'cover') {
+          <div class="tab-panel">
+            <app-cover-drop-zone [song]="song" (changed)="onPanelChanged()" />
+          </div>
+        }
+
+        <!-- TAB 3: LYRICS -->
+        @else if (activeTab() === 'lyrics') {
+          <div class="tab-panel">
+            <app-lyrics-files-panel [song]="song" (changed)="onPanelChanged()" />
+          </div>
+        }
+
+        <!-- TAB 4: AUDIO, MIDI KARAOKE & ANALYSIS -->
+        @else if (activeTab() === 'audio') {
+          <div class="tab-panel">
+            <!-- MIDI Karaoke & Symbolic Melody Guide -->
+            <section class="group">
+              <header class="group-head">
+                <svg lucideMusic [size]="15" aria-hidden="true"></svg>
+                <h3>MIDI Karaoke &amp; melody guide</h3>
+                <app-info-tip
+                  text="Attach a .mid or .kar file to enable live SoundFont Karaoke MIDI playback and a reliable symbolic guide melody aligned to your studio track."
+                />
+                @if (hasMidiKaraoke()) {
+                  <span class="head-badge" [class.is-midi]="isMidiOnly()" [class.is-hybrid]="isHybridMidi()">
+                    {{ isMidiOnly() ? 'MIDI-only' : 'Hybrid' }}
+                  </span>
+                }
+              </header>
+
+              <div class="group-card">
+                <div class="metric-strip">
+                  <div class="metric-tile">
+                    <small>Melody guide</small>
+                    <strong>{{ melodySourceLabel() }}</strong>
+                  </div>
+                  <div class="metric-tile">
+                    <small>Notes</small>
+                    <strong>{{ melodyNoteCountLabel() }}</strong>
+                  </div>
+                  <div class="metric-tile">
+                    <small>Vocal channels</small>
+                    <strong>{{ hasMidiKaraoke() ? midiChannelLabel() : '—' }}</strong>
+                  </div>
+                  <div class="metric-tile">
+                    <small>Audio sync</small>
+                    <strong>
+                      {{ hasMidiKaraoke() ? midiAlignmentLabel() : '—' }}
+                      @if (isHybridMidi() && midiKeyShiftLabel() !== '—') {
+                        · {{ midiKeyShiftLabel() }}
+                      }
+                    </strong>
+                  </div>
+                </div>
+
+                <!-- Multi-Layer Vocal Track / Channel Checklist -->
+                @if (hasMidiKaraoke()) {
+                  @if (midiCandidates().length) {
+<div class="midi-tracks-block">
+                      <div class="field-head">
+                        <span class="sub-label-inline">
+                          <span>MIDI vocal melody layers</span>
+                          <app-info-tip
+                            text="Select every channel carrying the vocal melody (lead, octave doubles, vocal harmonies, or duet splits), or choose Backing only if this MIDI has no vocal track."
+                          />
+                        </span>
+                        <div class="midi-track-head-actions">
+                          @if (selectingMidiTrack()) {
+                            <span class="inline-status">Updating…</span>
+                          }
+                          <button
+                            type="button"
+                            class="inline-action-btn"
+                            [class.is-active]="midiMelodyDisabled()"
+                            appTooltip="Clear assigned melody channel and treat this MIDI as backing-only"
+                            [disabled]="saving() || anyAnalyzing() || midiMelodyDisabled()"
+                            (click)="setMidiBackingOnly()"
+                          >
+                            <svg lucideBan [size]="11" aria-hidden="true"></svg>
+                            <span>None (Backing only)</span>
+                          </button>
+                          <button
+                            type="button"
+                            class="inline-action-btn"
+                            appTooltip="Restore automatic multi-layer vocal detection"
+                            [disabled]="saving() || anyAnalyzing()"
+                            (click)="resetMidiTracksToAuto()"
+                          >
+                            <svg lucideRotateCcw [size]="11" aria-hidden="true"></svg>
+                            <span>Auto-detect</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      <div
+                        class="midi-track-list"
+                        role="group"
+                        aria-label="MIDI vocal melody channels"
+                      >
+                        @for (cand of midiCandidates(); track midiTrackKey(cand)) {
+                          <button
+                            type="button"
+                            class="midi-track-row"
+                            [class.is-selected]="isMidiTrackSelected(cand)"
+                            [attr.aria-pressed]="isMidiTrackSelected(cand)"
+                            [disabled]="saving() || anyAnalyzing()"
+                            (click)="toggleMidiTrack(cand)"
+                          >
+                            <span class="track-check" aria-hidden="true">
+                              @if (isMidiTrackSelected(cand)) {
+                                <svg lucideCheck [size]="12"></svg>
+                              }
+                            </span>
+
+                            <span class="track-copy">
+                              <span class="track-top">
+                                <strong>
+                                  Ch {{ cand.channel_display }}
+                                  @if (cand.track_name) {
+                                    · {{ cand.track_name }}
+                                  } @else {
+                                    · Track {{ cand.track }}
+                                  }
+                                </strong>
+                                @if (midiTrackRoleLabel(cand); as role) {
+                                  <span class="track-role-pill">{{ role }}</span>
+                                }
+                              </span>
+                              <small>{{ midiTrackMetaSummary(cand) }}</small>
+                            </span>
+                          </button>
+                        }
+                      </div>
+
+                      @if (midiTrackSelectionDirty()) {
+                        <div class="midi-track-actions">
+                          <span class="inline-status">
+                            @if (selectedMidiTrackKeys().length === 0) {
+                              No melody channel selected (backing only)
+                            } @else {
+                              {{ selectedMidiTrackKeys().length }}
+                              {{ selectedMidiTrackKeys().length === 1 ? 'layer' : 'layers' }} selected
+                            }
+                          </span>
+                          <button
+                            type="button"
+                            class="pill-btn primary is-compact"
+                            [disabled]="saving() || anyAnalyzing()"
+                            (click)="applyMidiTrackSelection()"
+                          >
+                            <svg lucideCheck [size]="13" aria-hidden="true"></svg>
+                            <span>
+                              {{
+                                selectingMidiTrack()
+                                  ? 'Applying…'
+                                  : selectedMidiTrackKeys().length === 0
+                                    ? 'Set backing only'
+                                    : 'Apply layers'
+                              }}
+                            </span>
+                          </button>
+                        </div>
+                      }
+                    </div>
+                  } @else if (loadingMidiTracks()) {
+                    <p class="empty-note">Inspecting MIDI tracks…</p>
+                  }
+                } @else {
+                  <p class="empty-note">
+                    No .mid or .kar attached yet. Import one to unlock Karaoke MIDI playback and a symbolic guide melody.
+                  </p>
+                }
+
+                <div class="action-bar">
+                  <input
+                    #melodyFileInput
+                    type="file"
+                    accept=".mid,.midi,.kar,.rmi,audio/midi,audio/x-midi"
+                    class="visually-hidden"
+                    (change)="onMelodyFileSelected($event)"
+                  />
+                  <button
+                    class="pill-btn primary"
+                    type="button"
+                    appTooltip="Attach or replace a .mid / .kar karaoke file (auto-aligns melody and key to studio audio)"
+                    [disabled]="saving() || anyAnalyzing()"
+                    (click)="melodyFileInput.click()"
+                  >
+                    @if (uploadingMelody()) {
+                      <svg lucideRefreshCw [size]="13" class="spin" aria-hidden="true"></svg>
+                      <span>Importing…</span>
+                    } @else {
+                      <svg lucideUpload [size]="13" aria-hidden="true"></svg>
+                      <span>{{ hasMidiKaraoke() ? 'Replace .mid / .kar' : 'Attach .mid / .kar' }}</span>
+                    }
+                  </button>
+
+                  @if (melodyMidiDownloadUrl(); as midiUrl) {
+                    <a
+                      class="pill-btn link-pill"
+                      [href]="midiUrl"
+                      [attr.download]="headerTitle() + ' (Melody).mid'"
+                      appTooltip="Download extracted vocal melody as Standard MIDI (.mid)"
+                    >
+                      <svg lucideDownload [size]="13" aria-hidden="true"></svg>
+                      <span>Export .mid</span>
+                    </a>
+                  }
+
+                  @if (melodyGuideAvailable() && !isMidiOnly()) {
+                    <button
+                      class="pill-btn"
+                      type="button"
+                      appTooltip="Remove the aligned guide melody while keeping the MIDI file attached"
+                      [disabled]="saving() || anyAnalyzing()"
+                      (click)="removeMelodyGuide()"
+                    >
+                      <svg lucideTrash2 [size]="13" aria-hidden="true"></svg>
+                      <span>{{ deletingMelody() ? 'Removing…' : 'Clear melody' }}</span>
+                    </button>
+                  }
+
+                  @if (isHybridMidi()) {
+                    @if (confirmDetachMidi()) {
+                      <button
+                        class="pill-btn danger-solid"
+                        type="button"
+                        [disabled]="saving() || anyAnalyzing()"
+                        (click)="detachMidiKaraoke()"
+                      >
+                        {{ detachingMidi() ? 'Detaching…' : 'Confirm detach' }}
+                      </button>
+                      <button
+                        class="pill-btn"
+                        type="button"
+                        (click)="confirmDetachMidi.set(false)"
+                      >
+                        Cancel
+                      </button>
+                    } @else {
+                      <button
+                        class="pill-btn danger-soft"
+                        type="button"
+                        appTooltip="Detach the .mid / .kar file from this audio song (stems stay intact)"
+                        [disabled]="saving() || anyAnalyzing()"
+                        (click)="confirmDetachMidi.set(true)"
+                      >
+                        <svg lucideTrash2 [size]="13" aria-hidden="true"></svg>
+                        <span>Detach MIDI</span>
+                      </button>
+                    }
+                  }
+                </div>
+
+                @if (midiError()) {
+                  <p class="inline-error" role="alert">{{ midiError() }}</p>
+                }
+              </div>
+            </section>
+
+            <!-- Key & Tempo -->
+            <section class="group">
+              <header class="group-head">
+                <svg lucideSparkles [size]="15" aria-hidden="true"></svg>
+                <h3>Key &amp; Tempo</h3>
+                <app-info-tip
+                  text="Click the key badge to pick from the Camelot wheel. Studio audio tracks also support automatic librosa key and BPM detection."
+                />
+              </header>
+              <div class="group-card">
+                <div class="analysis-grid">
+                  <div class="field key-field" (click)="$event.stopPropagation()">
+                    <div class="field-head">
+                      <span>Musical key</span>
+                      @if (analysisAudioAvailable()) {
+                        <button
+                          class="inline-action-btn"
+                          type="button"
+                          [disabled]="saving() || anyAnalyzing()"
+                          (click)="analyzeMusicalKey()"
+                        >
+                          {{ analyzingMusicalKey() ? 'Detecting…' : 'Detect' }}
                         </button>
                       }
+                    </div>
+                    <div class="key-control">
+                      <input
+                        name="musicalKey"
+                        placeholder="e.g. Am"
+                        [ngModel]="draft().musical_key"
+                        (ngModelChange)="setText('musical_key', $event)"
+                      />
+                      <button
+                        class="key-picker-trigger"
+                        type="button"
+                        aria-label="Choose musical key"
+                        [attr.aria-expanded]="keyPickerOpen()"
+                        (click)="keyPickerOpen.update((open) => !open)"
+                      >
+                        @if (camelotCode(); as code) {
+                          <span class="camelot-badge">{{ code }}</span>
+                        }
+                        <svg lucideChevronDown [size]="15" aria-hidden="true"></svg>
+                      </button>
+                    </div>
+                    @if (musicalKeyError()) {
+                      <p class="inline-error" role="alert">{{ musicalKeyError() }}</p>
+                    }
+
+                    @if (keyPickerOpen()) {
+                      <section class="key-popover" role="dialog" aria-label="Choose musical key">
+                        @for (mode of ['Major', 'Minor']; track mode) {
+                          <h4>{{ mode }}</h4>
+                          <div class="key-options">
+                            @for (option of musicalKeyOptions; track option.key) {
+                              @if (option.mode === mode) {
+                                <button
+                                  type="button"
+                                  [class.selected]="draft().musical_key.toLowerCase() === option.key.toLowerCase()"
+                                  (click)="selectMusicalKey(option.key)"
+                                >
+                                  <span>{{ option.key }}</span>
+                                  <small>{{ option.camelot }}</small>
+                                </button>
+                              }
+                            }
+                          </div>
+                        }
+                        <footer>
+                          <span>Camelot wheel</span>
+                          <button type="button" (click)="selectMusicalKey('')">Clear</button>
+                        </footer>
+                      </section>
                     }
                   </div>
+
+                  <div class="field">
+                    <div class="field-head">
+                      <span>BPM</span>
+                      @if (analysisAudioAvailable()) {
+                        <button
+                          class="inline-action-btn"
+                          type="button"
+                          [disabled]="saving() || anyAnalyzing()"
+                          (click)="analyzeBpm()"
+                        >
+                          {{ analyzingBpm() ? 'Detecting…' : 'Detect' }}
+                        </button>
+                      }
+                    </div>
+                    <input
+                      name="bpm"
+                      type="number"
+                      min="1"
+                      step="0.5"
+                      placeholder="e.g. 120"
+                      [ngModel]="draft().bpm"
+                      (ngModelChange)="setNumber('bpm', $event)"
+                    />
+                    @if (bpmError()) {
+                      <p class="inline-error" role="alert">{{ bpmError() }}</p>
+                    }
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <!-- Vocal Range & FX -->
+            <section class="group">
+              <header class="group-head">
+                <svg lucideMic [size]="15" aria-hidden="true"></svg>
+                <h3>{{ isMidiOnly() ? 'Vocal range (MIDI)' : 'Vocal range & FX' }}</h3>
+                <app-info-tip
+                  [text]="
+                    isMidiOnly()
+                      ? 'Derived automatically from the selected MIDI vocal melody track for Voice Fit sorting and auto key matching.'
+                      : 'Analyzes vocal range, duet part ranges, lyrics auto-sync, and 11-effect FX automation from the isolated vocal stem.'
+                  "
+                />
+                @if (vocalStemAvailable()) {
+                  <button
+                    class="head-action-btn"
+                    type="button"
+                    [disabled]="saving() || anyAnalyzing()"
+                    (click)="analyzeVocalRange()"
+                  >
+                    <svg lucideMic [size]="13" aria-hidden="true"></svg>
+                    <span>{{ analyzingVocalRange() ? 'Analyzing…' : 'Analyze stem' }}</span>
+                  </button>
                 }
-                <footer><span>Small code = Camelot wheel</span><button type="button" (click)="selectMusicalKey('')">Clear</button></footer>
+              </header>
+              <div class="group-card">
+                @if (vocalRangeAvailable()) {
+                  <div class="metric-strip">
+                    <div class="metric-tile">
+                      <small>Lowest</small>
+                      <strong>{{ song.vocal_min_note }}</strong>
+                    </div>
+                    <div class="metric-tile">
+                      <small>Highest</small>
+                      <strong>{{ song.vocal_max_note }}</strong>
+                    </div>
+                    <div class="metric-tile">
+                      <small>Tessitura</small>
+                      <strong>
+                        @if (song.vocal_tessitura_min_note && song.vocal_tessitura_max_note) {
+                          {{ song.vocal_tessitura_min_note }}–{{ song.vocal_tessitura_max_note }}
+                        } @else {
+                          —
+                        }
+                      </strong>
+                    </div>
+                    <div class="metric-tile">
+                      <small>Voice type</small>
+                      <strong>{{ song.vocal_voice_type || '—' }}</strong>
+                    </div>
+                  </div>
+                } @else {
+                  <p class="empty-note">
+                    @if (isMidiOnly()) {
+                      No melody notes detected for vocal range. Select a vocal track above to compute Voice Fit.
+                    } @else if (vocalStemAvailable()) {
+                      Not analyzed yet. Run Analyze stem to enable smart key matching and vocal FX curves.
+                    } @else {
+                      No isolated vocal stem found for this track.
+                    }
+                  </p>
+                }
+                @if (vocalRangeError()) {
+                  <p class="inline-error" role="alert">{{ vocalRangeError() }}</p>
+                }
+              </div>
+            </section>
+
+            <!-- Studio Stems Split (Audio tracks only) -->
+            @if (vocalStemAvailable()) {
+              <section class="group">
+                <header class="group-head">
+                  <svg lucideLayers [size]="15" aria-hidden="true"></svg>
+                  <h3>Vocal stem separation</h3>
+                  <app-info-tip
+                    text="Splits (Vocals) into (Lead Vocals) and (Backing Vocals) using your active Lead / Backing model so backing harmonies stay audible when muting lead vocals."
+                  />
+                  <button
+                    class="head-action-btn"
+                    type="button"
+                    [disabled]="saving() || anyAnalyzing()"
+                    (click)="splitKaraokeStems()"
+                  >
+                    <svg lucideLayers [size]="13" aria-hidden="true"></svg>
+                    <span>
+                      {{
+                        splittingKaraokeStems()
+                          ? 'Splitting…'
+                          : karaokeStemsAvailable()
+                            ? 'Re-split Lead & Backing'
+                            : 'Split Lead & Backing'
+                      }}
+                    </span>
+                  </button>
+                </header>
+                <div class="group-card">
+                  <div class="metric-strip is-three">
+                    <div class="metric-tile">
+                      <small>Vocal mix</small>
+                      <strong>{{ karaokeStemsAvailable() ? '3-Stem' : '2-Stem' }}</strong>
+                    </div>
+                    <div class="metric-tile">
+                      <small>FX profile</small>
+                      <strong>{{ song.has_vocal_profile ? 'Analyzed' : 'Not analyzed' }}</strong>
+                    </div>
+                    <div class="metric-tile">
+                      <small>Lyrics</small>
+                      <strong>{{ lyricsLevelLabel() }}</strong>
+                    </div>
+                  </div>
+                  @if (karaokeSplitError()) {
+                    <p class="inline-error" role="alert">{{ karaokeSplitError() }}</p>
+                  }
+                </div>
               </section>
             }
-          </div>
-          <section class="vocal-range-field wide" aria-label="Vocal range">
-            <div class="vocal-range-heading">
-              <div><strong>Vocal range</strong><p>Notes detected from the isolated vocal stem.</p></div>
-              <button class="analyze-stem-button" type="button" [disabled]="saving() || analyzingVocalRange() || analyzingMusicalKey() || !vocalStemAvailable()" (click)="analyzeVocalRange()">
-                <svg lucideMic [size]="16"></svg>{{ analyzingVocalRange() ? 'Analyzing…' : 'Analyze Stem' }}
-              </button>
-            </div>
-            @if (vocalRangeAvailable()) {
-              <div class="vocal-range-values">
-                <span><small>Lowest note</small><strong>{{ manifest()?.vocal_min_note }}</strong></span>
-                <span><small>Highest note</small><strong>{{ manifest()?.vocal_max_note }}</strong></span>
-                <span><small>Detected voice</small><strong>{{ manifest()?.vocal_voice_type || '—' }}</strong></span>
-              </div>
-            } @else {
-              <p class="vocal-range-empty">{{ vocalStemAvailable() ? 'No vocal range has been analyzed yet.' : 'No isolated vocal stem is available for this song.' }}</p>
+
+            <!-- ReplayGain (Studio audio tracks only) -->
+            @if (!isMidiOnly()) {
+              <app-replaygain-panel
+                [song]="song"
+                [values]="draft()"
+                (valueChange)="updateReplaygain($event)"
+                (changed)="onPanelChanged()"
+              />
             }
-            @if (vocalRangeError()) { <p class="error-message" role="alert">{{ vocalRangeError() }}</p> }
-          </section>
-          <label class="wide">Comment<textarea name="comment" rows="3" [ngModel]="draft().comment" (ngModelChange)="setText('comment', $event)"></textarea></label>
-        </form>
-      } @else if (activeTab() === 'cover') {
-        <app-cover-drop-zone [song]="manifest()!" (changed)="onPanelChanged()" />
-      } @else if (activeTab() === 'lyrics') {
-        <app-lyrics-files-panel [song]="manifest()!" (changed)="onPanelChanged()" />
-      } @else {
-        <app-replaygain-panel [song]="manifest()!" [values]="draft()" (valueChange)="updateReplaygain($event)" (changed)="onPanelChanged()" />
+          </div>
+        }
+
+        <!-- TAB 5: FILE & PROCESSING INFO -->
+        @else {
+          <div class="tab-panel">
+            <app-processing-info-panel [song]="song" />
+          </div>
+        }
       }
-      @if (error()) { <p class="error-message" role="alert">{{ error() }}</p> }
+
+      @if (error()) {
+        <p class="editor-error" role="alert">{{ error() }}</p>
+      }
     </main>
-    <footer class="editor-footer">
-      <span class="save-hint" role="status">{{ saveStatus() || (dirty() ? 'Unsaved changes' : 'Changes save to your library') }} · Ctrl/⌘ S</span>
-      <button class="secondary-button" type="button" (click)="requestClose()">Cancel</button>
-      <button class="primary-button" type="button" [disabled]="saving() || analyzingVocalRange() || !dirty()" (click)="saveMetadata()">
-        <svg lucideCheck [size]="17"></svg>{{ saving() ? 'Saving…' : analyzingVocalRange() ? 'Analyzing…' : 'Save changes' }}
-      </button>
+
+    <!-- Scroll-Aware Sticky Footer -->
+    <footer class="editor-footer" [class.is-stuck]="footerStuck()">
+      <span class="save-hint" role="status">
+        @if (saveStatus()) {
+          {{ saveStatus() }}
+        } @else if (dirty()) {
+          Unsaved changes · <kbd>Ctrl+S</kbd>
+        } @else {
+          All changes saved
+        }
+      </span>
+
+      <div class="footer-actions">
+        <button class="pill-btn" type="button" (click)="requestClose()">
+          {{ dirty() ? 'Cancel' : 'Done' }}
+        </button>
+        <button
+          class="pill-btn primary"
+          type="button"
+          [disabled]="saving() || anyAnalyzing() || !dirty()"
+          (click)="saveMetadata()"
+        >
+          <svg lucideCheck [size]="15" aria-hidden="true"></svg>
+          <span>{{ saving() ? 'Saving…' : 'Save changes' }}</span>
+        </button>
+      </div>
     </footer>
   </section>
-  @if (confirmClose()) {
-    <div class="confirm-backdrop" (click)="$event.stopPropagation()">
-      <section class="confirm-card" role="alertdialog" aria-modal="true" aria-labelledby="discard-title">
-        <h3 id="discard-title">Discard unsaved changes?</h3><p>Your metadata edits haven't been saved.</p>
-        <div><button class="secondary-button" (click)="confirmClose.set(false)">Keep editing</button><button class="danger-button" (click)="confirmClose.set(false); close()">Discard</button></div>
-      </section>
-    </div>
-  }
 </div>
+
+<!-- Discard Confirmation Modal -->
+<app-modal-shell
+  [open]="confirmClose()"
+  maxWidth="24rem"
+  ariaLabelledBy="discard-title"
+  (closed)="confirmClose.set(false)"
+>
+  <div class="confirm-modal">
+    <h3 id="discard-title">Discard unsaved changes?</h3>
+    <p>Your tag edits haven't been saved to the library yet.</p>
+    <div class="confirm-actions">
+      <button class="pill-btn" type="button" (click)="confirmClose.set(false)">Keep editing</button>
+      <button
+        class="pill-btn danger-solid"
+        type="button"
+        (click)="confirmClose.set(false); close()"
+      >
+        Discard
+      </button>
+    </div>
+  </div>
+</app-modal-shell>

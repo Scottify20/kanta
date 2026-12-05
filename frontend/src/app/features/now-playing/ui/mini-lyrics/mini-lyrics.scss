@@ -5,25 +5,28 @@
   z-index: 45;
 }
 
-/* Coordinates & queue-clearance shift live here; never animates width/height */
+/* Coordinates & queue-clearance shift live here; matches .queue-drawer-shell 0.9rem viewport inset */
 .mini-lyrics-positioner {
   position: fixed;
   top: 0;
   left: 0;
-  will-change: transform;
   transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
 
   &.is-minimized {
     width: max-content;
-    max-width: min(34rem, calc(100vw - 40px));
+    max-width: min(34rem, calc(100vw - 1.8rem));
   }
 
   &.is-interacting {
     transition: none;
   }
+
+  &.is-morphing {
+    will-change: transform, width, height;
+  }
 }
 
-/* Frosted liquid-glass card: lightweight single blur pass, GPU-only enter & morph */
+/* Frosted liquid-glass card: lightweight single blur pass, smooth geometric morph */
 .mini-lyrics {
   @include glass.liquid-glass-panel(rgba(20, 24, 31, 0.74), 1.45rem, blur(26px) saturate(170%));
   position: relative;
@@ -34,7 +37,6 @@
   box-sizing: border-box;
   overflow: hidden;
   contain: layout style;
-  will-change: transform, opacity;
   animation: mini-lyrics-enter 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
   transition: box-shadow 200ms ease;
 
@@ -44,25 +46,21 @@
       0 26px 64px rgba(0, 0, 0, 0.56);
   }
 
+  &.is-morphing {
+    will-change: border-radius;
+  }
+
   &.minimized {
     border-radius: 99rem;
 
     .mini-header {
-      height: 100%;
       gap: 0.75rem;
     }
 
     .drag-handle {
       flex: 0 1 auto;
-      height: 100%;
       gap: 0.75rem;
       padding: 0 0 0 0.65rem;
-      box-sizing: border-box;
-    }
-
-    .cover-thumb {
-      width: 2.45rem;
-      height: 2.45rem;
     }
 
     .track-meta {
@@ -98,23 +96,28 @@
   }
 }
 
+/* Fixed 60px header height matches PILL_HEIGHT so header items never jump vertically on toggle */
 .mini-header {
   position: relative;
   z-index: 2;
   display: flex;
   align-items: center;
   flex: none;
+  height: 3.75rem;
   min-width: 0;
   gap: 0.45rem;
+  box-sizing: border-box;
 }
 
 .drag-handle {
   display: flex;
   align-items: center;
   flex: 1;
+  height: 100%;
   min-width: 0;
   gap: 0.72rem;
-  padding: 0.75rem 0.5rem 0.65rem 0.85rem;
+  padding: 0 0.5rem 0 0.7rem;
+  box-sizing: border-box;
   cursor: grab;
   touch-action: none;
   user-select: none;
@@ -135,14 +138,15 @@
   display: grid;
   place-items: center;
   flex: none;
-  width: 2.35rem;
-  height: 2.35rem;
+  width: 2.4rem;
+  height: 2.4rem;
   border-radius: 0.58rem;
   overflow: hidden;
   background: rgba(255, 255, 255, 0.1);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.24),
     0 4px 12px rgba(0, 0, 0, 0.34);
+  transition: border-radius 260ms cubic-bezier(0.22, 1, 0.36, 1);
 
   &.is-round {
     border-radius: 50%;
@@ -486,17 +490,16 @@
   height: 100%;
   min-width: 0;
   min-height: 0;
-  animation: mini-stage-in 200ms cubic-bezier(0.22, 1, 0.36, 1) 40ms both;
   transition: opacity 200ms var(--ease-out);
-}
-
-@keyframes mini-stage-in {
-  from { opacity: 0; }
-  to { opacity: 1; }
 }
 
 .mini-lyrics.is-paused .mini-stage-wrap {
   opacity: 0.5;
+}
+
+.mini-lyrics.is-morphing .mini-stage-wrap {
+  flex: 0 0 auto;
+  pointer-events: none;
 }
 
 .mini-lyrics.is-resizing .mini-stage-wrap {
@@ -692,6 +695,7 @@
 @media (prefers-reduced-motion: reduce) {
   .mini-lyrics-positioner,
   .mini-lyrics,
+  .cover-thumb,
   .mini-stage-wrap,
   .paused-pill {
     animation: none;

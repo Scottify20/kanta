@@ -21,6 +21,7 @@ import {
   LucideChevronRight,
   LucideDisc,
   LucideFolderOpen,
+  LucideLayers,
   LucideListMusic,
   LucideListPlus,
   LucideMoreHorizontal,
@@ -28,6 +29,7 @@ import {
   LucidePlay,
   LucideShuffle,
   LucideSkipForward,
+  LucideSparkles,
   LucideTrash2,
   LucideUser,
   LucideX,
@@ -47,6 +49,8 @@ export type EntryAction =
   | 'shuffle'
   | 'play-next'
   | 'queue'
+  | 'analyze'
+  | 'upgrade-stems'
   | 'edit'
   | 'delete'
   | 'open'
@@ -74,6 +78,7 @@ const SUBMENU_LEAVE_ANIM_MS = 130;
     LucideChevronRight,
     LucideDisc,
     LucideFolderOpen,
+    LucideLayers,
     LucideListMusic,
     LucideListPlus,
     LucideMoreHorizontal,
@@ -81,6 +86,7 @@ const SUBMENU_LEAVE_ANIM_MS = 130;
     LucidePlay,
     LucideShuffle,
     LucideSkipForward,
+    LucideSparkles,
     LucideTrash2,
     LucideUser,
     LucideX,

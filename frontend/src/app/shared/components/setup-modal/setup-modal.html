@@ -1,7 +1,13 @@
 @if (setup.status(); as status) {
   @if (setup.minimized()) {
-    <button class="pill" type="button" appTooltip="Show setup" aria-label="Show setup" (click)="setup.minimized.set(false)">
-      <svg lucideDownload [size]="16"></svg>
+    <button
+      class="pill"
+      type="button"
+      appTooltip="Show setup"
+      aria-label="Show setup"
+      (click)="setup.minimized.set(false)"
+    >
+      <svg lucideDownload [size]="16" aria-hidden="true"></svg>
       @if (downloading()) {
         <span>{{ job()?.step }} {{ percent() }}%</span>
         <span class="pill-bar"><span [style.width.%]="percent()"></span></span>
@@ -18,16 +24,24 @@
               {{ step() === 'folder' ? 'Step 1 of 2' : downloading() ? 'Installing tools' : 'Step 2 of 2' }}
             </p>
             <h2 id="setup-title">
-              {{ step() === 'folder' ? 'Where should your songs go?' : 'Download the audio tools' }}
+              {{ step() === 'folder' ? 'Where should your songs go?' : 'Configure & download audio tools' }}
             </h2>
           </div>
-          <button class="icon" type="button" appTooltip="Minimize" aria-label="Minimize setup" (click)="setup.minimized.set(true)">
-            <svg lucideMinus [size]="18"></svg>
+          <button
+            class="icon"
+            type="button"
+            appTooltip="Minimize"
+            aria-label="Minimize setup"
+            (click)="setup.minimized.set(true)"
+          >
+            <svg lucideMinus [size]="18" aria-hidden="true"></svg>
           </button>
         </header>
 
         @if (step() === 'folder') {
-          <p class="lead">Processed songs (instrumental, vocals, lyrics, and covers) are saved here. You can add more folders later in Settings.</p>
+          <p class="lead">
+            Processed songs (stems, lyrics, and covers) are saved here. You can add additional drives later in Settings.
+          </p>
           <label class="field">
             <span>Songs folder</span>
             <div class="input-row">
@@ -41,11 +55,14 @@
                 (keyup.enter)="saveFolder()"
               />
               <button class="secondary icon-text" type="button" (click)="browse()">
-                <svg lucideFolderOpen [size]="16"></svg>Browse
+                <svg lucideFolderOpen [size]="16" aria-hidden="true"></svg>
+                <span>Browse</span>
               </button>
             </div>
           </label>
-          @if (error()) { <p class="error" role="alert">{{ error() }}</p> }
+          @if (error()) {
+            <p class="error" role="alert">{{ error() }}</p>
+          }
           <footer>
             <button class="secondary" type="button" (click)="setup.dismiss()">Skip for now</button>
             <button class="primary" type="button" [disabled]="saving()" (click)="saveFolder()">
@@ -54,52 +71,122 @@
           </footer>
         } @else {
           @if (downloading()) {
-            <p class="lead">Downloading required tools. You can minimize this and keep exploring Kanta.</p>
-            <div class="progress" role="progressbar" [attr.aria-valuenow]="percent()" aria-valuemin="0" aria-valuemax="100">
+            <p class="lead">
+              Downloading required tools for {{ mode() }} mode. You can minimize this and keep exploring Kanta.
+            </p>
+            <div
+              class="progress"
+              role="progressbar"
+              [attr.aria-valuenow]="percent()"
+              aria-valuemin="0"
+              aria-valuemax="100"
+            >
               <div class="bar" [style.width.%]="percent()"></div>
             </div>
-            <p class="step"><strong>{{ job()?.step }}</strong><span>{{ percent() }}%</span></p>
-            @if (job()?.detail) { <p class="detail">{{ job()?.detail }}</p> }
+            <p class="step">
+              <strong>{{ job()?.step }}</strong>
+              <span>{{ percent() }}%</span>
+            </p>
+            @if (job()?.detail) {
+              <p class="detail">{{ job()?.detail }}</p>
+            }
             <footer>
               <button class="primary" type="button" (click)="setup.minimized.set(true)">Minimize</button>
             </footer>
           } @else {
             <div class="lead-row">
-              <p class="lead">These are downloaded once and kept locally for offline separation.</p>
-              @if (deviceLabel(); as device) {
-                <span class="device-badge" [attr.title]="'Detected inference accelerator: ' + device">
-                  <svg lucideCpu [size]="13"></svg>{{ device }}
-                </span>
-              }
+              <p class="lead">
+                Downloaded once and kept locally for offline karaoke separation.
+              </p>
+              <span class="device-badge" [attr.title]="activeDeviceInfo()?.note || deviceSummary()">
+                <svg lucideCpu [size]="13" aria-hidden="true"></svg>
+                <span>{{ deviceSummary() }}</span>
+              </span>
             </div>
 
-            @if (!status.models) {
+            @if (availableDevices().length > 1) {
               <div class="group">
-                <span class="group-label">Separation mode</span>
-                <div class="choices" role="radiogroup" aria-label="Separation mode">
-                  <button type="button" class="choice" role="radio" [class.selected]="!full()" [attr.aria-checked]="!full()" (click)="full.set(false)">
-                    <strong>Basic</strong>
-                    <span>Instrumental &amp; vocals. Faster, ~640 MB.</span>
-                  </button>
-                  <button type="button" class="choice" role="radio" [class.selected]="full()" [attr.aria-checked]="full()" (click)="full.set(true)">
-                    <strong>Full</strong>
-                    <span>Adds lead/backing vocals, drums, bass, piano &amp; more. ~1.6 GB.</span>
-                  </button>
+                <span class="group-label">Hardware accelerator</span>
+                <div class="device-pills" role="radiogroup" aria-label="Hardware accelerator">
+                  @for (dev of availableDevices(); track dev.id) {
+                    <button
+                      type="button"
+                      class="device-pill"
+                      role="radio"
+                      [class.selected]="inferenceDevice() === dev.id"
+                      [attr.aria-checked]="inferenceDevice() === dev.id"
+                      (click)="selectDevice(dev.id)"
+                    >
+                      {{ dev.label }}
+                    </button>
+                  }
                 </div>
               </div>
             }
 
             <div class="group">
-              <span class="group-label">Output audio quality</span>
-              <div class="quality-row" role="radiogroup" aria-label="Output audio quality">
-                @for (opt of qualityOptions; track opt.id) {
+              <span class="group-label">Separation mode</span>
+              <div class="choices three-col" role="radiogroup" aria-label="Separation mode">
+                @for (opt of modeOptions; track opt.id) {
+                  <button
+                    type="button"
+                    class="choice"
+                    role="radio"
+                    [class.selected]="mode() === opt.id"
+                    [attr.aria-checked]="mode() === opt.id"
+                    (click)="selectMode(opt.id)"
+                  >
+                    <span class="choice-head">
+                      <strong>{{ opt.label }}</strong>
+                      @if (opt.badge) {
+                        <em class="rec-tag">{{ opt.badge }}</em>
+                      }
+                    </span>
+                    <span class="choice-desc">{{ opt.description }}</span>
+                    <small class="choice-size" [class.is-ready]="modeIsReady(opt.id)">
+                      {{ modeSizeLabel(opt.id) }}
+                    </small>
+                  </button>
+                }
+              </div>
+            </div>
+
+            <div class="group">
+              <span class="group-label">Quality &amp; speed</span>
+              <div class="choices three-col" role="radiogroup" aria-label="Quality and speed preset">
+                @for (preset of qualityPresets(); track preset.id) {
+                  <button
+                    type="button"
+                    class="choice compact"
+                    role="radio"
+                    [class.selected]="separationQuality() === preset.id"
+                    [attr.aria-checked]="separationQuality() === preset.id"
+                    [appTooltip]="preset.description"
+                    (click)="selectSeparationQuality(preset.id)"
+                  >
+                    <span class="choice-head">
+                      <strong>{{ preset.label }}</strong>
+                      @if (preset.recommended) {
+                        <em class="rec-tag">Best fit</em>
+                      }
+                    </span>
+                    <span class="choice-desc">{{ preset.summary }}</span>
+                  </button>
+                }
+              </div>
+            </div>
+
+            <div class="group">
+              <span class="group-label">Output audio format</span>
+              <div class="quality-row four-col" role="radiogroup" aria-label="Output audio format">
+                @for (opt of formatOptions; track opt.id) {
                   <button
                     type="button"
                     class="quality-chip"
                     role="radio"
-                    [class.selected]="quality() === opt.id"
-                    [attr.aria-checked]="quality() === opt.id"
-                    (click)="quality.set(opt.id)"
+                    [class.selected]="outputQuality() === opt.id"
+                    [attr.aria-checked]="outputQuality() === opt.id"
+                    (click)="outputQuality.set(opt.id)"
                   >
                     <strong>{{ opt.label }}</strong>
                     <small>{{ opt.detail }}</small>
@@ -108,27 +195,69 @@
               </div>
             </div>
 
+            @if (activeModelsLabel(); as modelsSummary) {
+              <p class="preset-summary">
+                <svg lucideSparkles [size]="13" aria-hidden="true"></svg>
+                <span>Active pipeline: <strong>{{ modelsSummary }}</strong></span>
+              </p>
+            }
+
             <ul>
-              <li [class.ok]="status.models">
+              <li [class.ok]="selectedEstimate()?.ready">
                 <span>Separation models</span>
-                <small>{{ status.models ? 'Ready' : full() ? 'About 1.6 GB' : 'About 640 MB' }}</small>
+                @if (selectedEstimate(); as est) {
+                  <small>
+                    @if (est.ready) {
+                      Ready
+                    } @else {
+                      About {{ formatBytes(est.missing_bytes) }}
+                      ({{ est.missing_count }} {{ est.missing_count === 1 ? 'file' : 'files' }})
+                    }
+                  </small>
+                } @else {
+                  <small>{{ status.models ? 'Ready' : 'Required' }}</small>
+                }
               </li>
               <li [class.ok]="status.ffmpeg">
                 <span>ffmpeg</span>
-                <small>{{ status.ffmpeg ? 'Ready' : status.ffmpeg_downloadable ? 'About 100 MB' : 'Install it manually' }}</small>
+                <small>
+                  {{ status.ffmpeg ? 'Ready' : status.ffmpeg_downloadable ? 'About 100 MB' : 'Install manually' }}
+                </small>
               </li>
             </ul>
 
-            @if (job()?.error) { <p class="error" role="alert">{{ job()?.error }}</p> }
+            @if (job()?.error) {
+              <p class="error" role="alert">{{ job()?.error }}</p>
+            }
 
             <footer class="split-footer">
               <button class="secondary icon-text" type="button" (click)="backToFolder()">
-                <svg lucideChevronLeft [size]="15"></svg>Folder
+                <svg lucideChevronLeft [size]="15" aria-hidden="true"></svg>
+                <span>Folder</span>
               </button>
               <div class="footer-right">
                 <button class="secondary" type="button" (click)="setup.dismiss()">Later</button>
-                <button class="primary icon-text" type="button" (click)="download()">
-                  <svg lucideDownload [size]="16"></svg>{{ job()?.error ? 'Retry' : 'Download' }}
+                <button
+                  class="primary icon-text"
+                  type="button"
+                  [disabled]="finishing()"
+                  (click)="applyAndDownload()"
+                >
+                  @if (readyWithoutDownload()) {
+                    <svg lucideCheck [size]="16" aria-hidden="true"></svg>
+                    <span>{{ finishing() ? 'Saving…' : 'Finish setup' }}</span>
+                  } @else {
+                    <svg lucideDownload [size]="16" aria-hidden="true"></svg>
+                    <span>
+                      {{
+                        job()?.error
+                          ? 'Retry download'
+                          : totalDownloadBytes() > 0
+                            ? 'Download (~' + formatBytes(totalDownloadBytes()) + ')'
+                            : 'Download'
+                      }}
+                    </span>
+                  }
                 </button>
               </div>
             </footer>

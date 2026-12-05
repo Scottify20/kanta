@@ -1,4 +1,5 @@
 import asyncio
+import mimetypes
 import shutil
 import time
 import uuid
@@ -17,30 +18,46 @@ from app.tasks import tasks_db, TaskCancelledException
 from app.routes.artists import router as artists_router
 from app.routes.logs import router as logs_router
 from app.routes.lyrics import router as lyrics_router
+from app.routes.models import router as models_router
 from app.routes.playlists import router as playlists_router
+from app.routes.profiles import router as profiles_router
 from app.routes.queue import router as queue_router, search_router, songs_router
-from app.routes.setup import router as setup_router
 from app.routes.settings import fs_router, router as settings_router
+from app.routes.setup import router as setup_router
+from app.routes.soundfonts import router as soundfonts_router
 from app.services import library, log_buffer
 from app.services.fsutil import safe_join, safe_upload_name
 from app.services.image_cache import get_optimized_image, is_optimizable_image
-from app.services.paths import configure_environment, output_work_dir, upload_dir
-from app.services.metadata import sanitize_filename
 from app.services.lyrics import (
     classify_lyrics_file,
     lyrics_locked,
     save_lyrics_result,
     saved_lyrics_files,
 )
+from app.services.metadata import sanitize_filename
+from app.services.paths import configure_environment, output_work_dir, upload_dir
 from app.services.queue_manager import queue_manager
-from app.services.separator import run_basic_pipeline, run_karaoke_pipeline
-from app.services.storage import ensure_output_root_available
+from app.services.separator import (
+    run_basic_pipeline,
+    run_karaoke_3stem_pipeline,
+    run_karaoke_pipeline,
+)
 from app.services.settings import (
     find_song_directory,
+    get_midi_library_dir,
     get_output_dir,
     get_output_dirs,
     warm_up_devices,
 )
+from app.services.storage import ensure_output_root_available
+
+# Ensure audio, MIDI/KAR, and SoundFont MIME types resolve cleanly on Windows and Linux.
+mimetypes.add_type("audio/ogg", ".opus")
+mimetypes.add_type("audio/midi", ".mid")
+mimetypes.add_type("audio/midi", ".midi")
+mimetypes.add_type("audio/midi", ".kar")
+mimetypes.add_type("application/octet-stream", ".sf2")
+mimetypes.add_type("application/octet-stream", ".sf3")
 
 
 @asynccontextmanager
@@ -56,7 +73,7 @@ async def lifespan(_app: FastAPI):
 
 
 class StreamSafeGZipMiddleware:
-    """Compress JSON/API responses while bypassing SSE/NDJSON streams and already-compressed media."""
+    """Compress JSON/API responses while bypassing SSE/NDJSON streams and binary media/SoundFonts."""
 
     def __init__(self, app, minimum_size: int = 1024) -> None:
         self.app = app
@@ -65,7 +82,9 @@ class StreamSafeGZipMiddleware:
     async def __call__(self, scope, receive, send):
         if scope["type"] == "http":
             path = scope.get("path", "")
-            if path.endswith("/stream") or path.startswith(("/media/", "/media-roots/", "/separated/")):
+            if path.endswith("/stream") or path.startswith(
+                ("/media/", "/media-roots/", "/media-midi/", "/separated/", "/api/soundfonts/file/")
+            ):
                 await self.app(scope, receive, send)
                 return
         await self.gzip(scope, receive, send)
@@ -104,7 +123,10 @@ class PublicMediaFiles(StaticFiles):
         root = Path(self.directory)
         if _public_media_path(root, path) is None:
             raise HTTPException(status_code=404, detail="Media file not found")
-        return await super().get_response(path, scope)
+        response = await super().get_response(path, scope)
+        response.headers.setdefault("Access-Control-Allow-Origin", "*")
+        response.headers.setdefault("Cross-Origin-Resource-Policy", "cross-origin")
+        return response
 
 
 # check_dir=False: the default folder may live on a drive that is currently unplugged.
@@ -118,6 +140,9 @@ app.include_router(lyrics_router)
 app.include_router(queue_router)
 app.include_router(songs_router)
 app.include_router(settings_router)
+app.include_router(models_router)
+app.include_router(soundfonts_router)
+app.include_router(profiles_router)
 app.include_router(fs_router)
 app.include_router(setup_router)
 app.include_router(playlists_router)
@@ -133,7 +158,11 @@ async def _serve_media_file(
     if candidate is None or not await asyncio.to_thread(candidate.is_file):
         raise HTTPException(status_code=404, detail="Media file not found")
 
-    headers: dict[str, str] = {}
+    # Always attach CORS headers so cached non-CORS <img> loads never poison canvas/colorthief requests.
+    headers: dict[str, str] = {
+        "Access-Control-Allow-Origin": "*",
+        "Cross-Origin-Resource-Policy": "cross-origin",
+    }
     has_version = bool(request.query_params.get("v"))
 
     if width is not None and is_optimizable_image(candidate):
@@ -179,6 +208,16 @@ async def get_media_from_root(
     if root_index < 0 or root_index >= len(roots):
         raise HTTPException(status_code=404, detail="Media file not found")
     candidate = _public_media_path(roots[root_index], file_path)
+    return await _serve_media_file(candidate, request, w)
+
+
+@app.get("/media-midi/{file_path:path}")
+async def get_media_from_midi_root(
+    file_path: str,
+    request: Request,
+    w: Optional[int] = Query(default=None, ge=32, le=2048),
+) -> FileResponse:
+    candidate = _public_media_path(get_midi_library_dir(), file_path)
     return await _serve_media_file(candidate, request, w)
 
 
@@ -363,6 +402,50 @@ async def separate_basic_endpoint(
             "status": "success",
             "task_id": active_task_id,
             "type": "basic",
+            "folder_path": str(output_song_dir.resolve()),
+            "http_base_url": _output_http_base_url(output_song_dir, output_root, str(request.base_url)),
+        }
+        tasks_db[active_task_id].update({"status": "completed", "progress": 100, "step": "Completed.", "result": result})
+        return result
+    except TaskCancelledException as e:
+        tasks_db[active_task_id].update({"status": "cancelled", "step": "Cancelled by user.", "error": str(e)})
+        raise HTTPException(status_code=499, detail="Task cancelled.")
+    except Exception as e:
+        tasks_db[active_task_id].update({"status": "failed", "step": "Error.", "error": str(e)})
+        raise HTTPException(status_code=500, detail=f"Separation failed: {str(e)}")
+    finally:
+        if input_path.exists():
+            input_path.unlink()
+
+
+@app.post("/api/separate-karaoke")
+async def separate_karaoke_endpoint(
+    request: Request,
+    file: Optional[UploadFile] = File(None),
+    url: Optional[str] = Form(None),
+    task_id: Optional[str] = Form(None),
+):
+    active_task_id = task_id or str(uuid.uuid4())
+    tasks_db[active_task_id] = {
+        "task_id": active_task_id,
+        "status": "pending",
+        "progress": 0,
+        "step": "Initializing...",
+        "cancel_requested": False,
+        "created_at": time.time(),
+    }
+
+    input_path = await process_audio_input(file, url)
+    try:
+        output_song_dir = await queue_manager.run_exclusive(
+            run_karaoke_3stem_pipeline, input_path, active_task_id
+        )
+        library.invalidate(output_song_dir)
+        output_root = input_path.parent.parent.parent
+        result = {
+            "status": "success",
+            "task_id": active_task_id,
+            "type": "karaoke",
             "folder_path": str(output_song_dir.resolve()),
             "http_base_url": _output_http_base_url(output_song_dir, output_root, str(request.base_url)),
         }

@@ -1,40 +1,103 @@
-<div class="storage-heading">
-  <div><strong>Storage devices</strong><p>Use a mounted writable drive as an output location.</p></div>
-  <button class="add-button" type="button" (click)="openModal()"><svg lucideHardDrive [size]="15"></svg>Choose device</button>
-</div>
-@if (configuredPaths().length) {
-  <div class="configured-status">
-    <strong>Configured folder status</strong>
-    @for (path of configuredPaths(); track path) {
-      @let pathStatus = status(path);
-      @if (pathStatus && (!pathStatus.available || !pathStatus.writable)) {
-        <p><span>{{ path }}</span><small class="badge warning">{{ !pathStatus.available ? 'Unavailable' : 'Not writable' }}</small></p>
-      }
-    }
+<div class="storage-row">
+  <div class="storage-copy">
+    <strong>Mounted drives &amp; external storage</strong>
+    <p>Add a connected USB, external, or secondary drive as a Kanta library location.</p>
   </div>
-}
-@if (modalOpen()) {
-  <div class="modal-backdrop" (click)="closeModal()">
-    <div class="modal" role="dialog" aria-modal="true" aria-label="Storage devices" (click)="$event.stopPropagation()" (keydown.escape)="closeModal()">
-      <header class="modal-header">
-        <strong>Storage devices</strong>
-        <span class="modal-actions">
-          <button class="refresh-button" type="button" appTooltip="Refresh storage devices" aria-label="Refresh storage devices" [disabled]="loading()" (click)="refresh()"><svg lucideRefreshCw [size]="16"></svg></button>
-          <button class="refresh-button" type="button" appTooltip="Close" aria-label="Close" (click)="closeModal()"><svg lucideX [size]="16"></svg></button>
-        </span>
-      </header>
-      @if (unavailable()) { <p class="fallback">Storage-device detection is currently unavailable.</p> }
-      @else if (loading() && !writableDevices().length) { <p class="fallback">Detecting storage devices…</p> }
-      @else if (!writableDevices().length) { <p class="fallback">No writable storage devices detected.</p> }
-      <div class="storage-list">
-        @for (device of writableDevices(); track device.id) {
-          <article class="storage-card">
-            <div class="device-line"><svg lucideHardDrive [size]="17"></svg><div class="device-name"><strong>{{ device.label }}</strong><span>{{ device.path }}@if (device.removable) { · Removable }</span></div></div>
-            <div class="usage-track" role="meter" [attr.aria-label]="device.label + ' storage used'" [attr.aria-valuenow]="usage(device)" aria-valuemin="0" aria-valuemax="100"><span [style.width.%]="usage(device)"></span></div>
-            <div class="device-footer"><span>{{ formatBytes(device.free_bytes) }}</span><button type="button" class="add-button" (click)="add(device)">Add as output folder</button></div>
-          </article>
-        }
+  <button class="choose-btn" type="button" (click)="openModal()">
+    <svg lucideHardDrive [size]="15" aria-hidden="true"></svg>
+    <span>Choose drive</span>
+  </button>
+</div>
+
+<app-modal-shell
+  [open]="modalOpen()"
+  maxWidth="40rem"
+  ariaLabelledBy="storage-devices-title"
+  (closed)="closeModal()"
+>
+  <div class="storage-modal">
+    <header class="modal-header">
+      <div>
+        <h2 id="storage-devices-title">Storage devices</h2>
+        <p>Select a writable volume to create a Kanta folder on it.</p>
       </div>
+      <div class="modal-actions">
+        <button
+          class="icon-button"
+          type="button"
+          appTooltip="Refresh drives"
+          aria-label="Refresh storage devices"
+          [disabled]="loading()"
+          (click)="refresh()"
+        >
+          <svg lucideRefreshCw [size]="16" aria-hidden="true"></svg>
+        </button>
+        <button
+          class="icon-button"
+          type="button"
+          appTooltip="Close"
+          aria-label="Close"
+          (click)="closeModal()"
+        >
+          <svg lucideX [size]="18" aria-hidden="true"></svg>
+        </button>
+      </div>
+    </header>
+
+    <div class="modal-body">
+      @if (unavailable()) {
+        <p class="fallback">Storage device detection is currently unavailable.</p>
+      } @else if (loading() && !writableDevices().length) {
+        <p class="fallback">Detecting connected drives…</p>
+      } @else if (!writableDevices().length) {
+        <p class="fallback">No writable storage devices detected.</p>
+      } @else {
+        <div class="storage-list">
+          @for (device of writableDevices(); track device.id) {
+            @let added = isAlreadyConfigured(device);
+            <article class="storage-card">
+              <div class="device-line">
+                <span class="drive-icon">
+                  <svg lucideHardDrive [size]="17" aria-hidden="true"></svg>
+                </span>
+                <div class="device-name">
+                  <strong>{{ device.label }}</strong>
+                  <span>{{ device.path }}@if (device.removable) { · Removable }</span>
+                </div>
+              </div>
+
+              <div
+                class="usage-track"
+                role="meter"
+                [attr.aria-label]="device.label + ' storage used'"
+                [attr.aria-valuenow]="usage(device)"
+                aria-valuemin="0"
+                aria-valuemax="100"
+              >
+                <span [style.width.%]="usage(device)"></span>
+              </div>
+
+              <div class="device-footer">
+                <span>{{ formatBytes(device.free_bytes) }}</span>
+                <button
+                  type="button"
+                  class="add-drive-btn"
+                  [class.is-added]="added"
+                  [disabled]="added"
+                  (click)="add(device)"
+                >
+                  @if (added) {
+                    <svg lucideCheck [size]="14" aria-hidden="true"></svg>
+                    <span>Added</span>
+                  } @else {
+                    <span>Add folder</span>
+                  }
+                </button>
+              </div>
+            </article>
+          }
+        </div>
+      }
     </div>
   </div>
-}
+</app-modal-shell>

@@ -1,0 +1,69 @@
+<app-modal-shell
+  [open]="open()"
+  maxWidth="34rem"
+  ariaLabelledBy="folder-picker-title"
+  (closed)="cancelled.emit()"
+>
+  <div class="picker-panel">
+    <header class="picker-header">
+      <div class="title-row">
+        <h2 id="folder-picker-title">{{ title() }}</h2>
+        <button
+          class="icon-button"
+          type="button"
+          appTooltip="Close"
+          aria-label="Close folder picker"
+          (click)="cancelled.emit()"
+        >
+          <svg lucideX [size]="18" aria-hidden="true"></svg>
+        </button>
+      </div>
+
+      <div class="path-row">
+        <button
+          class="icon-button"
+          type="button"
+          appTooltip="Parent folder"
+          aria-label="Go to parent folder"
+          [disabled]="current()?.parent === null || current()?.parent === undefined"
+          (click)="goUp()"
+        >
+          <svg lucideArrowUp [size]="16" aria-hidden="true"></svg>
+        </button>
+        <span class="current-path">{{ current()?.path || 'Drives' }}</span>
+      </div>
+    </header>
+
+    @if (error()) {
+      <p class="error" role="alert">{{ error() }}</p>
+    }
+
+    <div class="directory-list">
+      @if (loading()) {
+        <p class="empty">Loading folders…</p>
+      } @else if (current()?.dirs?.length) {
+        @for (directory of current()!.dirs; track directory) {
+          <button class="directory" type="button" (click)="openDirectory(directory)">
+            <svg class="folder-icon" lucideFolder [size]="17" aria-hidden="true"></svg>
+            <span>{{ directory }}</span>
+          </button>
+        }
+      } @else {
+        <p class="empty">No subfolders in this location.</p>
+      }
+    </div>
+
+    <footer class="picker-footer">
+      <button class="btn-secondary" type="button" (click)="cancelled.emit()">Cancel</button>
+      <button
+        class="btn-primary"
+        type="button"
+        [disabled]="!current()?.path || loading()"
+        (click)="confirmSelection()"
+      >
+        <svg lucideCheck [size]="16" aria-hidden="true"></svg>
+        <span>Select this folder</span>
+      </button>
+    </footer>
+  </div>
+</app-modal-shell>

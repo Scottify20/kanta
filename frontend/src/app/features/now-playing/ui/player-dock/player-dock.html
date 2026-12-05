@@ -12,7 +12,7 @@
       <div class="player-processing" role="status" aria-live="polite">
         <span class="player-loading-indicator" aria-hidden="true"></span>
         <span class="processing-step">{{ processingLabel() }}</span>
-        <span class="processing-progress">{{ controller.selectedTrack()?.progress ?? 0 }}%</span>
+        <span class="processing-progress">{{ processingProgress() }}%</span>
       </div>
     } @else {
       <div class="timeline" (mouseenter)="revealRequested.emit()" (focusin)="revealRequested.emit()">
@@ -21,13 +21,14 @@
         <div
           class="progress-track"
           [class.is-seeking]="seeking()"
+          [class.is-lead-in]="controller.leadInActive()"
           [style.--progress]="controller.timelineProgressRatio()"
           role="slider"
           tabindex="0"
           aria-label="Seek through track"
           [attr.aria-valuemin]="0"
-          [attr.aria-valuemax]="audioPlayer.duration()"
-          [attr.aria-valuenow]="audioPlayer.currentTime()"
+          [attr.aria-valuemax]="controller.displayDurationSeconds()"
+          [attr.aria-valuenow]="controller.displayCurrentSeconds()"
           (pointermove)="onTimelineHover($event); updateSeek($event)"
           (pointerleave)="onTimelineLeave()"
           (pointerdown)="startSeek($event)"
@@ -46,7 +47,13 @@
           }
 
           <span class="progress-rail" aria-hidden="true">
+            @if (controller.leadInDividerRatio(); as divider) {
+              <span class="progress-lead-in-zone" [style.width.%]="divider * 100"></span>
+            }
             <span class="progress-fill"></span>
+            @if (controller.leadInDividerRatio(); as divider) {
+              <span class="progress-lead-in-tick" [style.left.%]="divider * 100"></span>
+            }
           </span>
           <span class="progress-thumb-track" aria-hidden="true">
             <span class="progress-thumb"></span>
@@ -120,8 +127,8 @@
               controller.selectedTrackProcessing()
                 ? controller.selectedTrackPaused()
                   ? 'Processing paused'
-                  : 'Processing ' + (controller.selectedTrack()?.progress ?? 0) + ' percent'
-                : audioPlayer.isPlaying()
+                  : 'Processing ' + processingProgress() + ' percent'
+                : controller.isTransportPlaying()
                   ? 'Pause'
                   : 'Play'
             "
@@ -129,7 +136,7 @@
             @if (controller.selectedTrackProcessing()) {
               <span
                 class="player-progress-ring"
-                [style.--progress]="(controller.selectedTrack()?.progress ?? 0) + '%'"
+                [style.--progress]="processingProgress() + '%'"
                 aria-hidden="true"
               ></span>
               @if (controller.selectedTrackPaused()) {
@@ -137,7 +144,7 @@
               } @else {
                 <span class="player-loading-indicator" aria-hidden="true"></span>
               }
-            } @else if (audioPlayer.isPlaying()) {
+            } @else if (controller.isTransportPlaying()) {
               <svg lucidePause [size]="23"></svg>
             } @else {
               <svg class="play-icon" lucidePlay [size]="23"></svg>
@@ -157,6 +164,29 @@
         </div>
 
         <div class="track-actions">
+          @if (canSwitchPlaybackMode()) {
+            <button
+              type="button"
+              class="dock-mode-pill"
+              [class.is-midi]="isMidiMode()"
+              [disabled]="switchingMode()"
+              [appTooltip]="isMidiMode() ? 'Switch to Original studio audio' : 'Switch to Karaoke MIDI'"
+              [attr.aria-label]="isMidiMode() ? 'Playing Karaoke MIDI. Click to switch to Original audio.' : 'Playing Original audio. Click to switch to Karaoke MIDI.'"
+              (click)="togglePlaybackMode()"
+            >
+              <svg lucideMusic [size]="13" aria-hidden="true"></svg>
+              <span>{{ switchingMode() ? 'Switching…' : isMidiMode() ? 'MIDI' : 'Original' }}</span>
+            </button>
+          } @else if (isMidiOnly()) {
+            <span
+              class="dock-mode-pill is-midi is-static"
+              appTooltip="Synthesized live from MIDI / KAR SoundFont"
+            >
+              <svg lucideMusic [size]="13" aria-hidden="true"></svg>
+              <span>MIDI</span>
+            </span>
+          }
+
           <div #dockPopupGroup class="dock-popup-group" data-popup-hover-group="dock-actions">
             <app-popup-panel
               popupId="add-to-playlist"
@@ -190,14 +220,18 @@
             <app-lyrics-size-control />
 
             <app-lyrics-timing-control
-              [disabled]="!(controller.selectedManifest() && controller.lyricsService.lyrics()?.length)"
-              [offsetMs]="controller.lyricsOffsetMs()"
+              [disabled]="lyricsTimingDisabled()"
+              [offsetMs]="controller.activeLyricsOffsetMs()"
               [maxOffsetMs]="controller.maxOffsetMs()"
+              [autoSyncing]="controller.autoSyncingLyrics()"
               (adjust)="controller.adjustLyricsOffset($event)"
               (offsetChange)="controller.updateLyricsOffset($event)"
               (save)="controller.saveLyricsOffset()"
               (reset)="controller.resetLyricsOffset()"
+              (autoSync)="controller.autoSyncLyrics()"
             />
+
+            <app-mic-voice-fx-control />
 
             <app-stem-volume-control />
 

@@ -1,8 +1,18 @@
-import { HttpClient } from '@angular/common/http';
+import { HttpClient, HttpParams } from '@angular/common/http';
 import { Injectable, computed, inject, signal } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import { API_URL } from '../../app.config';
-import { DeviceId, SettingsService, UiDefaults } from './settings.service';
+import {
+  DeviceId,
+  InferenceDevice,
+  OutputMode,
+  OutputQuality,
+  SeparationQuality,
+  SeparationQualityOption,
+  SettingsService,
+  SystemResourcesInfo,
+  UiDefaults,
+} from './settings.service';
 import { ToastService } from './toast.service';
 
 export interface SetupJob {
@@ -12,21 +22,62 @@ export interface SetupJob {
   progress: number;
   error: string;
   finished: boolean;
+  mode?: OutputMode | null;
+}
+
+export interface ModeAssetEstimate {
+  mode: OutputMode;
+  ready: boolean;
+  required_files: string[];
+  missing_files: string[];
+  missing_count: number;
+  total_bytes: number;
+  missing_bytes: number;
+}
+
+export type ModeEstimateMap = Partial<Record<OutputMode, ModeAssetEstimate>>;
+export type DeviceCapabilityMap = Partial<Record<DeviceId, InferenceDevice>>;
+
+export interface SetupPreviewParams {
+  device?: DeviceId;
+  quality?: SeparationQuality;
+  mode?: OutputMode;
+}
+
+export interface SetupInstallOptions {
+  mode: OutputMode;
+  separation_quality?: SeparationQuality;
+  device?: DeviceId;
 }
 
 export interface SetupStatus {
   ffmpeg: boolean;
+  ffmpeg_bytes?: number;
   models: boolean;
+  models_basic?: boolean;
+  models_karaoke?: boolean;
   models_full: boolean;
   missing_models: string[];
+  missing_basic_models?: string[];
+  missing_karaoke_models?: string[];
+  missing_full_models?: string[];
+  mode_estimates?: ModeEstimateMap;
+  resolved_primary_model?: string;
+  resolved_karaoke_model?: string;
+  resolved_demucs_model?: string;
   ready: boolean;
   ffmpeg_downloadable: boolean;
   output_configured: boolean;
   output_dir: string;
   suggested_output_dir: string;
-  output_mode: 'basic' | 'full';
-  output_quality?: 'high' | 'standard' | 'low';
+  output_mode: OutputMode;
+  output_quality?: OutputQuality;
+  separation_quality?: SeparationQuality;
+  separation_qualities?: SeparationQualityOption[];
+  vocal_model?: string;
   inference_device?: DeviceId;
+  device_capabilities?: DeviceCapabilityMap;
+  system_resources?: SystemResourcesInfo;
   ui_defaults?: UiDefaults;
   job: SetupJob;
 }
@@ -36,12 +87,16 @@ export class SetupService {
   private readonly http = inject(HttpClient);
   private readonly settings = inject(SettingsService);
   private readonly toast = inject(ToastService);
+
   private timer: ReturnType<typeof setTimeout> | null = null;
   private installing = false;
   private lastError = '';
+  private activePreview: SetupPreviewParams | null = null;
+
   readonly status = signal<SetupStatus | null>(null);
   readonly dismissed = signal(false);
   readonly minimized = signal(false);
+
   readonly needsSetup = computed(() => {
     const status = this.status();
     return !!status && !this.dismissed() && (!status.ready || !status.output_configured || status.job.running);
@@ -51,27 +106,60 @@ export class SetupService {
     void this.refresh();
   }
 
-  async refresh(): Promise<void> {
+  async refresh(preview?: SetupPreviewParams | null): Promise<void> {
+    if (preview !== undefined) {
+      this.activePreview = preview;
+    }
+
+    let params = new HttpParams();
+    if (this.activePreview?.device) params = params.set('device', this.activePreview.device);
+    if (this.activePreview?.quality) params = params.set('quality', this.activePreview.quality);
+    if (this.activePreview?.mode) params = params.set('mode', this.activePreview.mode);
+
     let next: SetupStatus;
     try {
-      next = await firstValueFrom(this.http.get<SetupStatus>(`${API_URL}/api/setup/status`));
+      next = await firstValueFrom(
+        this.http.get<SetupStatus>(`${API_URL}/api/setup/status`, { params }),
+      );
     } catch {
-      this.poll(500); // backend still starting
+      this.poll(500);
       return;
     }
+
     this.settings.applyUiDefaults(next.ui_defaults);
     this.announce(this.status(), next);
     this.status.set(next);
-    if (next.job.running) this.poll();
-    else this.installing = false;
+
+    if (next.job.running) {
+      this.poll();
+    } else {
+      this.installing = false;
+    }
   }
 
-  async install(full: boolean): Promise<void> {
+  async install(options: boolean | SetupInstallOptions): Promise<void> {
     this.installing = true;
     this.lastError = '';
+
+    const payload =
+      typeof options === 'boolean'
+        ? { full: options, mode: options ? ('full' as OutputMode) : ('basic' as OutputMode) }
+        : {
+            mode: options.mode,
+            full: options.mode === 'full',
+            separation_quality: options.separation_quality,
+            device: options.device,
+          };
+
+    this.activePreview = {
+      mode: payload.mode,
+      quality: payload.separation_quality,
+      device: payload.device,
+    };
+
     try {
       this.status.set(
-        await firstValueFrom(this.http.post<SetupStatus>(`${API_URL}/api/setup/install`, { full })),
+        await firstValueFrom(this.http.post<SetupStatus>(`${API_URL}/api/setup/install`, payload)),
       );
     } catch {
       this.installing = false;
@@ -89,12 +177,13 @@ export class SetupService {
     if (!prev || !this.installing) return;
     if (!prev.ffmpeg && next.ffmpeg) this.toast.success('ffmpeg downloaded');
     if (!prev.models && next.models) this.toast.success('Separation models downloaded');
-    if (!prev.models_full && next.models_full && next.models) this.toast.success('Full separation models downloaded');
     if (next.job.error && next.job.error !== this.lastError) {
       this.lastError = next.job.error;
       this.toast.error(`Download failed: ${next.job.error}`);
     }
-    if (!prev.job.finished && next.job.finished) this.toast.success('Setup complete. Kanta is ready to process songs.');
+    if (!prev.job.finished && next.job.finished) {
+      this.toast.success('Setup complete. Kanta is ready to process songs.');
+    }
   }
 
   private poll(delay = 800): void {

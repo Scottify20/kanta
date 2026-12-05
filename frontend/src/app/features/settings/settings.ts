@@ -1,199 +1,888 @@
-import { OverlayModule } from '@angular/cdk/overlay';
-import { Component, computed, inject, signal } from '@angular/core';
-import { FormsModule } from '@angular/forms';
-import { LucideFolderOpen, LucideMenu } from '@lucide/angular';
-import { catchError, debounceTime, EMPTY, Subject, retry, switchMap } from 'rxjs';
-import { SettingsFolderPicker } from '../../shared/components/settings-folder-picker/settings-folder-picker';
-import { SettingsFolders } from '../../shared/components/settings-folders/settings-folders';
-import { SettingsOption, SettingsOptionGroup } from '../../shared/components/settings-option-group/settings-option-group';
-import { SettingsSection } from '../../shared/components/settings-section/settings-section';
-import { AudioDeviceControls } from './ui/audio-device-controls/audio-device-controls';
-import { LibraryAnalysisPanel } from './ui/library-analysis-panel/library-analysis-panel';
-import { SingerProfilesPanel } from './ui/singer-profiles-panel/singer-profiles-panel';
-import { StorageDevices } from './ui/storage-devices/storage-devices';
-import { AudioPlayerService } from '../../shared/services/audio-player.service';
-import { LayoutService } from '../../shared/services/layout.service';
-import { DevLogsService } from '../../shared/services/dev-logs.service';
-import { Tooltip } from '../../shared/directives/tooltip';
-import { DeviceId, InferenceDevice, OutputDirectoryStatus, SettingsService } from '../../shared/services/settings.service';
-
-interface ReplayGainControls {
-  replayGainEnabled?: () => boolean;
-  replayGainMode?: () => 'track' | 'album';
-  setReplayGainEnabled?: (value: boolean) => void;
-  setReplayGainMode?: (value: 'track' | 'album') => void;
-}
-
-import { SettingsLyrics } from '../../shared/components/settings-lyrics/settings-lyrics';
 import {
-  DEFAULT_ARTIST_DELIMITERS,
+  ChangeDetectionStrategy,
+  Component,
+  DestroyRef,
+  ElementRef,
+  computed,
+  effect,
+  inject,
+  signal,
+  viewChild,
+  viewChildren,
+} from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { FormsModule } from '@angular/forms';
+import {
+  LucideCheck,
+  LucideCpu,
+  LucideDatabase,
+  LucideEye,
+  LucideEyeOff,
+  LucideFileAudio,
+  LucideFolderOpen,
+  LucideHardDrive,
+  LucideKeyRound,
+  LucideLanguages,
+  LucideLayers,
+  LucideMic,
+  LucideMusic,
+  LucidePalette,
+  LucideRotateCcw,
+  LucideShield,
+  LucideSlidersHorizontal,
+  LucideSparkles,
+  LucideTags,
+  LucideUsers,
+  LucideVolume2,
+} from '@lucide/angular';
+import { EMPTY, Subject, catchError, debounceTime, retry, switchMap } from 'rxjs';
+import { InfoTip } from '../../shared/components/info-tip/info-tip';
+import { Select, SelectOption } from '../../shared/components/select/select';
+import { Tooltip } from '../../shared/directives/tooltip';
+import { AudioPlayerService, MAX_VOLUME_BOOST_DB } from '../../shared/services/audio-player.service';
+import { LibraryService } from '../../shared/services/library.service';
+import {
+  AlbumAccentCount,
+  AlbumColorStrategy,
+  LyricsColorMode,
+  LyricsColorService,
+} from '../../shared/services/lyrics-color.service';
+import { LyricsDisplayService } from '../../shared/services/lyrics-display.service';
+import {
+  MIDI_GUIDE_PROGRAM_OPTIONS,
+  MidiKaraokePlayerService,
+} from '../../shared/services/midi-karaoke-player.service';
+import { PartySessionService } from '../../shared/services/party-session.service';
+import {
+  PlaybackSettingsService,
+  VocalTimbreMode,
+} from '../../shared/services/playback-settings.service';
+import { PlaylistsService } from '../../shared/services/playlists.service';
+import {
+  AnnouncementIntroMode,
+  AppSettings,
+  BackupImportResult,
+  DeviceId,
+  InferenceDevice,
+  OutputDirectoryStatus,
+  OutputMode,
+  OutputQuality,
+  SeparationQuality,
+  SeparationQualityOption,
+  SettingsService,
+  VocalModelInfo,
+} from '../../shared/services/settings.service';
+import { SongsService } from '../../shared/services/songs.service';
+import { ToastService } from '../../shared/services/toast.service';
+import {
   DEFAULT_ARTIST_DELIMITER_LIST,
-  DEFAULT_GENRE_DELIMITERS,
   DEFAULT_GENRE_DELIMITER_LIST,
 } from '../../shared/util/metadata-delimiters';
+import { LibraryToolsService } from './data-access/library-tools.service';
+import { AudioDeviceControls } from './ui/audio-device-controls/audio-device-controls';
+import { BackupSystemPanel } from './ui/backup-system-panel/backup-system-panel';
+import { DelimiterChips } from './ui/delimiter-chips/delimiter-chips';
+import { LibraryAnalysisPanel } from './ui/library-analysis-panel/library-analysis-panel';
+import { ModelManager } from './ui/model-manager/model-manager';
+import { SettingsFolderPicker } from './ui/settings-folder-picker/settings-folder-picker';
+import { SettingsFolders } from './ui/settings-folders/settings-folders';
+import { SettingsLyrics } from './ui/settings-lyrics/settings-lyrics';
+import {
+  SettingsOption,
+  SettingsOptionGroup,
+} from './ui/settings-option-group/settings-option-group';
+import { SettingsSection } from './ui/settings-section/settings-section';
+import { SingerProfilesPanel } from './ui/singer-profiles-panel/singer-profiles-panel';
+import { SoundFontManager } from './ui/soundfont-manager/soundfont-manager';
+import { StorageDevices } from './ui/storage-devices/storage-devices';
+
+export type SettingsTabId = 'audio' | 'singers' | 'lyrics' | 'processing' | 'library' | 'system';
+
+interface SettingsTabDef {
+  id: SettingsTabId;
+  label: string;
+  accent: string;
+}
+
+interface IndicatorRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  ready: boolean;
+}
+
+const SETTINGS_TABS: readonly SettingsTabDef[] = [
+  { id: 'audio', label: 'Audio & Playback', accent: '#6fd3e3' },
+  { id: 'singers', label: 'Singers & Party', accent: '#e59dc0' },
+  { id: 'lyrics', label: 'Lyrics & Display', accent: '#b6a8e6' },
+  { id: 'processing', label: 'Processing', accent: '#e5c260' },
+  { id: 'library', label: 'Library & Batch', accent: '#71cfa9' },
+  { id: 'system', label: 'Backup & System', accent: '#8cb6e8' },
+];
+
+let rememberedSettingsTab: SettingsTabId = 'audio';
 
 @Component({
   selector: 'app-settings',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
-    FormsModule, OverlayModule, LucideFolderOpen, LucideMenu, Tooltip,
-    AudioDeviceControls, LibraryAnalysisPanel, SingerProfilesPanel, SettingsLyrics, SettingsFolderPicker, SettingsFolders, SettingsOptionGroup, SettingsSection, StorageDevices,
+    FormsModule,
+    InfoTip,
+    Select,
+    Tooltip,
+    AudioDeviceControls,
+    BackupSystemPanel,
+    DelimiterChips,
+    LibraryAnalysisPanel,
+    ModelManager,
+    SettingsFolderPicker,
+    SettingsFolders,
+    SettingsLyrics,
+    SettingsOptionGroup,
+    SettingsSection,
+    SingerProfilesPanel,
+    SoundFontManager,
+    StorageDevices,
+    LucideCheck,
+    LucideCpu,
+    LucideDatabase,
+    LucideEye,
+    LucideEyeOff,
+    LucideFileAudio,
+    LucideFolderOpen,
+    LucideHardDrive,
+    LucideKeyRound,
+    LucideLanguages,
+    LucideLayers,
+    LucideMic,
+    LucideMusic,
+    LucidePalette,
+    LucideRotateCcw,
+    LucideShield,
+    LucideSlidersHorizontal,
+    LucideSparkles,
+    LucideTags,
+    LucideUsers,
+    LucideVolume2,
   ],
   templateUrl: './settings.html',
   styleUrl: './settings.scss',
 })
 export class Settings {
+  protected readonly audioPlayer = inject(AudioPlayerService);
+  protected readonly midiPlayer = inject(MidiKaraokePlayerService);
+  protected readonly playbackSettings = inject(PlaybackSettingsService);
+  protected readonly lyricsColors = inject(LyricsColorService);
+  protected readonly lyricsDisplay = inject(LyricsDisplayService);
+  protected readonly libraryTools = inject(LibraryToolsService);
+
   private readonly settingsService = inject(SettingsService);
-  private readonly devLogs = inject(DevLogsService);
-  protected readonly layout = inject(LayoutService);
-  private readonly audioPlayer = inject(AudioPlayerService) as AudioPlayerService & ReplayGainControls;
-  readonly replayGainEnabled = computed(() => this.audioPlayer.replayGainEnabled?.() ?? false);
-  readonly replayGainMode = computed(() => this.audioPlayer.replayGainMode?.() ?? 'track');
-  private readonly saveRequests = new Subject<void>();
+  private readonly songsService = inject(SongsService);
+  private readonly partySession = inject(PartySessionService);
+  private readonly libraryService = inject(LibraryService);
+  private readonly playlistsService = inject(PlaylistsService);
+  private readonly toast = inject(ToastService);
+  private readonly destroyRef = inject(DestroyRef);
+
+  private readonly navContainer = viewChild<ElementRef<HTMLElement>>('navContainer');
+  private readonly tabButtons = viewChildren<ElementRef<HTMLButtonElement>>('tabBtn');
+
+  readonly tabs = SETTINGS_TABS;
+  readonly activeTab = signal<SettingsTabId>(rememberedSettingsTab);
+  readonly activeTabMeta = computed(
+    () => this.tabs.find((t) => t.id === this.activeTab()) ?? this.tabs[0],
+  );
+
+  readonly indicator = signal<IndicatorRect>({ x: 0, y: 0, width: 0, height: 0, ready: false });
+  readonly indicatorAnimated = signal(false);
+  readonly indicatorTransform = computed(() => {
+    const r = this.indicator();
+    return `translate3d(${r.x}px, ${r.y}px, 0)`;
+  });
+
+  readonly maxVolumeBoostDb = MAX_VOLUME_BOOST_DB;
+  readonly defaultArtistDelimiters = DEFAULT_ARTIST_DELIMITER_LIST;
+  readonly defaultGenreDelimiters = DEFAULT_GENRE_DELIMITER_LIST;
+
+  readonly microphoneDeviceId = signal(this.readStoredMicId());
+
   readonly outputDirs = signal<string[]>([]);
   readonly defaultOutputDir = signal('');
   readonly newOutputDir = signal('');
   readonly suggestedOutputDir = signal('Path to a folder');
+  readonly midiLibraryDir = signal('');
+  readonly defaultMidiLibraryDir = signal('');
+  readonly midiLibraryAvailable = signal(true);
+  readonly promotingMidi = signal(false);
   readonly modelDir = signal('');
-  readonly outputMode = signal<'basic' | 'full'>('basic');
-  readonly outputQuality = signal<'high' | 'standard' | 'low'>('standard');
+  readonly outputMode = signal<OutputMode>('karaoke');
+  readonly outputQuality = signal<OutputQuality>('opus_high');
+  readonly separationQuality = signal<SeparationQuality>('balanced');
+  readonly separationQualities = signal<SeparationQualityOption[]>([]);
+  readonly analysisKaraokeSplit = signal(true);
+  readonly vocalModel = signal('auto');
+  readonly vocalModels = signal<VocalModelInfo[]>([]);
   readonly inferenceDevice = signal<DeviceId>('cpu');
-  readonly keepOriginal = signal(true);
-  readonly artistDelimiters = signal(DEFAULT_ARTIST_DELIMITERS);
-  readonly genreDelimiters = signal(DEFAULT_GENRE_DELIMITERS);
+  readonly keepOriginal = signal(false);
+  readonly artistDelimiters = signal<string[]>([...DEFAULT_ARTIST_DELIMITER_LIST]);
+  readonly genreDelimiters = signal<string[]>([...DEFAULT_GENRE_DELIMITER_LIST]);
   readonly devices = signal<InferenceDevice[]>([]);
   readonly outputDirsStatus = signal<OutputDirectoryStatus[]>([]);
-  readonly loaded = signal(false);
   readonly developerMode = signal(false);
+
+  readonly googleTranslateConfigured = signal(false);
+  readonly googleTranslateKeyDraft = signal('');
+  readonly googleTranslateKeyVisible = signal(false);
+  readonly savingTranslateKey = signal(false);
+
+  readonly loaded = signal(false);
   readonly saving = signal(false);
   readonly saved = signal(false);
   readonly error = signal('');
-  readonly pickerTarget = signal<'output' | 'model' | null>(null);
+  readonly pickerTarget = signal<'output' | 'model' | 'midi_archive' | 'midi_library' | null>(null);
   readonly pickerStartPath = signal('');
+
+  readonly midiProgramOptions: SelectOption[] = MIDI_GUIDE_PROGRAM_OPTIONS.map((opt) => ({
+    value: opt.program === null ? 'auto' : String(opt.program),
+    label: opt.label,
+  }));
+
+  readonly midiProgramValue = computed(() => {
+    const prog = this.midiPlayer.melodyProgramOverride();
+    return prog === null ? 'auto' : String(prog);
+  });
+
+  readonly midiGainTrimLabel = computed(() => {
+    const db = this.midiPlayer.gainTrimDb();
+    return `${db > 0 ? '+' : ''}${db.toFixed(1)} dB`;
+  });
+
+  readonly midiReverbLabel = computed(() => `${Math.round(this.midiPlayer.reverbGain() * 100)}%`);
+  readonly midiChorusLabel = computed(() => `${Math.round(this.midiPlayer.chorusGain() * 100)}%`);
+  readonly midiTuningModified = computed(
+    () =>
+      this.midiPlayer.gainTrimDb() !== 0 ||
+      this.midiPlayer.reverbGain() !== 1 ||
+      this.midiPlayer.chorusGain() !== 1 ||
+      this.midiPlayer.melodyProgramOverride() !== null,
+  );
+
+  readonly pickerTitle = computed(() => {
+    const target = this.pickerTarget();
+    if (target === 'model') return 'Choose models folder';
+    if (target === 'midi_archive') return 'Choose MIDI / KAR archive folder';
+    if (target === 'midi_library') return 'Choose standalone MIDI folder';
+    return 'Choose output folder';
+  });
+
+  private readonly saveRequests = new Subject<void>();
+  private hasPositionedIndicator = false;
+  private dirty = false;
+
+  readonly modeOptions: SettingsOption[] = [
+    {
+      value: 'basic',
+      label: 'Basic',
+      description: 'Vocals + Instrumental · 2 stems',
+      note: 'Smallest storage footprint.',
+      tip: 'Saves Instrumental + Vocals only. When Lead-vocal split for analysis is on, runs fast ONNX lead split transiently for accurate vocal range, lyrics auto-sync, and FX curves.',
+    },
+    {
+      value: 'karaoke',
+      label: 'Karaoke',
+      recommended: true,
+      badge: 'Recommended',
+      description: 'Lead + Backing + Instrumental',
+      note: 'Keeps backing harmonies while muting lead vocals.',
+      tip: 'Saves separate Lead Vocals, Backing Vocals, and Instrumental stems using your active Lead / Backing model (Mel-Band RoFormer Karaoke on Balanced/Studio, ONNX KARA 2 on Fast/CPU)—skips Demucs for faster turnaround.',
+    },
+    {
+      value: 'full',
+      label: 'Full',
+      description: 'Lead, Backing + Instruments',
+      note: 'Adds Drums, Bass, Guitar, Piano & Other (~2.5× longer).',
+      tip: 'Full multi-stem Demucs separation in addition to separate Lead & Backing vocal stems.',
+    },
+  ];
+
+  readonly activeDeviceInfo = computed<InferenceDevice | null>(() => {
+    const id = this.inferenceDevice();
+    return this.devices().find((d) => d.id === id) ?? null;
+  });
+
+  readonly deviceGridColumns = computed<2 | 3 | 4>(() => {
+    const count = this.deviceOptions().length;
+    if (count >= 4) return 4;
+    if (count === 3) return 3;
+    return 2;
+  });
+
+  readonly separationQualityOptions = computed<SettingsOption[]>(() => {
+    const dynamic = this.separationQualities();
+    if (dynamic.length) {
+      return dynamic.map((q) => ({
+        value: q.id,
+        label: q.label,
+        recommended: q.recommended,
+        badge: q.recommended ? 'Recommended' : undefined,
+        description: q.summary,
+        tip: q.description,
+      }));
+    }
+    const dev = this.inferenceDevice();
+    const cpuOrDirectMl = dev === 'cpu' || dev === 'directml';
+    return [
+      {
+        value: 'fast',
+        label: 'Fast',
+        recommended: cpuOrDirectMl,
+        badge: cpuOrDirectMl ? 'Recommended' : undefined,
+        description: cpuOrDirectMl ? 'ONNX MDX-Net · Quickest' : 'ONNX MDX-Net · Fastest',
+        tip: 'Quickest karaoke turnaround using lightweight ONNX models—ideal for 4 GB VRAM laptops, CPU, DirectML, or large bulk queues.',
+      },
+      {
+        value: 'balanced',
+        label: 'Balanced',
+        recommended: !cpuOrDirectMl,
+        badge: !cpuOrDirectMl ? 'Recommended' : undefined,
+        description: 'Mel-Band RoFormer · Daily sweet spot',
+        tip: 'Best balance of clean instrumentals and speed using RoFormer with FP16 and moderate overlap—recommended on 6–8 GB+ GPUs.',
+      },
+      {
+        value: 'studio',
+        label: 'Studio',
+        description: 'BS-RoFormer · Max overlap',
+        tip: 'Archival precision with heavier overlap and Demucs shifts (~2× slower than Balanced for marginal vocal-bleed improvements).',
+      },
+    ];
+  });
+
+  readonly qualityOptions = computed<SettingsOption[]>(() => {
+    const base: SettingsOption[] = [
+      {
+        value: 'opus_high',
+        label: 'Opus 192k',
+        recommended: true,
+        badge: 'Recommended',
+        description: 'Transparent · ~40% smaller',
+        tip: '192 kbps VBR Opus. Transparent music quality at much smaller file sizes than MP3 320k.',
+      },
+      {
+        value: 'opus_compact',
+        label: 'Opus 128k',
+        description: 'Compact · Space saver',
+        tip: '128 kbps VBR Opus. Ideal for large libraries while staying cleaner than 128k MP3.',
+      },
+      {
+        value: 'standard',
+        label: 'MP3 320k',
+        description: 'Universal compatibility',
+        tip: '320 kbps MP3. Use if you play stems on older Apple devices or external USB players.',
+      },
+      {
+        value: 'high',
+        label: 'FLAC',
+        description: 'Lossless · Largest files',
+        tip: '16-bit / 44.1 kHz lossless FLAC with zero generation loss.',
+      },
+    ];
+    if (this.outputQuality() === 'low') {
+      base.push({
+        value: 'low',
+        label: 'MP3 128k',
+        description: 'Legacy preset',
+        tip: 'Older compact MP3 format. Switch to Opus 128k for better audio quality.',
+      });
+    }
+    return base;
+  });
+
   readonly deviceOptions = computed<SettingsOption[]>(() => {
     const known = this.devices();
-    const descriptions: Record<DeviceId, string> = {
-      cuda: 'NVIDIA GPU acceleration',
-      directml: 'Any DirectX 12 GPU on Windows',
-      mps: 'Apple silicon GPU',
-      vulkan: 'Cross-vendor GPU acceleration',
-      cpu: 'Run on the processor',
-    };
+    const primaryGpu = known.find((d) => d.available && d.id !== 'cpu')?.id ?? 'cpu';
     const ids = known.length ? known.map((device) => device.id) : (['cuda', 'cpu'] as DeviceId[]);
-    return ids.map((id) => ({
-      value: id,
-      label: this.deviceLabel(id, id.toUpperCase()),
-      description: descriptions[id] ?? '',
-      ...this.deviceAvailability(id, known),
+    return ids.map((id) => {
+      const match = known.find((d) => d.id === id);
+      const available = known.length ? !!match?.available : id === 'cpu';
+      const vramGb =
+        match?.vram_mb && match.vram_mb > 0 ? `${(match.vram_mb / 1024).toFixed(1)} GB VRAM` : null;
+      return {
+        value: id,
+        label: match?.label || id.toUpperCase(),
+        recommended: available && id === primaryGpu,
+        badge: available && id === primaryGpu ? 'Recommended' : undefined,
+        description: available ? (vramGb || 'Ready') : 'Unavailable',
+        note: available && match?.name && match.name !== match.label ? match.name : undefined,
+        tip: match?.note,
+        disabled: !available,
+      };
+    });
+  });
+
+  readonly selectedVocalModelInfo = computed<VocalModelInfo | null>(() => {
+    const id = this.vocalModel();
+    return this.vocalModels().find((m) => m.id === id) ?? null;
+  });
+
+  readonly vocalModelOptions = computed<SelectOption[]>(() => {
+    const models = this.vocalModels();
+    if (!models.length) {
+      return [{ value: 'auto', label: 'Automatic (Recommended)' }];
+    }
+    return models.map((m) => ({
+      value: m.id,
+      label: m.is_primary_recommended ? `${m.label} (Recommended)` : m.label,
+      hint:
+        m.id === 'auto'
+          ? `Active: ${m.resolved_model}`
+          : `${m.speed} · ${m.quality} · ${m.installed ? 'Installed' : 'Auto-download'}`,
     }));
   });
-  readonly modeOptions: SettingsOption[] = [
-    { value: 'basic', label: 'Basic', description: 'Instrumentals and vocals' },
-    { value: 'full', label: 'Full', description: 'Lead & backing vocals, bass, drum, piano, others' },
+
+  readonly colorStrategyOptions: SettingsOption[] = [
+    {
+      value: 'prominent',
+      label: 'Prominent',
+      description: 'Overall mood',
+      tip: 'Matches the album cover’s dominant colors using perceptual OKLCH ranking.',
+    },
+    {
+      value: 'focal',
+      label: 'Focal Subject',
+      description: 'Center pop',
+      tip: 'Samples the central subject and picks colors that contrast strongly against the outer edges.',
+    },
+    {
+      value: 'vibrant',
+      label: 'High Contrast',
+      description: 'Vivid glow',
+      tip: 'Prioritizes bold, saturated accents for maximum pop on dark glass.',
+    },
   ];
-  readonly qualityOptions: SettingsOption[] = [
-    { value: 'high', label: 'High', description: 'FLAC, 16 bit/44.1 kHz' },
-    { value: 'standard', label: 'Standard', description: 'MP3, 320kbps' },
-    { value: 'low', label: 'Low', description: 'MP3, 128kbps' },
+
+  readonly vocalTimbreOptions: readonly { value: VocalTimbreMode; label: string }[] = [
+    { value: 'original', label: 'Original' },
+    { value: 'deeper', label: 'Deeper' },
+    { value: 'brighter', label: 'Brighter' },
+  ];
+
+  readonly announcementDurationOptions: readonly { ms: number; label: string }[] = [
+    { ms: 3000, label: '3s' },
+    { ms: 5000, label: '5s' },
+    { ms: 8000, label: '8s' },
+  ];
+
+  readonly introBehaviorOptions: readonly {
+    value: AnnouncementIntroMode;
+    label: string;
+  }[] = [
+    { value: 'smart', label: 'Smart' },
+    { value: 'immediate', label: 'Instant' },
+    { value: 'wait', label: 'Wait' },
+  ];
+
+  readonly upNextOptions: readonly { sec: number; label: string }[] = [
+    { sec: 0, label: 'Off' },
+    { sec: 10, label: '10s' },
+    { sec: 18, label: '18s' },
+    { sec: 30, label: '30s' },
+  ];
+
+  readonly accentCounts: readonly AlbumAccentCount[] = [2, 3, 4];
+
+  readonly lyricsColorModes: readonly { value: LyricsColorMode; label: string }[] = [
+    { value: 'white', label: 'White' },
+    { value: 'automatic', label: 'Auto' },
+    { value: 'singer', label: 'Singer' },
+    { value: 'custom', label: 'Custom' },
   ];
 
   constructor() {
-    this.saveRequests.pipe(
-      debounceTime(450),
-      switchMap(() => this.settingsService.updateSettings(this.settingsPayload()).pipe(
-        catchError((error: { error?: { detail?: string } }) => {
-          this.error.set(error.error?.detail ?? 'Could not save settings.');
-          this.saving.set(false);
-          return EMPTY;
+    effect((onCleanup) => {
+      this.activeTab();
+      const buttons = this.tabButtons();
+      const nav = this.navContainer()?.nativeElement;
+      if (!nav || !buttons.length) return;
+
+      this.measureIndicator();
+
+      if (typeof ResizeObserver !== 'undefined') {
+        const observer = new ResizeObserver(() => this.measureIndicator());
+        observer.observe(nav);
+        for (const btn of buttons) observer.observe(btn.nativeElement);
+        onCleanup(() => observer.disconnect());
+      }
+    });
+
+    this.saveRequests
+      .pipe(
+        debounceTime(320),
+        switchMap(() => {
+          this.dirty = false;
+          return this.settingsService.updateSettings(this.settingsPayload()).pipe(
+            catchError((error: { error?: { detail?: string } }) => {
+              this.error.set(error.error?.detail ?? 'Could not save settings.');
+              this.saving.set(false);
+              this.settingsService
+                .getSettings()
+                .pipe(takeUntilDestroyed(this.destroyRef))
+                .subscribe({
+                  next: (fresh) => this.hydrateSettings(fresh),
+                  error: () => undefined,
+                });
+              return EMPTY;
+            }),
+          );
         }),
-      )),
-    ).subscribe((settings) => {
-      this.outputDirsStatus.set(settings.output_dirs_status ?? this.outputDirsStatus());
-      this.saved.set(true);
-      this.saving.set(false);
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe((settings) => {
+        this.outputDirsStatus.set(settings.output_dirs_status ?? this.outputDirsStatus());
+        if (settings.midi_library_dir !== undefined) {
+          this.midiLibraryDir.set(settings.midi_library_dir);
+        }
+        this.midiLibraryAvailable.set(settings.midi_library_dir_available !== false);
+        if (settings.vocal_models) this.vocalModels.set(settings.vocal_models);
+        if (settings.separation_qualities) {
+          this.separationQualities.set(settings.separation_qualities);
+        }
+        this.saved.set(true);
+        this.saving.set(false);
+      });
+
+    this.destroyRef.onDestroy(() => {
+      if (this.dirty && this.loaded()) {
+        this.dirty = false;
+        this.settingsService.updateSettings(this.settingsPayload()).subscribe({
+          error: () => undefined,
+        });
+      }
     });
 
-    // The backend can still be starting (first launch loads Python and torch), so retry for a while.
-    this.settingsService.getSettings().pipe(retry({ count: 20, delay: 1500 })).subscribe({
-      next: (settings) => {
-        this.suggestedOutputDir.set(settings.suggested_output_dir || 'Path to a folder');
-        const dirs = settings.output_dirs?.length ? settings.output_dirs : [settings.output_dir].filter(Boolean);
-        this.outputDirs.set(dirs);
-        this.defaultOutputDir.set(settings.default_output_dir || settings.output_dir || dirs[0] || '');
-        this.modelDir.set(settings.model_dir ?? '');
-        this.outputMode.set(settings.output_mode || 'basic');
-        this.outputQuality.set(settings.output_quality || 'standard');
-        this.inferenceDevice.set(settings.inference_device || 'cpu');
-        this.keepOriginal.set(settings.keep_original !== false);
-        const artistDelimiters = settings.artist_delimiters ?? DEFAULT_ARTIST_DELIMITER_LIST;
-        const genreDelimiters = settings.genre_delimiters ?? DEFAULT_GENRE_DELIMITER_LIST;
-        this.artistDelimiters.set(artistDelimiters.join('\n'));
-        this.genreDelimiters.set(genreDelimiters.join('\n'));
-        this.settingsService.artistDelimiters.set(artistDelimiters);
-        this.settingsService.genreDelimiters.set(genreDelimiters);
-        this.developerMode.set(settings.developer_mode === true);
-        this.outputDirsStatus.set(settings.output_dirs_status ?? []);
-        this.loaded.set(true);
-      },
-      error: () => this.error.set('Could not reach the Kanta backend. Make sure it is running, then reopen Settings.'),
-    });
-    this.settingsService.getDevices().pipe(retry({ count: 20, delay: 1500 })).subscribe({ next: (devices) => this.devices.set(devices), error: () => undefined });
+    this.settingsService
+      .getSettings()
+      .pipe(retry({ count: 20, delay: 1500 }), takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (settings) => {
+          this.hydrateSettings(settings);
+          this.loaded.set(true);
+        },
+        error: () => this.error.set('Could not reach backend.'),
+      });
+
+    this.settingsService
+      .getDevices()
+      .pipe(retry({ count: 20, delay: 1500 }), takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (devices) => this.devices.set(devices),
+        error: () => undefined,
+      });
+
+    this.libraryTools.syncActiveTasks();
   }
 
-  setOutputDirs(dirs: string[]): void { this.outputDirs.set(dirs); this.changed(); }
-  setDefaultOutputDir(path: string): void { this.defaultOutputDir.set(path); this.changed(); }
-  setNewOutputDir(path: string): void { this.newOutputDir.set(path); }
-  setModelDir(path: string): void { this.modelDir.set(path); this.changed(); }
-  setOutputMode(value: string): void { this.outputMode.set(value as 'basic' | 'full'); this.changed(); }
-  setOutputQuality(value: string): void { this.outputQuality.set(value as 'high' | 'standard' | 'low'); this.changed(); }
-  setInferenceDevice(value: string): void { this.inferenceDevice.set(value as DeviceId); this.changed(); }
-  setKeepOriginal(value: boolean): void { this.keepOriginal.set(value); this.changed(); }
-  setArtistDelimiters(value: string): void {
-    this.artistDelimiters.set(value);
-    this.settingsService.artistDelimiters.set(this.delimiterLines(value));
+  private measureIndicator(): void {
+    const idx = this.tabs.findIndex((t) => t.id === this.activeTab());
+    const btn = this.tabButtons()[idx]?.nativeElement;
+    if (!btn) return;
+
+    this.indicator.set({
+      x: btn.offsetLeft,
+      y: btn.offsetTop,
+      width: btn.offsetWidth,
+      height: btn.offsetHeight,
+      ready: true,
+    });
+
+    if (!this.hasPositionedIndicator) {
+      this.hasPositionedIndicator = true;
+      if (typeof requestAnimationFrame !== 'undefined') {
+        requestAnimationFrame(() => this.indicatorAnimated.set(true));
+      } else {
+        this.indicatorAnimated.set(true);
+      }
+    }
+  }
+
+  selectTab(tab: SettingsTabId): void {
+    rememberedSettingsTab = tab;
+    this.activeTab.set(tab);
+    if (tab === 'singers') {
+      this.microphoneDeviceId.set(this.readStoredMicId());
+    }
+  }
+
+  setReplayGainEnabled(value: boolean): void {
+    this.audioPlayer.setReplayGainEnabled(value);
+  }
+
+  setReplayGainMode(value: 'track' | 'album'): void {
+    this.audioPlayer.setReplayGainMode(value);
+  }
+
+  setVolumeBoost(event: Event): void {
+    this.audioPlayer.setVolumeBoostDb(Number((event.target as HTMLInputElement).value));
+  }
+
+  setMidiGainTrim(event: Event): void {
+    this.midiPlayer.setGainTrimDb(Number((event.target as HTMLInputElement).value));
+  }
+
+  setMidiReverb(event: Event): void {
+    this.midiPlayer.setReverbGain(Number((event.target as HTMLInputElement).value));
+  }
+
+  setMidiChorus(event: Event): void {
+    this.midiPlayer.setChorusGain(Number((event.target as HTMLInputElement).value));
+  }
+
+  setMidiProgram(value: string): void {
+    if (value === 'auto') {
+      this.midiPlayer.setMelodyProgramOverride(null);
+      return;
+    }
+    const parsed = Number.parseInt(value, 10);
+    this.midiPlayer.setMelodyProgramOverride(Number.isFinite(parsed) ? parsed : null);
+  }
+
+  resetMidiTuning(): void {
+    this.midiPlayer.setGainTrimDb(0);
+    this.midiPlayer.setReverbGain(1);
+    this.midiPlayer.setChorusGain(1);
+    this.midiPlayer.setMelodyProgramOverride(null);
+  }
+
+  setIntroThreshold(event: Event): void {
+    this.playbackSettings.setAnnouncementIntroThresholdSec(
+      Number((event.target as HTMLInputElement).value),
+    );
+  }
+
+  setAlbumColorStrategy(value: string): void {
+    if (value === 'prominent' || value === 'focal' || value === 'vibrant') {
+      this.lyricsColors.setStrategy(value as AlbumColorStrategy);
+    }
+  }
+
+  saveGoogleTranslateKey(): void {
+    const key = this.googleTranslateKeyDraft().trim();
+    if (!key || this.savingTranslateKey()) return;
+    this.savingTranslateKey.set(true);
+    this.settingsService
+      .updateGoogleTranslateApiKey(key)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: ({ api_key_configured }) => {
+          this.googleTranslateConfigured.set(api_key_configured);
+          this.googleTranslateKeyDraft.set('');
+          this.googleTranslateKeyVisible.set(false);
+          this.savingTranslateKey.set(false);
+          this.toast.success('Google Translate key saved.');
+        },
+        error: () => {
+          this.savingTranslateKey.set(false);
+          this.toast.error('Could not save API key.');
+        },
+      });
+  }
+
+  clearGoogleTranslateKey(): void {
+    if (this.savingTranslateKey()) return;
+    this.savingTranslateKey.set(true);
+    this.settingsService
+      .updateGoogleTranslateApiKey(null)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: ({ api_key_configured }) => {
+          this.googleTranslateConfigured.set(api_key_configured);
+          this.googleTranslateKeyDraft.set('');
+          this.savingTranslateKey.set(false);
+          this.toast.show('Google Translate key removed.', 'info');
+        },
+        error: () => {
+          this.savingTranslateKey.set(false);
+          this.toast.error('Could not remove API key.');
+        },
+      });
+  }
+
+  setOutputDirs(dirs: string[]): void {
+    this.outputDirs.set(dirs);
     this.changed();
   }
-  setGenreDelimiters(value: string): void {
-    this.genreDelimiters.set(value);
-    this.settingsService.genreDelimiters.set(this.delimiterLines(value));
+
+  setDefaultOutputDir(path: string): void {
+    this.defaultOutputDir.set(path);
     this.changed();
   }
-  setReplayGainEnabled(value: boolean): void { this.audioPlayer.setReplayGainEnabled?.(value); }
+
+  setNewOutputDir(path: string): void {
+    this.newOutputDir.set(path);
+  }
+
+  setMidiLibraryDir(path: string): void {
+    this.midiLibraryDir.set(path);
+    this.changed();
+  }
+
+  resetMidiLibraryDir(): void {
+    const fallback = this.defaultMidiLibraryDir();
+    if (!fallback) return;
+    this.midiLibraryDir.set(fallback);
+    this.changed();
+  }
+
+  promoteStandaloneMidi(): void {
+    if (this.promotingMidi()) return;
+    this.promotingMidi.set(true);
+    this.songsService
+      .promoteStandaloneMidi(false)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (res) => {
+          this.promotingMidi.set(false);
+          if (res.promoted > 0) {
+            this.toast.success(
+              `Promoted ${res.promoted} MIDI ${res.promoted === 1 ? 'song' : 'songs'} into studio folders.`,
+            );
+            void this.libraryService.load(true);
+            this.libraryTools.refreshStats();
+          } else {
+            this.toast.show('No matching standalone MIDI songs found to promote.', 'info');
+          }
+        },
+        error: () => {
+          this.promotingMidi.set(false);
+          this.toast.error('Could not promote standalone MIDI songs.');
+        },
+      });
+  }
+
+  setModelDir(path: string): void {
+    this.modelDir.set(path);
+    this.changed();
+  }
+
+  setOutputMode(value: string): void {
+    this.outputMode.set(value as OutputMode);
+    this.changed();
+  }
+
+  setSeparationQuality(value: string): void {
+    const quality = value as SeparationQuality;
+    this.separationQuality.set(quality);
+    this.refreshVocalModels(this.inferenceDevice(), quality);
+    this.changed();
+  }
+
+  setAnalysisKaraokeSplit(value: boolean): void {
+    this.analysisKaraokeSplit.set(value);
+    this.changed();
+  }
+
+  setOutputQuality(value: string): void {
+    this.outputQuality.set(value as OutputQuality);
+    this.changed();
+  }
+
+  setVocalModel(value: string): void {
+    this.vocalModel.set(value);
+    this.changed();
+  }
+
+  setInferenceDevice(value: string): void {
+    const dev = value as DeviceId;
+    this.inferenceDevice.set(dev);
+    this.settingsService
+      .getSeparationQualities(dev)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (qualities) => {
+          if (this.inferenceDevice() === dev) this.separationQualities.set(qualities);
+        },
+        error: () => undefined,
+      });
+    this.refreshVocalModels(dev, this.separationQuality());
+    this.changed();
+  }
+
+  refreshVocalModels(
+    dev: DeviceId = this.inferenceDevice(),
+    quality: SeparationQuality = this.separationQuality(),
+  ): void {
+    this.settingsService
+      .getVocalModels(dev, quality)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (models) => {
+          if (this.inferenceDevice() === dev && this.separationQuality() === quality) {
+            this.vocalModels.set(models);
+          }
+        },
+        error: () => undefined,
+      });
+  }
+
+  setKeepOriginal(value: boolean): void {
+    this.keepOriginal.set(value);
+    this.changed();
+  }
+
+  setArtistDelimiters(values: string[]): void {
+    this.artistDelimiters.set(values);
+    this.settingsService.artistDelimiters.set(values);
+    this.changed();
+  }
+
+  setGenreDelimiters(values: string[]): void {
+    this.genreDelimiters.set(values);
+    this.settingsService.genreDelimiters.set(values);
+    this.changed();
+  }
+
   setDeveloperMode(value: boolean): void {
     this.developerMode.set(value);
-    this.settingsService.patchSettings({ developer_mode: value }).subscribe({
-      error: () => { this.developerMode.set(!value); this.error.set('Could not save developer mode.'); },
-    });
-  }
-  openLogs(): void { void this.devLogs.openWindow(); }
-  setReplayGainMode(value: 'track' | 'album'): void { this.audioPlayer.setReplayGainMode?.(value); }
-  addOutputFolder(path: string): void {
-    if (!path || this.outputDirs().includes(path)) return;
-    const dirs = [...this.outputDirs(), path];
-    this.setOutputDirs(dirs);
-    if (!this.defaultOutputDir()) this.setDefaultOutputDir(path);
+    this.settingsService
+      .patchSettings({ developer_mode: value })
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        error: () => {
+          this.developerMode.set(!value);
+          this.error.set('Could not save developer mode.');
+        },
+      });
   }
 
-  addOutputDir(): void {
-    const path = this.newOutputDir().trim();
+  addOutputFolder(path: string): void {
     if (!path || this.outputDirs().includes(path)) return;
     this.setOutputDirs([...this.outputDirs(), path]);
     if (!this.defaultOutputDir()) this.setDefaultOutputDir(path);
-    this.newOutputDir.set('');
   }
 
-  removeOutputDir(path: string): void {
-    const dirs = this.outputDirs();
-    if (dirs.length <= 1) return;
-    this.setOutputDirs(dirs.filter((dir) => dir !== path));
-    if (this.defaultOutputDir() === path) this.setDefaultOutputDir(this.outputDirs()[0]);
-  }
-
-  async openPicker(target: 'output' | 'model'): Promise<void> {
-    const start = target === 'model' ? this.modelDir() : this.newOutputDir();
-    const picked = await this.settingsService.pickFolder(target === 'model' ? 'Select models folder' : 'Select output folder', start);
+  async openPicker(target: 'output' | 'model' | 'midi_archive' | 'midi_library'): Promise<void> {
+    const start =
+      target === 'model'
+        ? this.modelDir()
+        : target === 'midi_archive'
+          ? this.libraryTools.midiArchivePath()
+          : target === 'midi_library'
+            ? this.midiLibraryDir()
+            : this.newOutputDir();
+    const title =
+      target === 'model'
+        ? 'Select models folder'
+        : target === 'midi_archive'
+          ? 'Select MIDI / KAR archive folder'
+          : target === 'midi_library'
+            ? 'Select standalone MIDI folder'
+            : 'Select output folder';
+    const picked = await this.settingsService.pickFolder(title, start);
     if (picked === null) return;
     if (picked) {
       if (target === 'model') this.setModelDir(picked);
+      else if (target === 'midi_archive') this.libraryTools.midiArchivePath.set(picked);
+      else if (target === 'midi_library') this.setMidiLibraryDir(picked);
       else this.addOutputFolder(picked);
       return;
     }
@@ -202,15 +891,93 @@ export class Settings {
   }
 
   acceptFolder(path: string): void {
-    if (this.pickerTarget() === 'model') this.setModelDir(path);
+    const target = this.pickerTarget();
+    if (target === 'model') this.setModelDir(path);
+    else if (target === 'midi_archive') this.libraryTools.midiArchivePath.set(path);
+    else if (target === 'midi_library') this.setMidiLibraryDir(path);
     else this.addOutputFolder(path);
     this.pickerTarget.set(null);
   }
 
-  save(): void { this.changed(); }
+  onBackupImported(result: BackupImportResult): void {
+    this.hydrateSettings(result.settings);
+    if (result.profiles) {
+      this.partySession.replaceSavedProfilesFromBackend(result.profiles);
+    }
+    if (result.applied.playlists) {
+      this.playlistsService.refresh();
+    }
+    if (result.applied.machine_paths || result.applied.processing_and_library) {
+      void this.libraryService.load(true);
+      this.libraryTools.refreshStats();
+    }
+  }
+
+  onSettingsReset(settings: AppSettings): void {
+    this.hydrateSettings(settings);
+    this.partySession.hydrateProfilesFromBackend();
+    void this.libraryService.load(true);
+    this.libraryTools.refreshStats();
+  }
+
+  private hydrateSettings(settings: AppSettings): void {
+    this.suggestedOutputDir.set(settings.suggested_output_dir || 'Path to a folder');
+    const dirs = settings.output_dirs?.length
+      ? settings.output_dirs
+      : [settings.output_dir].filter(Boolean);
+    this.outputDirs.set(dirs);
+    this.defaultOutputDir.set(settings.default_output_dir || settings.output_dir || dirs[0] || '');
+    this.midiLibraryDir.set(settings.midi_library_dir ?? '');
+    this.defaultMidiLibraryDir.set(settings.default_midi_library_dir ?? '');
+    this.midiLibraryAvailable.set(settings.midi_library_dir_available !== false);
+    this.modelDir.set(settings.model_dir ?? '');
+    this.outputMode.set(settings.output_mode || 'karaoke');
+    this.outputQuality.set(settings.output_quality || 'opus_high');
+    this.separationQuality.set(settings.separation_quality || 'balanced');
+    if (settings.separation_qualities) {
+      this.separationQualities.set(settings.separation_qualities);
+    }
+    this.analysisKaraokeSplit.set(settings.analysis_karaoke_split !== false);
+    this.vocalModel.set(settings.vocal_model || 'auto');
+    if (settings.vocal_models) this.vocalModels.set(settings.vocal_models);
+    this.inferenceDevice.set(settings.inference_device || 'cpu');
+    if (settings.device_capabilities && !this.devices().length) {
+      const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+      const isMac = /Macintosh|Mac OS X/i.test(ua);
+      const isWin = /Windows/i.test(ua);
+      const order: DeviceId[] = [
+        'cuda',
+        'vulkan',
+        ...(isMac ? (['mps'] as DeviceId[]) : []),
+        ...(isWin ? (['directml'] as DeviceId[]) : []),
+        'cpu',
+      ];
+      const caps = settings.device_capabilities;
+      const hydrated = order
+        .map((id) => caps[id])
+        .filter((item): item is InferenceDevice => Boolean(item));
+      if (hydrated.length) this.devices.set(hydrated);
+    }
+    this.keepOriginal.set(settings.keep_original === true);
+    const artistDelims = settings.artist_delimiters ?? [...DEFAULT_ARTIST_DELIMITER_LIST];
+    const genreDelims = settings.genre_delimiters ?? [...DEFAULT_GENRE_DELIMITER_LIST];
+    this.artistDelimiters.set(artistDelims);
+    this.genreDelimiters.set(genreDelims);
+    this.developerMode.set(settings.developer_mode === true);
+    this.googleTranslateConfigured.set(settings.google_translate_configured === true);
+    this.outputDirsStatus.set(settings.output_dirs_status ?? []);
+
+    const ui = settings.ui ?? settings.ui_defaults;
+    this.playbackSettings.hydrateFromBackend(ui);
+    this.partySession.hydrateUiFromBackend(ui);
+    this.lyricsColors.hydrateFromBackend(ui);
+    this.lyricsDisplay.hydrateFromBackend(ui);
+    this.audioPlayer.hydrateFromBackend(ui);
+  }
 
   private changed(): void {
     if (!this.loaded()) return;
+    this.dirty = true;
     this.saving.set(true);
     this.saved.set(false);
     this.error.set('');
@@ -221,29 +988,25 @@ export class Settings {
     return {
       output_dirs: this.outputDirs(),
       default_output_dir: this.defaultOutputDir(),
+      midi_library_dir: this.midiLibraryDir(),
       model_dir: this.modelDir(),
       output_mode: this.outputMode(),
       output_quality: this.outputQuality(),
+      separation_quality: this.separationQuality(),
+      analysis_karaoke_split: this.analysisKaraokeSplit(),
+      vocal_model: this.vocalModel(),
       inference_device: this.inferenceDevice(),
       keep_original: this.keepOriginal(),
-      artist_delimiters: this.delimiterLines(this.artistDelimiters()),
-      genre_delimiters: this.delimiterLines(this.genreDelimiters()),
+      artist_delimiters: this.artistDelimiters(),
+      genre_delimiters: this.genreDelimiters(),
     };
   }
 
-  private delimiterLines(value: string): string[] {
-    const delimiters = value.split(/\r?\n/).map((item) => item.trim()).filter(Boolean);
-    return [...new Set(delimiters)];
-  }
-
-  private deviceLabel(id: string, fallback: string): string {
-    return this.devices().find((device) => device.id === id)?.label || fallback;
-  }
-
-  private deviceAvailability(id: string, devices: InferenceDevice[]): Pick<SettingsOption, 'disabled' | 'note'> {
-    if (!devices.length) return id === 'cpu' ? {} : { disabled: true, note: 'Unavailable' };
-    return devices.some((device) => device.id === id && device.available)
-      ? {}
-      : { disabled: true, note: 'Unavailable' };
+  private readStoredMicId(): string {
+    try {
+      return localStorage.getItem('kanta.microphoneDeviceId') ?? '';
+    } catch {
+      return '';
+    }
   }
 }

@@ -18,7 +18,11 @@ import { QueueItem } from '../../../interfaces/queue.models';
 import { QueueTrackSummary } from '../../queue-track-summary/queue-track-summary';
 import { QueueItemActions } from '../../queue-item-actions/queue-item-actions';
 import { LayoutService } from '../../../../../shared/services/layout.service';
-import { MarqueeBox, MarqueeController, applyExplorerClick } from '../../../../../shared/util/explorer-selection';
+import {
+  MarqueeBox,
+  MarqueeController,
+  applyExplorerClick,
+} from '../../../../../shared/util/explorer-selection';
 import { VerticalQueueDragController } from '../../../../../shared/util/queue-reorder';
 import { extractDroppedFiles } from '../../../data-access/import-files';
 import { UPLOAD_TASK_PREFIX } from '../../../data-access/queue-import.service';
@@ -57,43 +61,47 @@ export class ProcessingQueueSection {
   readonly marqueeBox = signal<MarqueeBox | null>(null);
   private anchorId: string | null = null;
 
+  /**
+   * Active processing/cancelling jobs stay pinned outside the reorderable list.
+   * When paused, a job's status becomes 'paused' so it automatically moves back into `queuedItems`.
+   */
+  readonly activeItems = computed(() =>
+    this.items().filter((item) => item.status === 'processing' || item.status === 'cancelling'),
+  );
+
+  readonly queuedItems = computed(() =>
+    this.items().filter((item) => item.status !== 'processing' && item.status !== 'cancelling'),
+  );
+
   readonly selectedItems = computed(() => {
     const selected = this.selectedTaskIds();
-    return this.items().filter((item) => selected.has(item.task_id));
+    return this.queuedItems().filter((item) => selected.has(item.task_id));
   });
 
   readonly canMoveSelectedUp = computed(() => {
-    const minSlot = this.firstPendingIndex();
-    if (minSlot < 0) return false;
     const selected = this.selectedTaskIds();
-    const firstIdx = this.items().findIndex((item) => selected.has(item.task_id));
-    return firstIdx > minSlot;
+    const firstIdx = this.queuedItems().findIndex((item) => selected.has(item.task_id));
+    return firstIdx > 0;
   });
 
   readonly canMoveSelectedDown = computed(() => {
     const selected = this.selectedTaskIds();
-    const all = this.items();
+    const queued = this.queuedItems();
     let lastIdx = -1;
-    for (let i = all.length - 1; i >= 0; i--) {
-      if (selected.has(all[i].task_id)) {
+    for (let i = queued.length - 1; i >= 0; i--) {
+      if (selected.has(queued[i].task_id)) {
         lastIdx = i;
         break;
       }
     }
-    return lastIdx >= 0 && lastIdx < all.length - 1;
+    return lastIdx >= 0 && lastIdx < queued.length - 1;
   });
 
   readonly drag = new VerticalQueueDragController<QueueItem>({
-    getItems: () => this.items(),
+    getItems: () => this.queuedItems(),
     getId: (item) => item.task_id,
     canDrag: (item) => this.canDragProcessing(item),
-    getMinSlot: () => {
-      // Pin non-pending items (processing/paused/cancelling) at the top.
-      const items = this.items();
-      let pinned = 0;
-      while (pinned < items.length && items[pinned].status !== 'pending') pinned++;
-      return pinned;
-    },
+    getMinSlot: () => 0,
     getSelectedIds: () => this.selectedTaskIds(),
     setSelectedIds: (next) => {
       this.selectedTaskIds.set(next);
@@ -108,20 +116,24 @@ export class ProcessingQueueSection {
       this.layout.clearLibrarySelection$.next();
       this.layout.clearQueueSelection$.next();
     },
-    onCommit: (orderedIds) => {
-      this.reordered.emit(orderedIds.filter((id) => !id.startsWith(UPLOAD_TASK_PREFIX)));
+    onCommit: (orderedQueuedIds) => {
+      this.emitCombinedOrder(orderedQueuedIds);
     },
   });
 
   private readonly marquee = new MarqueeController({
     getBoxHost: () => this.sectionElement()?.nativeElement ?? null,
     getScrollContainer: () => this.sectionElement()?.nativeElement ?? null,
-    ignoreSelector: 'li.queue-row, button, a, input, .actions',
+    ignoreSelector: 'li.queue-row, .active-processing-row, button, a, input, .actions',
     getTargets: () => {
-      const container = this.sectionElement()?.nativeElement;
-      if (!container) return [];
-      const selectable = new Set(this.items().filter((i) => this.canSelect(i)).map((i) => i.task_id));
-      return Array.from(container.querySelectorAll<HTMLElement>('li.queue-row[data-task-id]'))
+      const list = this.trackListElement()?.nativeElement;
+      if (!list) return [];
+      const selectable = new Set(
+        this.queuedItems()
+          .filter((i) => this.canSelect(i))
+          .map((i) => i.task_id),
+      );
+      return Array.from(list.querySelectorAll<HTMLElement>('li.queue-row[data-task-id]'))
         .map((element) => ({ id: element.getAttribute('data-task-id')!, element }))
         .filter((t) => selectable.has(t.id));
     },
@@ -139,7 +151,7 @@ export class ProcessingQueueSection {
     const dragged = this.drag.draggedIds();
     const map = new Map<string, number>();
     let idx = 0;
-    for (const item of this.items()) {
+    for (const item of this.queuedItems()) {
       if (!dragged.has(item.task_id)) {
         map.set(item.task_id, idx++);
       }
@@ -168,11 +180,11 @@ export class ProcessingQueueSection {
   }
 
   canSelect(item: QueueItem): boolean {
-    return item.status === 'pending';
+    return (item.status === 'pending' || item.status === 'paused') && !this.isUpload(item);
   }
 
   canDragProcessing(item: QueueItem): boolean {
-    return item.status === 'pending' && !this.isUpload(item);
+    return (item.status === 'pending' || item.status === 'paused') && !this.isUpload(item);
   }
 
   isUpload(item: QueueItem): boolean {
@@ -190,9 +202,11 @@ export class ProcessingQueueSection {
   handleRowClick(item: QueueItem, event: MouseEvent): void {
     if (this.drag.consumeClickSuppression() || !this.canSelect(item)) return;
 
-    const pendingIds = this.items().filter((i) => this.canSelect(i)).map((i) => i.task_id);
+    const selectableIds = this.queuedItems()
+      .filter((i) => this.canSelect(i))
+      .map((i) => i.task_id);
     const result = applyExplorerClick(
-      pendingIds,
+      selectableIds,
       item.task_id,
       this.selectedTaskIds(),
       this.anchorId,
@@ -219,35 +233,35 @@ export class ProcessingQueueSection {
     actions.openAt(event);
   }
 
-  moveItem(index: number, direction: 'up' | 'down'): void {
-    const targetIndex = direction === 'up' ? index - 1 : index + 1;
-    const all = [...this.items()];
-    if (targetIndex < 0 || targetIndex >= all.length) return;
-    if (all[targetIndex].status !== 'pending') return;
-    const [moved] = all.splice(index, 1);
-    all.splice(targetIndex, 0, moved);
-    this.reordered.emit(all.filter((item) => !this.isUpload(item)).map((i) => i.task_id));
+  moveItem(queuedIndex: number, direction: 'up' | 'down'): void {
+    const targetIndex = direction === 'up' ? queuedIndex - 1 : queuedIndex + 1;
+    const queued = [...this.queuedItems()];
+    if (targetIndex < 0 || targetIndex >= queued.length) return;
+    if (!this.canDragProcessing(queued[queuedIndex]) || !this.canDragProcessing(queued[targetIndex])) {
+      return;
+    }
+    const [moved] = queued.splice(queuedIndex, 1);
+    queued.splice(targetIndex, 0, moved);
+    this.emitCombinedOrder(queued.map((i) => i.task_id));
   }
 
   moveSelected(direction: 'up' | 'down'): void {
-    const minSlot = this.firstPendingIndex();
-    if (minSlot < 0) return;
     const selected = this.selectedTaskIds();
-    const all = [...this.items()];
+    const queued = [...this.queuedItems()];
     if (direction === 'up') {
-      for (let i = minSlot + 1; i < all.length; i++) {
-        if (selected.has(all[i].task_id) && !selected.has(all[i - 1].task_id)) {
-          [all[i - 1], all[i]] = [all[i], all[i - 1]];
+      for (let i = 1; i < queued.length; i++) {
+        if (selected.has(queued[i].task_id) && !selected.has(queued[i - 1].task_id)) {
+          [queued[i - 1], queued[i]] = [queued[i], queued[i - 1]];
         }
       }
     } else {
-      for (let i = all.length - 2; i >= minSlot; i--) {
-        if (selected.has(all[i].task_id) && !selected.has(all[i + 1].task_id)) {
-          [all[i], all[i + 1]] = [all[i + 1], all[i]];
+      for (let i = queued.length - 2; i >= 0; i--) {
+        if (selected.has(queued[i].task_id) && !selected.has(queued[i + 1].task_id)) {
+          [queued[i], queued[i + 1]] = [queued[i + 1], queued[i]];
         }
       }
     }
-    this.reordered.emit(all.filter((item) => !this.isUpload(item)).map((i) => i.task_id));
+    this.emitCombinedOrder(queued.map((i) => i.task_id));
   }
 
   pauseSelectedItems(): void {
@@ -264,7 +278,7 @@ export class ProcessingQueueSection {
 
   removeSelectedItems(): void {
     const selected = this.selectedTaskIds();
-    for (const item of this.items()) {
+    for (const item of this.queuedItems()) {
       if (selected.has(item.task_id)) this.remove.emit(item);
     }
     this.clearSelection();
@@ -283,7 +297,13 @@ export class ProcessingQueueSection {
       const container = this.sectionElement()?.nativeElement;
       if (container && event.composedPath().includes(container)) {
         event.preventDefault();
-        this.selectedTaskIds.set(new Set(this.items().filter((i) => this.canSelect(i)).map((i) => i.task_id)));
+        this.selectedTaskIds.set(
+          new Set(
+            this.queuedItems()
+              .filter((i) => this.canSelect(i))
+              .map((i) => i.task_id),
+          ),
+        );
         this.layout.clearLibrarySelection$.next();
         this.layout.clearQueueSelection$.next();
       }
@@ -311,7 +331,11 @@ export class ProcessingQueueSection {
     });
   }
 
-  private firstPendingIndex(): number {
-    return this.items().findIndex((item) => item.status === 'pending');
+  private emitCombinedOrder(orderedQueuedIds: string[]): void {
+    const activeIds = this.activeItems()
+      .filter((item) => !this.isUpload(item))
+      .map((item) => item.task_id);
+    const queuedIds = orderedQueuedIds.filter((id) => !id.startsWith(UPLOAD_TASK_PREFIX));
+    this.reordered.emit([...activeIds, ...queuedIds]);
   }
 }

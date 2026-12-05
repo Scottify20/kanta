@@ -418,14 +418,23 @@ export class PartyQueuePreview {
 
         const chips = Array.from(nav.querySelectorAll<HTMLElement>('.next-track[data-task-id]'));
         // Batch all DOM reads before any WAAPI writes to prevent layout thrashing.
-        const measured = chips.map((el) => ({
-          el,
-          id: el.dataset['taskId'] ?? '',
-          newRect: el.getBoundingClientRect(),
-        }));
+        const measured = chips.map((el) => {
+          const id = el.dataset['taskId'] ?? '';
+          const badge =
+            id === expandedUpNextId
+              ? el.querySelector<HTMLElement>('.singer-badge-morph')
+              : null;
+          return {
+            el,
+            id,
+            newRect: el.getBoundingClientRect(),
+            badge,
+            badgeRect: badge?.getBoundingClientRect() ?? null,
+          };
+        });
 
         let enterOrder = 0;
-        for (const { el, id, newRect } of measured) {
+        for (const { el, id, newRect, badge, badgeRect } of measured) {
           if (!id) continue;
           const oldRect = prevRects.get(id);
 
@@ -433,21 +442,46 @@ export class PartyQueuePreview {
             const dx = oldRect.right - newRect.right;
 
             if (id === expandedUpNextId && Math.abs(oldRect.width - newRect.width) > 1) {
-              const clipDelta = Math.max(0, newRect.width - oldRect.width);
+              // Animate width directly instead of clip-path so ::before's outer glow is never clipped.
               this.animateElement(
                 el,
                 [
                   {
                     transform: `translate3d(${dx}px, 0, 0)`,
-                    clipPath: `inset(0 0 0 ${Math.round(clipDelta)}px round 99rem)`,
+                    width: `${Math.round(oldRect.width)}px`,
                   },
                   {
                     transform: 'translate3d(0, 0, 0)',
-                    clipPath: 'inset(0 0 0 0px round 99rem)',
+                    width: `${Math.round(newRect.width)}px`,
                   },
                 ],
                 { duration: FLIP_DURATION_MS, easing: FLIP_EASING },
               );
+
+              if (badge && badgeRect && badgeRect.width > 0) {
+                const isNeutral = badge.classList.contains('is-neutral');
+                const startSize = isNeutral ? '0px' : '0.56rem';
+                this.animateElement(
+                  badge,
+                  [
+                    {
+                      width: startSize,
+                      height: isNeutral ? '1.25rem' : startSize,
+                      paddingLeft: '0px',
+                      paddingRight: '0px',
+                      opacity: isNeutral ? 0 : 1,
+                    },
+                    {
+                      width: `${Math.round(badgeRect.width)}px`,
+                      height: `${Math.round(badgeRect.height)}px`,
+                      paddingLeft: '0.8rem',
+                      paddingRight: '0.8rem',
+                      opacity: 1,
+                    },
+                  ],
+                  { duration: FLIP_DURATION_MS, easing: FLIP_EASING },
+                );
+              }
 
               const pillContent = el.querySelector<HTMLElement>('.morph-pill-content');
               if (pillContent) {

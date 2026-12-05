@@ -1,0 +1,82 @@
+<div class="folder-list" role="radiogroup" aria-label="Default output folder">
+  @for (folder of outputDirs(); track folder) {
+    @let info = statusFor(folder);
+    @let hasIssue = !!info && (!info.available || !info.writable);
+    <div class="folder-row" [class.is-default]="defaultOutputDir() === folder" [class.has-issue]="hasIssue">
+      <label class="folder-choice">
+        <input
+          type="radio"
+          name="default-output-folder"
+          [value]="folder"
+          [checked]="defaultOutputDir() === folder"
+          (change)="defaultOutputDirChange.emit(folder)"
+        />
+        <span class="folder-meta">
+          <span class="folder-path">{{ folder }}</span>
+          <span class="folder-badges">
+            @if (defaultOutputDir() === folder) {
+              <span class="badge default-badge">Default</span>
+            }
+            @if (info && !info.available) {
+              <span class="badge warning-badge">
+                <svg lucideCircleAlert [size]="12" aria-hidden="true"></svg>
+                Unavailable
+              </span>
+            } @else if (info && !info.writable) {
+              <span class="badge warning-badge">
+                <svg lucideCircleAlert [size]="12" aria-hidden="true"></svg>
+                Read-only
+              </span>
+            } @else if (info?.free_bytes != null) {
+              <span class="badge free-badge">{{ formatFreeBytes(info!.free_bytes) }}</span>
+            }
+          </span>
+        </span>
+      </label>
+
+      @if (outputDirs().length > 1) {
+        <button
+          class="icon-button"
+          type="button"
+          appTooltip="Remove folder"
+          [attr.aria-label]="'Remove ' + folder"
+          (click)="removeOutputDir(folder)"
+        >
+          <svg lucideTrash2 [size]="16" aria-hidden="true"></svg>
+        </button>
+      }
+    </div>
+  }
+</div>
+
+<div class="path-entry">
+  <input
+    type="text"
+    autocomplete="off"
+    spellcheck="false"
+    aria-label="New output folder path"
+    [placeholder]="placeholder()"
+    [ngModel]="newOutputDir()"
+    (ngModelChange)="newOutputDirChange.emit($event)"
+    (keyup.enter)="addOutputDir()"
+  />
+  <button
+    class="browse-button"
+    type="button"
+    appTooltip="Browse folders"
+    aria-label="Browse output folders"
+    (click)="browseRequest.emit('output')"
+  >
+    <svg lucideFolderOpen [size]="16" aria-hidden="true"></svg>
+    <span>Browse</span>
+  </button>
+  <button
+    class="add-button"
+    type="button"
+    [disabled]="!newOutputDir().trim()"
+    (click)="addOutputDir()"
+  >
+    <svg lucidePlus [size]="16" aria-hidden="true"></svg>
+    <span>Add</span>
+  </button>
+</div>

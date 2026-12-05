@@ -9,17 +9,25 @@
 }
 
 .cover-and-lyrics-container {
+  --cue-w: clamp(1.18rem, 1.45vw, 1.65rem);
+  --cue-h: clamp(0.54rem, 0.66vw, 0.76rem);
+  --cue-gap: clamp(0.58rem, 0.74vw, 0.88rem);
+  --cue-text-gap: clamp(1.5rem, 1.8vw, 2.2rem);
+  --cue-gutter: calc(var(--cue-w) * 3 + var(--cue-gap) * 2 + var(--cue-text-gap) + 0.75rem);
+
+  position: relative;
   display: grid;
   flex: 1 1 0;
   width: 100%;
   height: 100%;
   grid-template-columns: auto minmax(0, 1fr);
   align-items: stretch;
-  gap: clamp(1.5rem, 2.8vw, 3rem);
+  gap: var(--page-edge-x, clamp(1.35rem, 1.55vw, 2.25rem));
   min-height: 0;
 
   .album-art-wrap {
     position: relative;
+    z-index: 2;
     align-self: end;
     justify-self: start;
     display: grid;
@@ -34,9 +42,23 @@
     }
   }
 
-  /* In fullscreen, lift only the cover above the fixed dock via GPU transform (never resizes lyrics) */
+  /* Extend lyrics scrollbox into the empty left gutter above the album cover without shifting text */
+  &:not(.compact):not(.no-lyrics) .lyrics-stage {
+    z-index: 1;
+    width: auto;
+    margin-left: calc(var(--cue-gutter) * -1);
+
+    braccato-lyrics {
+      padding: 0 0.5rem 0 var(--cue-gutter);
+    }
+  }
+
   &.fullscreen:not(.collapsed):not(.no-lyrics) .album-art-wrap {
     transform: translate3d(0, -7.25rem, 0);
+  }
+
+  &.fullscreen:not(.collapsed).no-lyrics .album-art-wrap {
+    transform: translate3d(0, -3.75rem, 0);
   }
 
   .key-shift-badge {
@@ -58,7 +80,6 @@
       0 0 0 1px rgba(255, 255, 255, 0.14);
     transition: box-shadow 380ms ease;
 
-    /* Specular liquid-glass sheen overlay above the album artwork */
     &::after {
       content: '';
       position: absolute;
@@ -84,7 +105,6 @@
     }
   }
 
-  /* Consistent cover size across normal & fullscreen modes */
   .album-art,
   .album-art-placeholder {
     display: block;
@@ -126,13 +146,25 @@
   }
 }
 
-.no-lyrics-caption {
-  @include glass.liquid-glass-pill(rgba(255, 255, 255, 0.08), blur(18px), 0 8px 22px rgba(0, 0, 0, 0.2));
-  margin: 0;
-  padding: 0.45rem 1.05rem;
-  color: rgba(255, 255, 255, 0.68);
-  font-size: 0.88rem;
-  font-weight: 500;
+.no-lyrics-status {
+  @include glass.liquid-glass-panel(rgba(255, 255, 255, 0.08), 1.1rem, blur(18px) saturate(150%));
+  display: grid;
+  justify-items: center;
+  gap: 0.18rem;
+  padding: 0.65rem 1.25rem;
+  text-align: center;
+
+  strong {
+    color: rgba(255, 255, 255, 0.92);
+    font-size: 0.94rem;
+    font-weight: 650;
+  }
+
+  span {
+    color: rgba(255, 255, 255, 0.56);
+    font-size: 0.82rem;
+    font-weight: 450;
+  }
 }
 
 .lyrics-stage {
@@ -157,7 +189,7 @@
     overscroll-behavior: contain;
     scrollbar-width: none;
     --no-overlay-scrollbar: 1;
-    padding: 0 0.5rem 0 1.25rem;
+    padding: 0 0.5rem 0 0;
     box-sizing: border-box;
     text-align: left;
     pointer-events: auto;
@@ -182,6 +214,50 @@
     &::part(word),
     &::part(syllable) {
       cursor: pointer;
+    }
+  }
+
+  /* Allow the inline countdown cue to sit cleanly in the left gutter of its host line */
+  braccato-lyrics::ng-deep .blyrics--line.kanta-cue-host {
+    position: relative;
+    overflow: visible !important;
+  }
+
+  /* Yield instrumental/note icon smoothly 3s before a cued line so focus shifts to the counter */
+  braccato-lyrics::ng-deep [data-instrumental='true'],
+  braccato-lyrics::ng-deep .blyrics-instrumental,
+  braccato-lyrics::ng-deep .blyrics--line.kanta-cue-yield {
+    transition:
+      opacity 260ms cubic-bezier(0.22, 1, 0.36, 1),
+      transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+
+    &.kanta-cue-yield {
+      opacity: 0 !important;
+      transform: scale(0.84) !important;
+      pointer-events: none;
+
+      * {
+        opacity: 0 !important;
+        animation-play-state: paused !important;
+      }
+    }
+  }
+
+  &.is-idle-reset braccato-lyrics::ng-deep {
+    .blyrics--line,
+    .blyrics--word,
+    [data-instrumental='true'],
+    [data-instrumental='true'] *,
+    .blyrics-instrumental,
+    .blyrics-instrumental * {
+      animation: none !important;
+      transition: none !important;
+    }
+
+    .blyrics--line.blyrics--active {
+      color: var(--blyrics-lyric-inactive-color) !important;
+      transform: none !important;
+      text-shadow: none !important;
     }
   }
 
@@ -300,20 +376,27 @@
 
 @media (max-width: 900px) {
   .cover-and-lyrics-container:not(.compact):not(.no-lyrics) {
+    --cue-w: 0.95rem;
+    --cue-h: 0.48rem;
+    --cue-gap: 0.46rem;
+    --cue-text-gap: 1.05rem;
     grid-template-columns: 1fr;
 
     .album-art-wrap {
       display: none;
     }
 
-    braccato-lyrics {
-      padding-left: 0;
+    .lyrics-stage {
+      margin-left: 0;
     }
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .cover-and-lyrics-container .album-art-wrap {
+  .cover-and-lyrics-container .album-art-wrap,
+  .lyrics-stage braccato-lyrics::ng-deep [data-instrumental='true'],
+  .lyrics-stage braccato-lyrics::ng-deep .blyrics-instrumental,
+  .lyrics-stage braccato-lyrics::ng-deep .blyrics--line.kanta-cue-yield {
     transition: none;
   }
 }

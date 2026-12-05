@@ -58,3 +58,9 @@ commits.txt
 previous commit.txt
 backend/cache/
 changes.diff
+tests
+
+backend/models/
+profiles.json
+
+kanta.db*

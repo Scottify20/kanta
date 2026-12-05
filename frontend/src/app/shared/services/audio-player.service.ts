@@ -1,106 +1,90 @@
-import { computed, Injectable, signal } from '@angular/core';
-import { Subject } from 'rxjs';
-import { convertFileSrc, isTauri } from '@tauri-apps/api/core';
-import SignalsmithStretch from 'signalsmith-stretch';
-import type { SignalsmithStretchNode, StretchSchedule } from 'signalsmith-stretch';
+import { computed, effect, inject, Injectable, signal } from '@angular/core';
+import { Subject, catchError, debounceTime, EMPTY, switchMap } from 'rxjs';
 
-export interface ReplayGainInfo {
-  trackGain?: string | number | null;
-  trackPeak?: string | number | null;
-  albumGain?: string | number | null;
-  albumPeak?: string | number | null;
-}
+import {
+  AuxAudioBus,
+  BACKING_VOCALS_VOLUME_KEY,
+  INSTRUMENTAL_VOLUME_KEY,
+  MAX_TEMPO,
+  MAX_VOLUME_BOOST_DB,
+  MEDIA_SEEK_OFFSET_SECONDS,
+  MIN_TEMPO,
+  MediaTrackMetadata,
+  PlaybackIssue,
+  PlaybackSourceMode,
+  RG_ENABLED_KEY,
+  RG_MODE_KEY,
+  ReplayGainInfo,
+  ReplayGainMode,
+  StemSources,
+  VOCALS_VOLUME_KEY,
+  VOLUME_BOOST_KEY,
+  audioStorage,
+  clampSemitoneShift,
+  clampTempo,
+  clampVolume,
+  clampVolumeBoostDb,
+  rampAudioParam,
+  readStoredVolume,
+  replayGainFactor,
+  resolveArtworkUrl,
+} from './audio-player.util';
+import {
+  MidiKaraokePlayerService,
+  MidiPlaybackSource,
+} from './midi-karaoke-player.service';
+import { PlaybackSettingsService } from './playback-settings.service';
+import { SettingsService, UiDefaults } from './settings.service';
+import { StemEngine } from './stem-engine';
 
-export interface StemSources {
-  vocals: string;
-  instrumental: string;
-  master?: string | null;
-  replayGain?: ReplayGainInfo;
-}
-
-export interface MediaTrackMetadata {
-  title: string;
-  artist?: string;
-  album?: string;
-  artworkUrl?: string | null;
-}
-
-export interface PlaybackIssue {
-  kind: 'error' | 'info';
-  message: string;
-}
-
-export type ReplayGainMode = 'track' | 'album';
-
-const RG_ENABLED_KEY = 'kanta.replayGain.enabled';
-const RG_MODE_KEY = 'kanta.replayGain.mode';
-const VOLUME_BOOST_KEY = 'kanta.volumeBoostDb';
-const VOCALS_VOLUME_KEY = 'kanta.volume.vocals';
-const INSTRUMENTAL_VOLUME_KEY = 'kanta.volume.instrumental';
-const CROSSFADE_SECONDS = 0.03;
-const MEDIA_SEEK_OFFSET_SECONDS = 10;
-export const MAX_VOLUME_BOOST_DB = 6;
-
-export function clampSemitoneShift(value: number): number {
-  return Number.isFinite(value) ? Math.max(-6, Math.min(6, value)) : 0;
-}
-
-export function clampVolumeBoostDb(value: number): number {
-  return Number.isFinite(value) ? Math.max(0, Math.min(MAX_VOLUME_BOOST_DB, value)) : 0;
-}
-
-const storage = {
-  get: (key: string): string | null => {
-    try {
-      return globalThis.localStorage?.getItem(key) ?? null;
-    } catch {
-      return null;
-    }
-  },
-  set: (key: string, value: string): void => {
-    try {
-      globalThis.localStorage?.setItem(key, value);
-    } catch {
-      // storage unavailable
-    }
-  },
+export type {
+  AuxAudioBus,
+  MediaTrackMetadata,
+  PlaybackIssue,
+  PlaybackSourceMode,
+  ReplayGainInfo,
+  ReplayGainMode,
+  StemSources,
+};
+export {
+  MAX_TEMPO,
+  MAX_VOLUME_BOOST_DB,
+  MIN_TEMPO,
+  clampSemitoneShift,
+  clampTempo,
+  clampVolumeBoostDb,
+  replayGainFactor,
 };
 
-const parseNumber = (value: string | number | null | undefined): number | null => {
-  const parsed = value != null ? Number.parseFloat(String(value)) : Number.NaN;
-  return Number.isFinite(parsed) ? parsed : null;
-};
+const LOUDNESS_PROBE_INTERVAL_MS = 150;
+const LOUDNESS_SAMPLE_WINDOW = 120;
+const LOUDNESS_MIN_SAMPLES = 10;
+const REFERENCE_MUSIC_P75_DBFS = -18.5;
 
-export const replayGainFactor = (
-  info: ReplayGainInfo | undefined,
-  mode: ReplayGainMode,
-): number => {
-  if (!info) return 1;
-  const gain = parseNumber(mode === 'album' ? (info.albumGain ?? info.trackGain) : (info.trackGain ?? info.albumGain));
-  if (gain === null) return 1;
-  const peak = parseNumber(mode === 'album' ? (info.albumPeak ?? info.trackPeak) : (info.trackPeak ?? info.albumPeak));
-  const factor = 10 ** (gain / 20);
-  return peak && peak > 0 ? Math.min(factor, 1 / peak) : factor;
-};
-
-const readStoredVolume = (key: string, fallback: number): number => {
-  const raw = storage.get(key);
-  if (raw === null || raw.trim() === '') return fallback;
-  const parsed = Number(raw);
-  return Number.isFinite(parsed) ? Math.max(0, Math.min(1, parsed)) : fallback;
-};
+function percentileSorted(values: number[], q: number): number {
+  if (!values.length) return REFERENCE_MUSIC_P75_DBFS;
+  const sorted = [...values].sort((a, b) => a - b);
+  const idx = Math.max(0, Math.min(sorted.length - 1, Math.floor(q * (sorted.length - 1))));
+  return sorted[idx];
+}
 
 @Injectable({ providedIn: 'root' })
 export class AudioPlayerService {
+  private readonly playbackSettings = inject(PlaybackSettingsService);
+  private readonly settingsService = inject(SettingsService);
+  private readonly midiPlayer = inject(MidiKaraokePlayerService);
+
   readonly isPlaying = signal(false);
   readonly playbackStarted = signal(false);
-  /** Stays true while a track is loading stems or showing its song announcement. */
   readonly transitioning = signal(false);
   readonly currentTime = signal(0);
   readonly duration = signal(0);
+  readonly hasBackingVocals = signal(false);
+  readonly playbackMode = signal<PlaybackSourceMode>('audio');
+  readonly midiLoading = this.midiPlayer.isLoading;
 
-  // Persisted across sessions; defaults to Karaoke mode (vocals: 0, instrumental: 1)
   readonly vocalsVolume = signal(readStoredVolume(VOCALS_VOLUME_KEY, 0));
+  readonly backingVocalsVolume = signal(readStoredVolume(BACKING_VOCALS_VOLUME_KEY, 1));
   readonly instrumentalVolume = signal(readStoredVolume(INSTRUMENTAL_VOLUME_KEY, 1));
 
   private readonly _semitoneShift = signal(0);
@@ -110,99 +94,230 @@ export class AudioPlayerService {
   readonly effectiveSemitones = computed(() =>
     this.isKeyShiftEnabled() ? this.semitoneShift() : 0,
   );
+
+  private readonly _tempo = signal(1);
+  readonly tempo = this._tempo.asReadonly();
+
+  private readonly _outputDeviceId = signal('');
+  /** Active audio output sink ID, observed by MicPitchService to keep Live Monitor routed in sync. */
+  readonly outputDeviceId = this._outputDeviceId.asReadonly();
+
   readonly trackEnded = new Subject<void>();
   readonly trackNavigation = new Subject<'next' | 'previous'>();
   readonly playbackCommand = new Subject<'play' | 'pause'>();
   readonly playbackIssues = new Subject<PlaybackIssue>();
-  readonly replayGainEnabled = signal(storage.get(RG_ENABLED_KEY) !== 'false');
+  readonly replayGainEnabled = signal(audioStorage.get(RG_ENABLED_KEY) !== 'false');
   readonly replayGainMode = signal<ReplayGainMode>(
-    storage.get(RG_MODE_KEY) === 'album' ? 'album' : 'track',
+    audioStorage.get(RG_MODE_KEY) === 'album' ? 'album' : 'track',
   );
-  readonly volumeBoostDb = signal(clampVolumeBoostDb(Number(storage.get(VOLUME_BOOST_KEY) ?? 0)));
-  private masterGain: GainNode | null = null;
-  private peakLimiter: DynamicsCompressorNode | null = null;
-  private replayGain: ReplayGainInfo | undefined;
+  readonly volumeBoostDb = signal(
+    clampVolumeBoostDb(Number(audioStorage.get(VOLUME_BOOST_KEY) ?? 0)),
+  );
+
+  private readonly activeReplayGainInfo = signal<ReplayGainInfo | null>(null);
+  private readonly liveMeasuredResidualDb = signal(0);
+
+  readonly activeReplayGainTagDb = computed<number | null>(() => {
+    const info = this.activeReplayGainInfo();
+    if (!info) return null;
+    const factor = replayGainFactor(info, this.replayGainMode());
+    if (!Number.isFinite(factor) || factor <= 0 || Math.abs(factor - 1) <= 0.005) {
+      return null;
+    }
+    return 20 * Math.log10(factor);
+  });
+
+  readonly playbackMixMatchDb = computed(() => {
+    const boostDb = this.volumeBoostDb();
+    let sourceOffsetDb = 0;
+
+    if (this.playbackMode() === 'midi') {
+      sourceOffsetDb = this.midiPlayer.gainTrimDb() + this.liveMeasuredResidualDb();
+    } else {
+      const tagDb = this.activeReplayGainTagDb();
+      if (tagDb !== null) {
+        sourceOffsetDb = this.replayGainEnabled() ? 0 : Math.max(-3.5, Math.min(8, -tagDb));
+      } else {
+        sourceOffsetDb = this.liveMeasuredResidualDb();
+      }
+    }
+
+    const total = Math.max(-6, Math.min(12, boostDb + sourceOffsetDb));
+    return Math.round(total * 10) / 10;
+  });
+
+  readonly playbackMixMatchReason = computed(() => {
+    const parts: string[] = [];
+    const boost = this.volumeBoostDb();
+    if (boost > 0) {
+      parts.push(`Boost +${boost} dB`);
+    }
+    if (this.playbackMode() === 'midi') {
+      const trim = this.midiPlayer.gainTrimDb();
+      const res = Math.round(this.liveMeasuredResidualDb() * 10) / 10;
+      if (trim !== 0) parts.push(`MIDI ${trim > 0 ? '+' : ''}${trim} dB`);
+      if (Math.abs(res) >= 0.5) parts.push(`SF ${res > 0 ? '+' : ''}${res} dB`);
+    } else {
+      const tagDb = this.activeReplayGainTagDb();
+      if (tagDb !== null) {
+        if (!this.replayGainEnabled()) {
+          const jump = Math.round(Math.max(-3.5, Math.min(8, -tagDb)) * 10) / 10;
+          if (Math.abs(jump) >= 0.5) parts.push(`RG off ${jump > 0 ? '+' : ''}${jump} dB`);
+        }
+      } else {
+        const res = Math.round(this.liveMeasuredResidualDb() * 10) / 10;
+        if (Math.abs(res) >= 0.5) parts.push(`Untagged ${res > 0 ? '+' : ''}${res} dB`);
+      }
+    }
+    return parts.length ? parts.join(' · ') : 'Matched to -18 LUFS';
+  });
 
   private context: AudioContext | null = null;
-  private vocalsAudio: HTMLAudioElement | null = null;
-  private instrumentalAudio: HTMLAudioElement | null = null;
-  private masterAudio: HTMLAudioElement | null = null;
-  private vocalsGain: GainNode | null = null;
-  private instrumentalGain: GainNode | null = null;
-  private stemsMixGain: GainNode | null = null;
-  private masterBypassGain: GainNode | null = null;
-  private vocalsSource: MediaElementAudioSourceNode | null = null;
-  private instrumentalSource: MediaElementAudioSourceNode | null = null;
-  private masterSource: MediaElementAudioSourceNode | null = null;
-  private vocalsStretch: SignalsmithStretchNode | null = null;
-  private instrumentalStretch: SignalsmithStretchNode | null = null;
-  private loadedMasterSource: string | null = null;
-  private usingMasterBypass = false;
-  private pitchShiftRequest = 0;
+  private masterGain: GainNode | null = null;
+  private peakLimiter: DynamicsCompressorNode | null = null;
+  private auxBusGain: GainNode | null = null;
+  private mixAnalyser: AnalyserNode | null = null;
+  private mixTimeBins: Float32Array<ArrayBuffer> | null = null;
+  private loudnessProbeTimer: ReturnType<typeof setInterval> | null = null;
+  private loudnessSamples: number[] = [];
+
+  private registeredStemSources: StemSources | null = null;
+  private registeredMidiSource: MidiPlaybackSource | null = null;
+  private prewarmTimer: ReturnType<typeof setTimeout> | null = null;
+  private isSwitching = false;
   private loadRequest = 0;
-  private outputDeviceId = '';
+  private switchRequest = 0;
   private wakeLock: WakeLockSentinel | null = null;
   private wakeLockPending = false;
 
-  constructor() {
-    if (typeof navigator === 'undefined') return;
-    if ('mediaSession' in navigator) {
-      const actions: [MediaSessionAction, MediaSessionActionHandler][] = [
-        ['play', () => {
-          if (this.playbackCommand.observed) {
-            this.playbackCommand.next('play');
-          } else {
-            void this.play().catch((error) => console.error('Media playback failed:', error));
-          }
-        }],
-        ['pause', () => {
-          if (this.playbackCommand.observed) {
-            this.playbackCommand.next('pause');
-          } else {
-            this.pause();
-          }
-        }],
-        ['stop', () => this.pause()],
-        ['nexttrack', () => this.trackNavigation.next('next')],
-        ['previoustrack', () => this.trackNavigation.next('previous')],
-        ['seekbackward', (details) => {
-          const offset = details.seekOffset ?? MEDIA_SEEK_OFFSET_SECONDS;
-          this.seek(this.currentTime() - offset);
-        }],
-        ['seekforward', (details) => {
-          const offset = details.seekOffset ?? MEDIA_SEEK_OFFSET_SECONDS;
-          this.seek(this.currentTime() + offset);
-        }],
-        ['seekto', (details) => {
-          if (typeof details.seekTime === 'number' && Number.isFinite(details.seekTime)) {
-            this.seek(details.seekTime);
-          }
-        }],
-      ];
-      for (const [action, handler] of actions) {
-        try {
-          navigator.mediaSession.setActionHandler(action, handler);
-        } catch (error) {
-          console.warn(`Media control ${action} is unavailable:`, error);
-        }
+  private pendingUiPatch: UiDefaults = {};
+  private readonly uiSyncRequests = new Subject<void>();
+
+  private readonly stems = new StemEngine({
+    isActiveMode: () => this.playbackMode() === 'audio',
+    isPlaying: () => this.isPlaying(),
+    isSwitching: () => this.isSwitching,
+    onTimeUpdate: (seconds) => {
+      if (Math.abs(seconds - this.currentTime()) >= 0.025) {
+        this.currentTime.set(seconds);
       }
-    }
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'visible' && this.isPlaying()) void this.acquireWakeLock();
-      });
-    }
+    },
+    onEnded: () => {
+      this.pause();
+      this.trackEnded.next();
+    },
+    onIssue: (issue) => this.playbackIssues.next(issue),
+  });
+
+  constructor() {
+    this.uiSyncRequests
+      .pipe(
+        debounceTime(350),
+        switchMap(() => {
+          const patch = { ...this.pendingUiPatch };
+          this.pendingUiPatch = {};
+          if (!Object.keys(patch).length) return EMPTY;
+          return this.settingsService.patchUiSettings(patch).pipe(catchError(() => EMPTY));
+        }),
+      )
+      .subscribe();
+
+    this.midiPlayer.timeUpdated.subscribe((seconds) => {
+      if (!this.isSwitching && this.playbackMode() === 'midi') {
+        this.currentTime.set(seconds);
+      }
+    });
+
+    this.midiPlayer.durationUpdated.subscribe((dur) => {
+      if (this.playbackMode() === 'midi' && dur > 0) {
+        this.duration.set(dur);
+        this.updateMediaPositionState();
+      }
+    });
+
+    this.midiPlayer.trackEnded.subscribe(() => {
+      if (!this.isSwitching && this.playbackMode() === 'midi') {
+        this.pause();
+        this.trackEnded.next();
+      }
+    });
+
+    effect(() => {
+      this.playbackSettings.vocalTimbreMode();
+      if (this.playbackMode() === 'audio' && this.hasStems) {
+        this.stems.updateMasterBypass(this.shouldUseMasterBypass());
+        void this.schedulePitchShift();
+      }
+    });
+
+    this.registerMediaSessionHandlers();
   }
 
   get hasStems(): boolean {
-    return !!this.vocalsAudio && !!this.instrumentalAudio;
+    return this.stems.hasStems;
   }
 
-  hasLoadedSources(sources: Pick<StemSources, 'vocals' | 'instrumental' | 'master'>): boolean {
-    return this.vocalsAudio?.getAttribute('src') === this.resolveAudioSource(sources.vocals)
-      && this.instrumentalAudio?.getAttribute('src') === this.resolveAudioSource(sources.instrumental)
-      && (this.loadedMasterSource ?? this.masterAudio?.getAttribute('src') ?? null)
-        === (sources.master ? this.resolveAudioSource(sources.master) : null);
+  get hasMedia(): boolean {
+    return this.playbackMode() === 'midi' ? this.midiPlayer.isLoaded() : this.stems.hasStems;
+  }
+
+  getStemOutputLatencySeconds(): number {
+    return this.playbackMode() === 'audio' ? this.stems.getOutputLatencySeconds() : 0;
+  }
+
+  registerHybridSources(stems: StemSources | null, midi: MidiPlaybackSource | null): void {
+    this.registeredStemSources = stems;
+    this.registeredMidiSource = midi;
+    if (this.prewarmTimer) {
+      clearTimeout(this.prewarmTimer);
+      this.prewarmTimer = null;
+    }
+    if (stems && midi) {
+      this.prewarmTimer = setTimeout(() => {
+        this.prewarmTimer = null;
+        if (this.registeredMidiSource !== midi) return;
+        const bus = this.getAuxBus();
+        this.midiPlayer.prewarmMidiSource(midi, bus.context, bus.input);
+      }, 200);
+    }
+  }
+
+  getAuxBus(): AuxAudioBus {
+    const context = this.ensureOutputChain();
+    if (!this.auxBusGain) {
+      this.auxBusGain = context.createGain();
+      this.auxBusGain.gain.value = 1;
+    }
+    this.reconnectAuxBus();
+    return { context, input: this.auxBusGain };
+  }
+
+  hasLoadedSources(
+    sources: Pick<StemSources, 'vocals' | 'instrumental' | 'backing' | 'master'>,
+  ): boolean {
+    return this.stems.hasLoadedSources(sources);
+  }
+
+  hasLoadedMidi(midiUrl: string): boolean {
+    return this.midiPlayer.isLoaded() && this.midiPlayer.activeMidiUrl() === midiUrl;
+  }
+
+  hydrateFromBackend(ui?: UiDefaults | null): void {
+    if (!ui) return;
+    if (typeof ui.replaygain_enabled === 'boolean') {
+      this.replayGainEnabled.set(ui.replaygain_enabled);
+      audioStorage.set(RG_ENABLED_KEY, String(ui.replaygain_enabled));
+    }
+    if (ui.replaygain_mode === 'track' || ui.replaygain_mode === 'album') {
+      this.replayGainMode.set(ui.replaygain_mode);
+      audioStorage.set(RG_MODE_KEY, ui.replaygain_mode);
+    }
+    if (typeof ui.volume_boost_db === 'number') {
+      const clamped = clampVolumeBoostDb(ui.volume_boost_db);
+      this.volumeBoostDb.set(clamped);
+      audioStorage.set(VOLUME_BOOST_KEY, String(clamped));
+    }
+    this.applyReplayGain();
   }
 
   setMediaMetadata(meta: MediaTrackMetadata | null): void {
@@ -214,7 +329,7 @@ export class AudioPlayerService {
     }
     if (typeof MediaMetadata === 'undefined') return;
     const artwork: MediaImage[] = meta.artworkUrl
-      ? [{ src: this.resolveArtworkUrl(meta.artworkUrl), sizes: '512x512' }]
+      ? [{ src: resolveArtworkUrl(meta.artworkUrl), sizes: '512x512' }]
       : [];
     try {
       navigator.mediaSession.metadata = new MediaMetadata({
@@ -228,115 +343,115 @@ export class AudioPlayerService {
     }
   }
 
-  async loadStems(sources: StemSources): Promise<void> {
-    this.release();
-    const request = this.loadRequest;
-    const context = this.getContext();
-    const vocalsAudio = this.createAudio(sources.vocals);
-    const instrumentalAudio = this.createAudio(sources.instrumental);
-    this.vocalsAudio = vocalsAudio;
-    this.instrumentalAudio = instrumentalAudio;
-    this.masterAudio = sources.master ? this.createAudio(sources.master) : null;
-    this.loadedMasterSource = sources.master ? this.resolveAudioSource(sources.master) : null;
+  async loadMidiKaraoke(
+    source: MidiPlaybackSource,
+    preserveStems = false,
+    initialSeekSeconds = 0,
+    autoPlay = false,
+  ): Promise<void> {
+    if (!preserveStems) {
+      this.release();
+    } else {
+      this.stems.pause();
+      this.stems.muteOutputs();
+      this.resetLoudnessProbe();
+    }
+    const request = ++this.loadRequest;
+    this.registeredMidiSource = source;
+    this.playbackMode.set('midi');
+
+    const { context, input } = this.getAuxBus();
+    this.setAuxBusGainImmediate(1);
+    this.applyReplayGain(true);
+
+    this.midiPlayer.setBackingVolume(this.instrumentalVolume());
+    this.midiPlayer.setSemitoneShift(this.effectiveSemitones());
+    this.midiPlayer.setTempo(this.tempo());
 
     try {
-      let vocalsStretch: SignalsmithStretchNode | null = null;
-      let instrumentalStretch: SignalsmithStretchNode | null = null;
-      try {
-        vocalsStretch = await SignalsmithStretch(context);
-        instrumentalStretch = await SignalsmithStretch(context);
-      } catch (error) {
-        this.stopStretch(vocalsStretch);
-        this.stopStretch(instrumentalStretch);
-        vocalsStretch = null;
-        instrumentalStretch = null;
-        this.reportPitchShiftFailure(error);
+      if (autoPlay) {
+        await this.resumeAudioContext();
+        if (request !== this.loadRequest) return;
       }
-      if (request !== this.loadRequest) {
-        this.stopStretch(vocalsStretch);
-        this.stopStretch(instrumentalStretch);
-        return;
-      }
-      this.vocalsStretch = vocalsStretch;
-      this.instrumentalStretch = instrumentalStretch;
-      this.watchStretchProcessor(vocalsStretch);
-      this.watchStretchProcessor(instrumentalStretch);
-      this.vocalsSource = context.createMediaElementSource(vocalsAudio);
-      this.instrumentalSource = context.createMediaElementSource(instrumentalAudio);
-      this.masterSource = this.masterAudio
-        ? context.createMediaElementSource(this.masterAudio)
-        : null;
 
-      this.vocalsGain = context.createGain();
-      this.instrumentalGain = context.createGain();
-      this.stemsMixGain = context.createGain();
-      this.masterBypassGain = context.createGain();
-      this.masterGain = context.createGain();
-      this.peakLimiter = context.createDynamicsCompressor();
-      this.peakLimiter.threshold.value = -1;
-      this.peakLimiter.knee.value = 0;
-      this.peakLimiter.ratio.value = 20;
-      this.peakLimiter.attack.value = 0.003;
-      this.peakLimiter.release.value = 0.15;
-      this.vocalsGain.gain.value = this.vocalsVolume();
-      this.instrumentalGain.gain.value = this.instrumentalVolume();
-      this.replayGain = sources.replayGain;
-      this.applyReplayGain();
-
-      await Promise.all([
-        this.waitForMetadata(vocalsAudio),
-        this.waitForMetadata(instrumentalAudio),
-      ]);
+      await this.midiPlayer.loadMidi(source, context, input, initialSeekSeconds, autoPlay);
       if (request !== this.loadRequest) return;
-      if (this.masterAudio) {
-        try {
-          await this.waitForMetadata(this.masterAudio);
-        } catch (error) {
-          console.warn('Master audio is unavailable; using separated stems:', error);
-          this.masterSource?.disconnect();
-          this.disposeAudio(this.masterAudio);
-          this.masterSource = null;
-          this.masterAudio = null;
-        }
+
+      const dur = this.midiPlayer.duration();
+      if (dur > 0) this.duration.set(dur);
+      else if (source.fallbackDuration && source.fallbackDuration > 0) {
+        this.duration.set(source.fallbackDuration);
       }
+      this.currentTime.set(this.midiPlayer.currentTime());
 
-      this.usingMasterBypass = this.shouldUseMasterBypass();
-      this.stemsMixGain.gain.value = this.usingMasterBypass ? 0 : 1;
-      this.masterBypassGain.gain.value = this.usingMasterBypass ? 1 : 0;
-      this.masterGain.connect(this.peakLimiter).connect(context.destination);
-      const vocalsOutput = vocalsStretch
-        ? this.vocalsSource.connect(vocalsStretch)
-        : this.vocalsSource;
-      const instrumentalOutput = instrumentalStretch
-        ? this.instrumentalSource.connect(instrumentalStretch)
-        : this.instrumentalSource;
-      vocalsOutput.connect(this.vocalsGain).connect(this.stemsMixGain).connect(this.masterGain);
-      instrumentalOutput.connect(this.instrumentalGain).connect(this.stemsMixGain).connect(this.masterGain);
-      this.masterSource?.connect(this.masterBypassGain).connect(this.masterGain);
-
-      this.instrumentalAudio.addEventListener('ended', () => {
-        if (this.usingMasterBypass) return;
-        this.pause();
-        this.trackEnded.next();
-      });
-      this.masterAudio?.addEventListener('ended', () => {
-        if (!this.usingMasterBypass) return;
-        this.pause();
-        this.trackEnded.next();
-      });
-
-      await this.schedulePitchShift();
-      this.duration.set(Math.max(
-        vocalsAudio.duration,
-        instrumentalAudio.duration,
-        this.masterAudio?.duration ?? 0,
-      ));
-      this.currentTime.set(0);
-      this.updateMediaPositionState();
-      this.attachTimeUpdates();
+      if (autoPlay && this.midiPlayer.isPlaying()) {
+        this.markPlaying();
+      } else {
+        this.isPlaying.set(false);
+        this.updateMediaPositionState();
+      }
     } catch (error) {
       if (request !== this.loadRequest) return;
+      if (!preserveStems) this.release();
+      console.error('Could not load MIDI/KAR playback:', error);
+      this.playbackIssues.next({
+        kind: 'error',
+        message:
+          error instanceof Error
+            ? error.message
+            : 'Could not start MIDI Karaoke playback. Check your SoundFont in Settings.',
+      });
+      throw error;
+    }
+  }
+
+  async loadStems(
+    sources: StemSources,
+    preserveMidi = false,
+    initialSeekSeconds = 0,
+  ): Promise<void> {
+    if (!preserveMidi) {
       this.release();
+    } else {
+      this.midiPlayer.pause();
+      this.stems.release(false);
+      this.resetLoudnessProbe();
+    }
+    const request = ++this.loadRequest;
+    this.registeredStemSources = sources;
+    this.activeReplayGainInfo.set(sources.replayGain ?? null);
+    this.playbackMode.set('audio');
+
+    const context = this.ensureOutputChain();
+    this.reconnectAuxBus();
+
+    try {
+      const loaded = await this.stems.load(
+        sources,
+        context,
+        this.masterGain!,
+        {
+          vocalsVolume: this.vocalsVolume(),
+          backingVolume: this.backingVocalsVolume(),
+          instrumentalVolume: this.instrumentalVolume(),
+          replayGainFactor: this.currentReplayGainFactor(sources.replayGain),
+          tempo: this.tempo(),
+          effectiveSemitones: this.effectiveSemitones(),
+          vocalTimbreMode: this.playbackSettings.vocalTimbreMode(),
+          shouldUseMasterBypass: this.shouldUseMasterBypass(!!sources.master, !!sources.backing),
+        },
+        initialSeekSeconds,
+      );
+      if (!loaded || request !== this.loadRequest) return;
+
+      this.hasBackingVocals.set(this.stems.hasBacking);
+      this.duration.set(loaded.duration);
+      this.currentTime.set(loaded.startTime);
+      this.updateMediaPositionState();
+    } catch (error) {
+      if (request !== this.loadRequest) return;
+      if (!preserveMidi) this.release();
+      else this.stems.release(false);
       console.error('Could not load playback audio:', error);
       this.playbackIssues.next({
         kind: 'error',
@@ -346,34 +461,137 @@ export class AudioPlayerService {
     }
   }
 
+  async switchPlaybackMode(
+    nextMode: PlaybackSourceMode,
+    targetTimeSeconds?: number,
+    forceResume?: boolean,
+    midiSourceOverride?: MidiPlaybackSource | null,
+  ): Promise<void> {
+    if (midiSourceOverride) {
+      this.registeredMidiSource = midiSourceOverride;
+    }
+    if (nextMode === this.playbackMode() && targetTimeSeconds === undefined) return;
+    const seq = ++this.switchRequest;
+    const shouldPlay = forceResume !== undefined ? forceResume : this.isPlaying();
+    const wantTime =
+      typeof targetTimeSeconds === 'number' && Number.isFinite(targetTimeSeconds)
+        ? Math.max(0, targetTimeSeconds)
+        : 0;
+
+    this.isSwitching = true;
+    this.resetLoudnessProbe();
+    try {
+      if (nextMode === 'midi') {
+        if (shouldPlay) this.stems.muteOutputs();
+        this.stems.pause();
+
+        const regMidi = this.registeredMidiSource;
+        if (regMidi && !this.hasLoadedMidi(regMidi.midiUrl)) {
+          await this.loadMidiKaraoke(regMidi, true, wantTime, shouldPlay);
+          return;
+        }
+
+        this.playbackMode.set('midi');
+        this.midiPlayer.setBackingVolume(this.instrumentalVolume());
+        this.midiPlayer.setSemitoneShift(this.effectiveSemitones());
+        this.midiPlayer.setTempo(this.tempo());
+        this.midiPlayer.activateSequencerMode();
+        const dur = this.midiPlayer.duration();
+        if (dur > 0) this.duration.set(dur);
+
+        const clamped = this.clampTimeToDuration(wantTime);
+        this.setAuxBusGainImmediate(1);
+
+        if (shouldPlay && seq === this.switchRequest) {
+          await this.playMidiAt(clamped);
+        } else {
+          this.midiPlayer.seek(clamped);
+          this.isPlaying.set(false);
+          this.currentTime.set(clamped);
+          this.updateMediaPositionState();
+        }
+        return;
+      }
+
+      if (shouldPlay && this.auxBusGain && this.context) {
+        rampAudioParam(this.auxBusGain.gain, 0, this.context.currentTime);
+      }
+      this.midiPlayer.pause();
+
+      const regStems = this.registeredStemSources;
+      if (regStems && !this.hasLoadedSources(regStems)) {
+        await this.loadStems(regStems, true, wantTime);
+        if (seq !== this.switchRequest) return;
+      } else {
+        this.playbackMode.set('audio');
+        this.applyReplayGain(true);
+        this.stems.setVocalsVolume(this.vocalsVolume());
+        this.stems.setBackingVolume(this.backingVocalsVolume());
+        this.stems.setInstrumentalVolume(this.instrumentalVolume());
+        this.stems.applyTempo(this.tempo());
+
+        const dur = this.stems.computeDuration();
+        if (dur > 0) this.duration.set(dur);
+
+        const clamped = this.clampTimeToDuration(wantTime);
+        await this.stems.seekSync(clamped, this.shouldUseMasterBypass());
+        if (seq !== this.switchRequest) return;
+        this.currentTime.set(clamped);
+
+        this.stems.restoreOutputs(this.shouldUseMasterBypass());
+        await this.schedulePitchShift();
+        if (seq !== this.switchRequest) return;
+      }
+
+      this.setAuxBusGainImmediate(1);
+      this.updateMediaPositionState();
+
+      if (shouldPlay && seq === this.switchRequest) {
+        await this.play();
+      } else if (!shouldPlay) {
+        this.isPlaying.set(false);
+      }
+    } finally {
+      if (seq === this.switchRequest) {
+        this.isSwitching = false;
+      }
+    }
+  }
+
   async play(): Promise<void> {
-    const vocals = this.vocalsAudio;
-    const instrumental = this.instrumentalAudio;
-    if (!vocals || !instrumental) return;
-    const master = this.masterAudio;
+    if (this.playbackMode() === 'midi') {
+      if (!this.midiPlayer.isLoaded()) return;
+      const midiUrl = this.midiPlayer.activeMidiUrl();
+      let contextResumed = false;
+      try {
+        await this.resumeAudioContext();
+        contextResumed = true;
+        if (this.playbackMode() !== 'midi' || this.midiPlayer.activeMidiUrl() !== midiUrl) return;
+        this.setAuxBusGainImmediate(1);
+        await this.midiPlayer.play();
+        if (this.playbackMode() !== 'midi' || this.midiPlayer.activeMidiUrl() !== midiUrl) return;
+        this.markPlaying();
+      } catch (error) {
+        if (contextResumed) {
+          console.error('MIDI playback failed:', error);
+          this.playbackIssues.next({
+            kind: 'error',
+            message: 'MIDI Karaoke playback could not start. Check your SoundFont and try again.',
+          });
+        }
+        throw error;
+      }
+      return;
+    }
+
+    if (!this.stems.hasStems) return;
     let contextResumed = false;
     try {
       await this.resumeAudioContext();
       contextResumed = true;
-      if (
-        this.vocalsAudio !== vocals
-        || this.instrumentalAudio !== instrumental
-        || this.masterAudio !== master
-      ) return;
-      await Promise.all([vocals.play(), instrumental.play(), ...(master ? [master.play()] : [])]);
-      if (
-        this.vocalsAudio !== vocals
-        || this.instrumentalAudio !== instrumental
-        || this.masterAudio !== master
-      ) return;
-      this.transitioning.set(false);
-      this.playbackStarted.set(true);
-      this.isPlaying.set(true);
-      if ('mediaSession' in navigator) {
-        navigator.mediaSession.playbackState = 'playing';
-        this.updateMediaPositionState();
-      }
-      void this.acquireWakeLock();
+      const stillCurrent = await this.stems.play();
+      if (!stillCurrent) return;
+      this.markPlaying();
     } catch (error) {
       if (contextResumed) {
         console.error('Audio playback failed:', error);
@@ -400,9 +618,9 @@ export class AudioPlayerService {
   }
 
   pause(): void {
-    this.vocalsAudio?.pause();
-    this.instrumentalAudio?.pause();
-    this.masterAudio?.pause();
+    this.stopLoudnessProbe();
+    this.midiPlayer.pause();
+    this.stems.pause();
     this.isPlaying.set(false);
     if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
       navigator.mediaSession.playbackState = 'paused';
@@ -410,11 +628,372 @@ export class AudioPlayerService {
     }
     const lock = this.wakeLock;
     this.wakeLock = null;
-    if (lock) void lock.release().catch((error) => console.warn('Could not release screen wake lock:', error));
+    if (lock) {
+      void lock.release().catch((error) => console.warn('Could not release screen wake lock:', error));
+    }
+  }
+
+  seek(seconds: number): void {
+    const clamped = this.clampTimeToDuration(seconds);
+    if (this.playbackMode() === 'midi') {
+      this.midiPlayer.seek(clamped);
+    } else {
+      this.stems.seekImmediate(clamped);
+    }
+    this.currentTime.set(clamped);
+    this.updateMediaPositionState();
+  }
+
+  setVocalsVolume(volume: number): void {
+    const value = clampVolume(volume);
+    this.vocalsVolume.set(value);
+    audioStorage.set(VOCALS_VOLUME_KEY, String(value));
+    this.stems.setVocalsVolume(value);
+    this.stems.updateMasterBypass(this.shouldUseMasterBypass());
+  }
+
+  setBackingVocalsVolume(volume: number): void {
+    const value = clampVolume(volume);
+    this.backingVocalsVolume.set(value);
+    audioStorage.set(BACKING_VOCALS_VOLUME_KEY, String(value));
+    this.stems.setBackingVolume(value);
+    this.stems.updateMasterBypass(this.shouldUseMasterBypass());
+  }
+
+  setInstrumentalVolume(volume: number): void {
+    const value = clampVolume(volume);
+    this.instrumentalVolume.set(value);
+    audioStorage.set(INSTRUMENTAL_VOLUME_KEY, String(value));
+    this.midiPlayer.setBackingVolume(value);
+    this.stems.setInstrumentalVolume(value);
+    this.stems.updateMasterBypass(this.shouldUseMasterBypass());
+  }
+
+  setSemitoneShift(value: number): Promise<void> {
+    this._semitoneShift.set(clampSemitoneShift(value));
+    this.midiPlayer.setSemitoneShift(this.effectiveSemitones());
+    if (this.playbackMode() === 'midi') return Promise.resolve();
+    this.stems.updateMasterBypass(this.shouldUseMasterBypass());
+    return this.schedulePitchShift();
+  }
+
+  setKeyShiftEnabled(enabled: boolean): Promise<void> {
+    this._isKeyShiftEnabled.set(enabled);
+    this.midiPlayer.setSemitoneShift(this.effectiveSemitones());
+    if (this.playbackMode() === 'midi') return Promise.resolve();
+    this.stems.updateMasterBypass(this.shouldUseMasterBypass());
+    return this.schedulePitchShift();
+  }
+
+  setTempo(value: number): Promise<void> {
+    const next = clampTempo(value);
+    this._tempo.set(next);
+    this.midiPlayer.setTempo(next);
+    if (this.playbackMode() === 'midi') {
+      this.updateMediaPositionState();
+      return Promise.resolve();
+    }
+    this.stems.applyTempo(next);
+    this.stems.updateMasterBypass(this.shouldUseMasterBypass());
+    this.updateMediaPositionState();
+    return this.schedulePitchShift();
+  }
+
+  setReplayGainEnabled(enabled: boolean): void {
+    this.replayGainEnabled.set(enabled);
+    audioStorage.set(RG_ENABLED_KEY, String(enabled));
+    this.applyReplayGain();
+    this.queueUiSync({ replaygain_enabled: enabled });
+  }
+
+  setReplayGainMode(mode: ReplayGainMode): void {
+    this.replayGainMode.set(mode);
+    audioStorage.set(RG_MODE_KEY, mode);
+    this.applyReplayGain();
+    this.queueUiSync({ replaygain_mode: mode });
+  }
+
+  setVolumeBoostDb(value: number): void {
+    const boost = clampVolumeBoostDb(value);
+    this.volumeBoostDb.set(boost);
+    audioStorage.set(VOLUME_BOOST_KEY, String(boost));
+    this.applyReplayGain();
+    this.queueUiSync({ volume_boost_db: boost });
+  }
+
+  setOutputDevice(id: string): void {
+    const next = id || '';
+    this._outputDeviceId.set(next);
+    this.stems.setOutputDevice(next);
+    const context = this.context as (AudioContext & {
+      setSinkId?: (deviceId: string) => Promise<void>;
+    }) | null;
+    if (context?.setSinkId) {
+      void context.setSinkId(next).catch(() => undefined);
+    }
+  }
+
+  release(deferDisposal = false): void {
+    if (this.prewarmTimer) {
+      clearTimeout(this.prewarmTimer);
+      this.prewarmTimer = null;
+    }
+    this.isSwitching = false;
+    this.pause();
+    this.resetLoudnessProbe();
+    this.midiPlayer.unload();
+    this.stems.release(deferDisposal);
+    this.hasBackingVocals.set(false);
+    this.activeReplayGainInfo.set(null);
+    this.registeredStemSources = null;
+    this.registeredMidiSource = null;
+    this.playbackMode.set('audio');
+    this.playbackStarted.set(false);
+
+    this.masterGain?.disconnect();
+    this.peakLimiter?.disconnect();
+    this.mixAnalyser?.disconnect();
+    if (this.auxBusGain) {
+      try {
+        this.auxBusGain.disconnect();
+      } catch {
+        // ignore
+      }
+    }
+    this.masterGain = null;
+    this.peakLimiter = null;
+    this.mixAnalyser = null;
+    this.mixTimeBins = null;
+
+    this.loadRequest += 1;
+    this.switchRequest += 1;
+    this._semitoneShift.set(0);
+    this._isKeyShiftEnabled.set(true);
+    this._tempo.set(1);
+    this.currentTime.set(0);
+    this.duration.set(0);
+  }
+
+  getLiveCurrentTime(): number {
+    if (this.playbackMode() === 'midi') return this.midiPlayer.getLiveCurrentTime();
+    return this.stems.getLiveCurrentTime(this.currentTime());
+  }
+
+  private startLoudnessProbe(): void {
+    if (this.loudnessProbeTimer !== null) return;
+    this.loudnessProbeTimer = setInterval(
+      () => this.samplePlaybackLoudness(),
+      LOUDNESS_PROBE_INTERVAL_MS,
+    );
+  }
+
+  private stopLoudnessProbe(): void {
+    if (this.loudnessProbeTimer !== null) {
+      clearInterval(this.loudnessProbeTimer);
+      this.loudnessProbeTimer = null;
+    }
+  }
+
+  private resetLoudnessProbe(): void {
+    this.loudnessSamples = [];
+    this.liveMeasuredResidualDb.set(0);
+  }
+
+  private samplePlaybackLoudness(): void {
+    if (!this.isPlaying() || this.isSwitching || !this.mixAnalyser || !this.mixTimeBins) return;
+
+    const mode = this.playbackMode();
+    if (mode === 'audio' && this.activeReplayGainTagDb() !== null) {
+      if (this.liveMeasuredResidualDb() !== 0) this.liveMeasuredResidualDb.set(0);
+      return;
+    }
+
+    const instVol = this.instrumentalVolume();
+    if (instVol < 0.25) return;
+
+    this.mixAnalyser.getFloatTimeDomainData(this.mixTimeBins);
+    let sumSq = 0;
+    const len = this.mixTimeBins.length;
+    for (let i = 0; i < len; i++) {
+      const s = this.mixTimeBins[i];
+      sumSq += s * s;
+    }
+    const postBoostRms = Math.sqrt(sumSq / len);
+    if (!Number.isFinite(postBoostRms) || postBoostRms < 1e-5) return;
+
+    const boostFactor = 10 ** (this.volumeBoostDb() / 20);
+    let undoScale = boostFactor;
+    if (mode === 'midi') {
+      undoScale *= instVol * 10 ** (this.midiPlayer.gainTrimDb() / 20);
+    } else if (!this.shouldUseMasterBypass()) {
+      undoScale *= instVol;
+    }
+
+    const refRms = postBoostRms / Math.max(0.1, undoScale);
+    const refDb = 20 * Math.log10(Math.max(refRms, 1e-6));
+    if (refDb < -42) return;
+
+    this.loudnessSamples.push(refDb);
+    if (this.loudnessSamples.length > LOUDNESS_SAMPLE_WINDOW) {
+      this.loudnessSamples.shift();
+    }
+    if (this.loudnessSamples.length < LOUDNESS_MIN_SAMPLES) return;
+
+    const p75Db = percentileSorted(this.loudnessSamples, 0.75);
+    const rawResidual = p75Db - REFERENCE_MUSIC_P75_DBFS;
+    const clamped =
+      mode === 'midi'
+        ? Math.max(-4, Math.min(5, rawResidual))
+        : Math.max(-3.5, Math.min(7, rawResidual));
+    const smoothed = this.liveMeasuredResidualDb() * 0.8 + clamped * 0.2;
+    const rounded = Math.round(smoothed * 10) / 10;
+    if (Math.abs(rounded - this.liveMeasuredResidualDb()) >= 0.1) {
+      this.liveMeasuredResidualDb.set(rounded);
+    }
+  }
+
+  private setAuxBusGainImmediate(value: number): void {
+    if (!this.auxBusGain || !this.context) return;
+    const now = this.context.currentTime;
+    this.auxBusGain.gain.cancelScheduledValues(now);
+    this.auxBusGain.gain.setValueAtTime(value, now);
+  }
+
+  private async playMidiAt(seconds: number): Promise<void> {
+    if (!this.midiPlayer.isLoaded()) return;
+    const midiUrl = this.midiPlayer.activeMidiUrl();
+    await this.resumeAudioContext();
+    if (this.playbackMode() !== 'midi' || this.midiPlayer.activeMidiUrl() !== midiUrl) return;
+    this.setAuxBusGainImmediate(1);
+    await this.midiPlayer.playAt(seconds);
+    if (this.playbackMode() !== 'midi' || this.midiPlayer.activeMidiUrl() !== midiUrl) return;
+    this.currentTime.set(seconds);
+    this.markPlaying();
+  }
+
+  private markPlaying(): void {
+    this.transitioning.set(false);
+    this.playbackStarted.set(true);
+    this.isPlaying.set(true);
+    this.startLoudnessProbe();
+    if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
+      navigator.mediaSession.playbackState = 'playing';
+      this.updateMediaPositionState();
+    }
+    void this.acquireWakeLock();
+  }
+
+  private schedulePitchShift(): Promise<void> {
+    if (this.playbackMode() !== 'audio') return Promise.resolve();
+    return this.stems.schedulePitchShift(
+      this.effectiveSemitones(),
+      this.tempo(),
+      this.playbackSettings.vocalTimbreMode(),
+    );
+  }
+
+  private shouldUseMasterBypass(
+    hasMaster = this.stems.hasMaster,
+    hasBacking = this.stems.hasBacking,
+  ): boolean {
+    if (this.playbackMode() !== 'audio') return false;
+    const backingUnity = !hasBacking || this.backingVocalsVolume() === 1;
+    return (
+      hasMaster &&
+      this.effectiveSemitones() === 0 &&
+      this.tempo() === 1 &&
+      this.playbackSettings.vocalTimbreMode() === 'original' &&
+      this.vocalsVolume() === 1 &&
+      backingUnity &&
+      this.instrumentalVolume() === 1
+    );
+  }
+
+  private currentReplayGainFactor(info = this.stems.replayGain): number {
+    return this.replayGainEnabled() ? replayGainFactor(info, this.replayGainMode()) : 1;
+  }
+
+  private applyReplayGain(immediate = false): void {
+    const rgFactor = this.currentReplayGainFactor();
+    const boostFactor = 10 ** (this.volumeBoostDb() / 20);
+    const now = this.context?.currentTime ?? 0;
+
+    this.stems.applyReplayGain(rgFactor, immediate);
+    if (this.masterGain) {
+      if (immediate) {
+        this.masterGain.gain.value = boostFactor;
+      } else {
+        this.masterGain.gain.setTargetAtTime(boostFactor, now, 0.015);
+      }
+    }
+  }
+
+  private ensureOutputChain(): AudioContext {
+    const context = this.getContext();
+    if (!this.masterGain || !this.peakLimiter) {
+      this.masterGain = context.createGain();
+      this.peakLimiter = context.createDynamicsCompressor();
+      this.peakLimiter.threshold.value = -1;
+      this.peakLimiter.knee.value = 0;
+      this.peakLimiter.ratio.value = 20;
+      this.peakLimiter.attack.value = 0.003;
+      this.peakLimiter.release.value = 0.15;
+      this.masterGain.connect(this.peakLimiter).connect(context.destination);
+
+      this.mixAnalyser = context.createAnalyser();
+      this.mixAnalyser.fftSize = 2048;
+      this.mixTimeBins = new Float32Array(this.mixAnalyser.fftSize);
+      this.masterGain.connect(this.mixAnalyser);
+
+      this.applyReplayGain(true);
+    }
+    return context;
+  }
+
+  private reconnectAuxBus(): void {
+    if (!this.auxBusGain) return;
+    try {
+      this.auxBusGain.disconnect();
+    } catch {
+      // Not previously connected.
+    }
+    if (this.masterGain) {
+      this.auxBusGain.connect(this.masterGain);
+    } else if (this.context) {
+      this.auxBusGain.connect(this.context.destination);
+    }
+  }
+
+  private getContext(): AudioContext {
+    this.context ??= new AudioContext();
+    const context = this.context as AudioContext & {
+      setSinkId?: (deviceId: string) => Promise<void>;
+    };
+    const outId = this._outputDeviceId();
+    if (outId && context.setSinkId) {
+      void context.setSinkId(outId).catch(() => undefined);
+    }
+    return this.context;
+  }
+
+  private clampTimeToDuration(seconds: number): number {
+    const dur = this.duration();
+    return dur > 0 ? Math.max(0, Math.min(seconds, dur)) : Math.max(0, seconds);
+  }
+
+  private queueUiSync(patch: UiDefaults): void {
+    this.pendingUiPatch = { ...this.pendingUiPatch, ...patch };
+    this.uiSyncRequests.next();
   }
 
   private async acquireWakeLock(): Promise<void> {
-    if (typeof navigator === 'undefined' || !('wakeLock' in navigator) || this.wakeLock || this.wakeLockPending) return;
+    if (
+      typeof navigator === 'undefined' ||
+      !('wakeLock' in navigator) ||
+      this.wakeLock ||
+      this.wakeLockPending
+    )
+      return;
     this.wakeLockPending = true;
     try {
       const lock = await navigator.wakeLock.request('screen');
@@ -433,141 +1012,6 @@ export class AudioPlayerService {
     }
   }
 
-  seek(seconds: number): void {
-    const target = Math.max(0, Math.min(seconds, this.duration()));
-    if (this.vocalsAudio) {
-      this.vocalsAudio.currentTime = target;
-    }
-    if (this.instrumentalAudio) {
-      this.instrumentalAudio.currentTime = target;
-    }
-    if (this.masterAudio) {
-      this.masterAudio.currentTime = target;
-    }
-    this.currentTime.set(target);
-    this.updateMediaPositionState();
-  }
-
-  setVocalsVolume(volume: number): void {
-    const value = this.clampVolume(volume);
-    this.vocalsVolume.set(value);
-    storage.set(VOCALS_VOLUME_KEY, String(value));
-    if (this.vocalsGain) {
-      this.vocalsGain.gain.value = value;
-    }
-    this.updateMasterBypass();
-  }
-
-  setInstrumentalVolume(volume: number): void {
-    const value = this.clampVolume(volume);
-    this.instrumentalVolume.set(value);
-    storage.set(INSTRUMENTAL_VOLUME_KEY, String(value));
-    if (this.instrumentalGain) {
-      this.instrumentalGain.gain.value = value;
-    }
-    this.updateMasterBypass();
-  }
-
-  setSemitoneShift(value: number): Promise<void> {
-    this._semitoneShift.set(clampSemitoneShift(value));
-    this.updateMasterBypass();
-    return this.schedulePitchShift();
-  }
-
-  setKeyShiftEnabled(enabled: boolean): Promise<void> {
-    this._isKeyShiftEnabled.set(enabled);
-    this.updateMasterBypass();
-    return this.schedulePitchShift();
-  }
-
-  setReplayGainEnabled(enabled: boolean): void {
-    this.replayGainEnabled.set(enabled);
-    storage.set(RG_ENABLED_KEY, String(enabled));
-    this.applyReplayGain();
-  }
-
-  setReplayGainMode(mode: ReplayGainMode): void {
-    this.replayGainMode.set(mode);
-    storage.set(RG_MODE_KEY, mode);
-    this.applyReplayGain();
-  }
-
-  setVolumeBoostDb(value: number): void {
-    const boost = clampVolumeBoostDb(value);
-    this.volumeBoostDb.set(boost);
-    storage.set(VOLUME_BOOST_KEY, String(boost));
-    this.applyReplayGain();
-  }
-
-  private applyReplayGain(): void {
-    if (!this.masterGain) return;
-    const factor = this.replayGainEnabled() ? replayGainFactor(this.replayGain, this.replayGainMode()) : 1;
-    this.masterGain.gain.value = factor * 10 ** (this.volumeBoostDb() / 20);
-  }
-
-  setOutputDevice(id: string): void {
-    this.outputDeviceId = id;
-    this.applyOutputDevice();
-  }
-
-  release(deferDisposal = false): void {
-    this.pause();
-    this.playbackStarted.set(false);
-    const oldVocalsStretch = this.vocalsStretch;
-    const oldInstrumentalStretch = this.instrumentalStretch;
-    const oldVocalsAudio = this.vocalsAudio;
-    const oldInstrumentalAudio = this.instrumentalAudio;
-    const oldMasterAudio = this.masterAudio;
-
-    this.vocalsSource?.disconnect();
-    this.instrumentalSource?.disconnect();
-    this.masterSource?.disconnect();
-    this.vocalsGain?.disconnect();
-    this.instrumentalGain?.disconnect();
-    this.stemsMixGain?.disconnect();
-    this.masterBypassGain?.disconnect();
-    this.masterGain?.disconnect();
-    this.peakLimiter?.disconnect();
-
-    this.vocalsAudio = null;
-    this.instrumentalAudio = null;
-    this.masterAudio = null;
-    this.vocalsSource = null;
-    this.instrumentalSource = null;
-    this.masterSource = null;
-    this.vocalsStretch = null;
-    this.instrumentalStretch = null;
-    this.vocalsGain = null;
-    this.instrumentalGain = null;
-    this.stemsMixGain = null;
-    this.masterBypassGain = null;
-    this.masterGain = null;
-    this.peakLimiter = null;
-    this.replayGain = undefined;
-    this.usingMasterBypass = false;
-    this.loadedMasterSource = null;
-    this.pitchShiftRequest += 1;
-    this.loadRequest += 1;
-    this._semitoneShift.set(0);
-    this._isKeyShiftEnabled.set(true);
-    this.currentTime.set(0);
-    this.duration.set(0);
-
-    const finalizeDisposal = (): void => {
-      this.stopStretch(oldVocalsStretch);
-      this.stopStretch(oldInstrumentalStretch);
-      this.disposeAudio(oldVocalsAudio);
-      this.disposeAudio(oldInstrumentalAudio);
-      this.disposeAudio(oldMasterAudio);
-    };
-
-    if (deferDisposal) {
-      setTimeout(finalizeDisposal, 90);
-    } else {
-      finalizeDisposal();
-    }
-  }
-
   private updateMediaPositionState(): void {
     if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
     if (typeof navigator.mediaSession.setPositionState !== 'function') return;
@@ -577,7 +1021,7 @@ export class AudioPlayerService {
     try {
       navigator.mediaSession.setPositionState({
         duration,
-        playbackRate: 1,
+        playbackRate: this.tempo(),
         position,
       });
     } catch {
@@ -585,222 +1029,43 @@ export class AudioPlayerService {
     }
   }
 
-  private resolveArtworkUrl(url: string): string {
-    if (/^(?:https?:|data:|blob:)/i.test(url)) return url;
-    if (typeof window !== 'undefined' && url.startsWith('/')) {
-      return `${window.location.origin}${url}`;
-    }
-    return url;
-  }
-
-  private disposeAudio(audio: HTMLAudioElement | null): void {
-    if (!audio) return;
-    audio.pause();
-    audio.removeAttribute('src');
-    audio.load();
-    audio.remove();
-  }
-
-  private stopStretch(stretch: SignalsmithStretchNode | null): void {
-    if (!stretch) return;
-    void stretch.stop().catch((error: unknown) => {
-      console.warn('Could not stop the pitch-shift worklet:', error);
-    }).finally(() => {
-      stretch.disconnect();
-      stretch.port.close();
-    });
-  }
-
-  private getContext(): AudioContext {
-    this.context ??= new AudioContext();
-    const context = this.context as AudioContext & { setSinkId?: (deviceId: string) => Promise<void> };
-    if (this.outputDeviceId && context.setSinkId) void context.setSinkId(this.outputDeviceId).catch(() => undefined);
-    return this.context;
-  }
-
-  private createAudio(source: string): HTMLAudioElement {
-    const audio = new Audio();
-    audio.preload = 'auto';
-    audio.crossOrigin = 'anonymous';
-    audio.src = this.resolveAudioSource(source);
-    const mediaElement = audio as HTMLAudioElement & { setSinkId?: (deviceId: string) => Promise<void> };
-    if (this.outputDeviceId && mediaElement.setSinkId) void mediaElement.setSinkId(this.outputDeviceId).catch(() => undefined);
-    return audio;
-  }
-
-  private applyOutputDevice(): void {
-    for (const audio of [this.vocalsAudio, this.instrumentalAudio, this.masterAudio]) {
-      const mediaElement = audio as (HTMLAudioElement & { setSinkId?: (deviceId: string) => Promise<void> }) | null;
-      if (mediaElement?.setSinkId) void mediaElement.setSinkId(this.outputDeviceId).catch(() => undefined);
-    }
-    const context = this.context as (AudioContext & { setSinkId?: (deviceId: string) => Promise<void> }) | null;
-    if (context?.setSinkId) void context.setSinkId(this.outputDeviceId).catch(() => undefined);
-  }
-
-  private waitForMetadata(audio: HTMLAudioElement): Promise<void> {
-    if (audio.readyState >= HTMLMediaElement.HAVE_METADATA) {
-      return Promise.resolve();
-    }
-    return new Promise((resolve, reject) => {
-      audio.addEventListener('loadedmetadata', () => resolve(), { once: true });
-      audio.addEventListener('error', () => reject(audio.error), { once: true });
-    });
-  }
-
-  private attachTimeUpdates(): void {
-    const syncAndEmit = (): void => {
-      const vocals = this.vocalsAudio;
-      const instrumental = this.instrumentalAudio;
-      const master = this.masterAudio;
-      let nextTime = 0;
-
-      if (this.usingMasterBypass && master) {
-        nextTime = master.currentTime;
-        if (this.isPlaying() && instrumental && Math.abs(instrumental.currentTime - nextTime) > 0.12) {
-          instrumental.currentTime = nextTime;
+  private registerMediaSessionHandlers(): void {
+    if (typeof navigator === 'undefined') return;
+    if ('mediaSession' in navigator) {
+      const actions: [MediaSessionAction, MediaSessionActionHandler][] = [
+        [
+          'play',
+          () => {
+            if (this.playbackCommand.observed) this.playbackCommand.next('play');
+            else void this.play().catch((e) => console.error('Media playback failed:', e));
+          },
+        ],
+        [
+          'pause',
+          () => {
+            if (this.playbackCommand.observed) this.playbackCommand.next('pause');
+            else this.pause();
+          },
+        ],
+        ['stop', () => this.pause()],
+        ['nexttrack', () => this.trackNavigation.next('next')],
+        ['previoustrack', () => this.trackNavigation.next('previous')],
+        ['seekbackward', (d) => this.seek(this.currentTime() - (d.seekOffset ?? MEDIA_SEEK_OFFSET_SECONDS))],
+        ['seekforward', (d) => this.seek(this.currentTime() + (d.seekOffset ?? MEDIA_SEEK_OFFSET_SECONDS))],
+        ['seekto', (d) => { if (typeof d.seekTime === 'number' && Number.isFinite(d.seekTime)) this.seek(d.seekTime); }],
+      ];
+      for (const [action, handler] of actions) {
+        try {
+          navigator.mediaSession.setActionHandler(action, handler);
+        } catch {
+          // ignore
         }
-        if (this.isPlaying() && vocals && Math.abs(vocals.currentTime - nextTime) > 0.12) {
-          vocals.currentTime = nextTime;
-        }
-      } else {
-        const vocalsTime = vocals?.currentTime ?? 0;
-        const instrumentalTime = instrumental?.currentTime ?? 0;
-        if (this.isPlaying() && vocals && instrumental && Math.abs(vocalsTime - instrumentalTime) > 0.08) {
-          vocals.currentTime = instrumentalTime;
-        }
-        if (this.isPlaying() && master && instrumental && Math.abs(master.currentTime - instrumentalTime) > 0.12) {
-          master.currentTime = instrumentalTime;
-        }
-        nextTime = instrumental ? instrumental.currentTime : (vocalsTime + instrumentalTime) / 2;
-      }
-
-      if (Math.abs(nextTime - this.currentTime()) >= 0.03) {
-        this.currentTime.set(nextTime);
-      }
-    };
-
-    const primaryClock = this.instrumentalAudio ?? this.vocalsAudio;
-    primaryClock?.addEventListener('timeupdate', syncAndEmit);
-  }
-
-  private shouldUseMasterBypass(): boolean {
-    return !!this.masterAudio
-      && this.effectiveSemitones() === 0
-      && this.vocalsVolume() === 1
-      && this.instrumentalVolume() === 1;
-  }
-
-  private updateMasterBypass(): void {
-    if (!this.stemsMixGain || !this.masterBypassGain) return;
-    const shouldBypass = this.shouldUseMasterBypass();
-    if (shouldBypass === this.usingMasterBypass) return;
-
-    this.usingMasterBypass = shouldBypass;
-    const now = this.context?.currentTime ?? 0;
-    this.rampGain(this.stemsMixGain.gain, shouldBypass ? 0 : 1, now);
-    this.rampGain(this.masterBypassGain.gain, shouldBypass ? 1 : 0, now);
-  }
-
-  private rampGain(param: AudioParam, value: number, now: number): void {
-    if (typeof param.cancelAndHoldAtTime === 'function') {
-      param.cancelAndHoldAtTime(now);
-    } else {
-      param.cancelScheduledValues(now);
-      param.setValueAtTime(param.value, now);
-    }
-    param.linearRampToValueAtTime(value, now + CROSSFADE_SECONDS);
-  }
-
-  private async schedulePitchShift(): Promise<void> {
-    const request = ++this.pitchShiftRequest;
-    const vocals = this.vocalsStretch;
-    const instrumental = this.instrumentalStretch;
-    const context = this.context;
-    if (!vocals || !instrumental || !context) return;
-
-    try {
-      const [vocalLatency, instrumentalLatency] = await Promise.all([
-        vocals.latency(),
-        instrumental.latency(),
-      ]);
-      if (
-        request !== this.pitchShiftRequest
-        || this.vocalsStretch !== vocals
-        || this.instrumentalStretch !== instrumental
-      ) return;
-
-      const schedule: StretchSchedule = {
-        active: true,
-        output: context.currentTime + Math.max(vocalLatency, instrumentalLatency),
-        semitones: this.effectiveSemitones(),
-        formantBaseHz: 0,
-      };
-      await Promise.all([
-        vocals.schedule({ ...schedule, formantCompensation: true }),
-        instrumental.schedule({ ...schedule, formantCompensation: false }),
-      ]);
-    } catch (error) {
-      if (
-        request === this.pitchShiftRequest
-        && this.vocalsStretch === vocals
-        && this.instrumentalStretch === instrumental
-      ) {
-        this.fallbackToDirectStemPlayback(error);
       }
     }
-  }
-
-  private fallbackToDirectStemPlayback(error: unknown): void {
-    const vocalsAudio = this.vocalsAudio;
-    const instrumentalAudio = this.instrumentalAudio;
-    if (!vocalsAudio || !instrumentalAudio || !this.vocalsSource || !this.instrumentalSource
-      || !this.vocalsStretch || !this.instrumentalStretch
-      || !this.vocalsGain || !this.instrumentalGain || !this.stemsMixGain || !this.masterGain) {
-      return;
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && this.isPlaying()) void this.acquireWakeLock();
+      });
     }
-    this.reportPitchShiftFailure(error);
-    this.stopStretch(this.vocalsStretch);
-    this.stopStretch(this.instrumentalStretch);
-    this.vocalsStretch = null;
-    this.instrumentalStretch = null;
-    this.vocalsSource.disconnect();
-    this.instrumentalSource.disconnect();
-    this.vocalsSource.connect(this.vocalsGain).connect(this.stemsMixGain).connect(this.masterGain);
-    this.instrumentalSource.connect(this.instrumentalGain).connect(this.stemsMixGain).connect(this.masterGain);
-    this.updateMasterBypass();
-  }
-
-  private watchStretchProcessor(stretch: SignalsmithStretchNode | null): void {
-    stretch?.addEventListener('processorerror', (error) => {
-      if (this.vocalsStretch === stretch || this.instrumentalStretch === stretch) {
-        this.fallbackToDirectStemPlayback(error);
-      }
-    }, { once: true });
-  }
-
-  private reportPitchShiftFailure(error: unknown): void {
-    console.error('Signalsmith pitch-shift failed; falling back to direct stem playback:', error);
-    this.playbackIssues.next({
-      kind: 'info',
-      message: 'Key adjustment is unavailable for this song; playback will continue without it.',
-    });
-  }
-
-  private resolveAudioSource(source: string): string {
-    const isAppUrl = /^(?:https?:|blob:|data:)/i.test(source)
-      || /^\/(?:api|media-roots)(?:\/|$)/i.test(source);
-    if (isAppUrl || !isTauri()) return source;
-
-    let localPath = source;
-    if (/^file:/i.test(localPath)) {
-      localPath = decodeURIComponent(new URL(localPath).pathname);
-      if (/^\/[a-z]:\//i.test(localPath)) localPath = localPath.slice(1);
-    }
-    const isAbsolutePath = /^(?:[a-z]:[\\/]|\\\\|\/)/i.test(localPath);
-    return isAbsolutePath ? convertFileSrc(localPath) : source;
-  }
-
-  private clampVolume(volume: number): number {
-    return Math.max(0, Math.min(1, volume));
   }
 }

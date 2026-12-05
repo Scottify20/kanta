@@ -1,268 +1,202 @@
-import gc
+"""High-level stem separation pipelines (Basic, Karaoke, Full) with auto Key/BPM/ReplayGain, MIDI promotion & telemetry."""
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 import json
 import logging
 import os
 import shutil
-import stat
-import subprocess
-import sys
 import tempfile
-import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Optional
-import tqdm
+from typing import TYPE_CHECKING, Any, Optional
 
 if TYPE_CHECKING:
     from audio_separator.separator import Separator
 
-from app.tasks import check_cancellation_and_update
 from app.services.audio_file import read_audio_file
+from app.services.cover_art import fetch_and_save_cover
+from app.services.fsutil import atomic_write_json
+from app.services.lyrics import consolidate_best_lyrics, fetch_and_save_lyrics, lyrics_locked
 from app.services.metadata import (
-    extract_metadata_and_setup_dirs,
-    create_compressed_original_with_cover,
     convert_and_tag_stem,
+    create_compressed_original_with_cover,
+    extract_metadata_and_setup_dirs,
 )
-from app.services.vocal_analysis import analyze_and_save_vocal_range
-from app.services.lyrics import (
-    consolidate_best_lyrics,
-    fetch_and_save_lyrics,
-    lyrics_locked,
+from app.services.midi_karaoke import promote_standalone_midi_to_studio
+from app.services.model_registry import (
+    KARAOKE_MDX_MODEL,
 )
-from app.services.paths import (
-    configure_environment,
-    ffprobe_path,
-    output_root_for_input,
-    processing_dir,
-    run_ffmpeg,
-    seed_bundled_models,
-    subprocess_kwargs,
+from app.services.paths import output_root_for_input, processing_dir
+from app.services.separation_runtime import (
+    TaskProgressTqdm,
+    acquire_warm_separator,
+    create_analysis_karaoke_separator,
+    create_separator,
+    flush_separator_cache,
+    is_separation_active,
+    log_loaded_model,
+    mark_separation_active,
+    pick_stem,
+    release_separator_memory as _release_separator_memory,
+    resolve_runtime_tuning,
+    rmtree_safe,
+    separate_files,
+    separate_lead_backing_temp,
+    separator_input_path,
+    set_pipeline_telemetry,
+    wait_while_separating,
 )
-from app.services.storage import ensure_output_root_available
 from app.services.settings import (
+    MIDI_ROOT_INDEX,
     audio_extension,
-    device_availability,
     find_song_directory,
+    get_analysis_karaoke_split,
     get_inference_device,
     get_keep_original,
-    get_model_dir,
     get_output_dir,
+    get_output_quality,
+    get_separation_quality,
+    resolve_demucs_model,
+    resolve_karaoke_split_model,
+    resolve_primary_separation,
 )
+from app.services.storage import ensure_output_root_available
 from app.services.tagging import AUDIO_SUFFIXES
-
+from app.services.vocal_analysis import (
+    analyze_and_save_track_metadata,
+    analyze_and_save_vocal_range,
+)
+from app.tasks import check_cancellation_and_update
 
 logger = logging.getLogger(__name__)
 
+_KARAOKE_BACKING_TOKENS = ("(instrumental)", "(backing", "(no vocals)", "(no karaoke)", "(other)")
+_KARAOKE_LEAD_TOKENS = ("(lead", "(karaoke)", "(vocals)")
 
-def _release_separator_memory(separator: Optional["Separator"] = None) -> None:
-    """Explicitly release model weights and VRAM to prevent CUDA/WSL2 OOM crashes."""
-    if separator is not None:
-        try:
-            if hasattr(separator, "model_instance"):
-                separator.model_instance = None
-        except Exception:
-            pass
-    gc.collect()
-    torch = sys.modules.get("torch")
-    if torch is not None:
-        try:
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-                torch.cuda.ipc_collect()
-        except Exception:
-            pass
+__all__ = [
+    "analyze_song_vocals",
+    "create_analysis_karaoke_separator",
+    "flush_separator_cache",
+    "is_separation_active",
+    "run_basic_pipeline",
+    "run_karaoke_3stem_pipeline",
+    "run_karaoke_pipeline",
+    "separate_lead_backing_temp",
+    "wait_while_separating",
+    "_release_separator_memory",
+]
 
 
-def _rmtree_safe(target: Path) -> None:
-    """Remove a directory tree even when Windows/WSL files carry read-only bits."""
-    for root, dirs, files in os.walk(target):
-        for name in (*dirs, *files):
-            try:
-                os.chmod(os.path.join(root, name), stat.S_IWRITE | stat.S_IREAD)
-            except OSError:
-                pass
-    shutil.rmtree(target)
+def _find_song_vocal_stems(song_dir: Path) -> tuple[Optional[Path], Optional[Path], Optional[Path]]:
+    stems_dir = song_dir / "stems"
+    if not stems_dir.is_dir():
+        return None, None, None
+    files = list(stems_dir.iterdir())
+
+    def _by_suffix(suffix: str) -> Optional[Path]:
+        matches = sorted(
+            (
+                p
+                for p in files
+                if p.is_file()
+                and p.suffix.casefold() in AUDIO_SUFFIXES
+                and p.stem.casefold().endswith(suffix)
+            ),
+            key=lambda p: p.name.casefold(),
+        )
+        return matches[0] if matches else None
+
+    return _by_suffix("(lead vocals)"), _by_suffix("(vocals)"), _by_suffix("(backing vocals)")
 
 
-class TaskProgressTqdm(tqdm.tqdm):
-    """Interception wrapper for tqdm to update tasks_db during audio-separator inference."""
-    _current_task_id: Optional[str] = None
-    _start_pct: int = 0
-    _end_pct: int = 100
-    _step_prefix: str = "Processing"
-    _last_log: float = 0.0
+def analyze_song_vocals(
+    song_dir: Path,
+    *,
+    allow_karaoke_split: bool = True,
+    shared_separator: Optional["Separator"] = None,
+    bpm: Optional[float] = None,
+) -> Optional[dict[str, Any]]:
+    """Unified vocal/FX v2 analysis entrypoint for Basic, Karaoke, Full, Batch, and Metadata Editor."""
+    lead_stem, full_stem, backing_stem = _find_song_vocal_stems(song_dir)
+    if lead_stem is not None:
+        return analyze_and_save_vocal_range(
+            song_dir,
+            lead_stem,
+            fallback_audio_path=full_stem,
+            backing_audio_path=backing_stem,
+            bpm=bpm,
+            analysis_source="lead_stem",
+        )
 
-    @classmethod
-    def set_task_context(cls, task_id: Optional[str], start_pct: int, end_pct: int, prefix: str):
-        cls._current_task_id = task_id
-        cls._start_pct = start_pct
-        cls._end_pct = end_pct
-        cls._step_prefix = prefix
-        cls._last_log = 0.0
+    if full_stem is None:
+        return None
 
-    def update(self, n=1):
-        displayed = super().update(n)
-        if self._current_task_id and self.total:
-            fraction = self.n / self.total
-            scaled_pct = int(self._start_pct + fraction * (self._end_pct - self._start_pct))
-
-            rate = self.format_dict.get("rate")
-            remaining = (self.total - self.n) / rate if rate else None
-            eta_str = f" - ~{int(remaining)}s left" if remaining and remaining > 0 else ""
-
-            step_text = f"{self._step_prefix} [{self.n}/{self.total} chunks]{eta_str}"
-            check_cancellation_and_update(self._current_task_id, step_text, scaled_pct)
-            now = time.monotonic()
-            if rate and (now - self._last_log >= 5 or self.n >= self.total):
-                logger.info(
-                    "Task %s: %s, %.2f s/it",
-                    self._current_task_id, step_text, 1 / rate,
+    if allow_karaoke_split:
+        with tempfile.TemporaryDirectory(prefix="kanta-vsplit-") as tmp:
+            tmp_dir = Path(tmp)
+            temp_lead, temp_backing = separate_lead_backing_temp(
+                full_stem,
+                tmp_dir,
+                shared_separator=shared_separator,
+            )
+            if temp_lead is not None and temp_lead.is_file():
+                return analyze_and_save_vocal_range(
+                    song_dir,
+                    temp_lead,
+                    fallback_audio_path=full_stem,
+                    backing_audio_path=temp_backing,
+                    bpm=bpm,
+                    analysis_source="temp_kara_split",
                 )
-                type(self)._last_log = now
-        return displayed
 
-
-# Patch tqdm globally for audio-separator calls
-tqdm.tqdm = TaskProgressTqdm
-
-
-def _patch_librosa_compat() -> None:
-    """audio-separator still calls librosa.get_duration(filename=...), removed in librosa 1.0."""
-    import inspect
-    import librosa
-
-    if getattr(librosa.get_duration, "_kanta_patched", False):
-        return
-    if "filename" in inspect.signature(librosa.get_duration).parameters:
-        return
-    original = librosa.get_duration
-
-    def get_duration(*args, filename=None, **kwargs):
-        if filename is not None:
-            kwargs.setdefault("path", filename)
-        return original(*args, **kwargs)
-
-    get_duration._kanta_patched = True  # type: ignore[attr-defined]
-    librosa.get_duration = get_duration
-
-
-def _separate(separator: "Separator", input_path: Path, expected: int, temp_dir: Path) -> list[Path]:
-    """Run a separation and return absolute stem paths, failing loudly if nothing was written."""
-    try:
-        names = separator.separate(str(input_path))
-    finally:
-        TaskProgressTqdm.set_task_context(None, 0, 100, "Processing")
-    paths = [
-        Path(n) if Path(n).is_absolute() else temp_dir / n for n in (names or [])
-    ]
-    missing = [p for p in paths if not p.is_file()]
-    if len(paths) < expected or missing:
-        raise RuntimeError(
-            f"Stem separation produced no usable output for {input_path.name} "
-            f"(got {len(paths)} of {expected} files); see the backend log for the cause."
-        )
-    return paths
-
-
-def _separator_input_path(input_path: Path, temp_dir: Path) -> Path:
-    """Normalize formats that librosa/libsndfile cannot reliably decode for separation."""
-    try:
-        probe = subprocess.run(
-            [
-                ffprobe_path(),
-                "-v",
-                "error",
-                "-select_streams",
-                "a:0",
-                "-show_entries",
-                "stream=codec_name",
-                "-of",
-                "json",
-                str(input_path),
-            ],
-            check=True,
-            capture_output=True,
-            text=True,
-            **subprocess_kwargs(),
-        )
-        streams = json.loads(probe.stdout).get("streams", [])
-    except (OSError, subprocess.CalledProcessError, json.JSONDecodeError) as exc:
-        detail = getattr(exc, "stderr", None) or str(exc)
-        raise RuntimeError(f"Could not inspect audio file {input_path.name}: {detail.strip()}") from exc
-
-    codec = streams[0].get("codec_name") if streams else None
-    if not codec:
-        raise RuntimeError(f"No readable audio stream was found in {input_path.name}.")
-
-    suffix = input_path.suffix.casefold()
-    if (
-        (suffix == ".flac" and codec == "flac")
-        or (suffix == ".mp3" and codec == "mp3")
-        or (suffix == ".wav" and codec.startswith("pcm_"))
-    ):
-        return input_path
-
-    normalized = temp_dir / "separator_input.wav"
-    try:
-        run_ffmpeg(
-            [
-                "-v",
-                "error",
-                "-y",
-                "-i",
-                str(input_path),
-                "-map",
-                "0:a:0",
-                "-vn",
-                "-c:a",
-                "pcm_s16le",
-                "-ar",
-                "44100",
-                str(normalized),
-            ],
-            capture_output=True,
-            text=True,
-        )
-    except (OSError, subprocess.CalledProcessError) as exc:
-        detail = getattr(exc, "stderr", None) or str(exc)
-        raise RuntimeError(f"Could not decode audio file {input_path.name}: {detail.strip()}") from exc
-    if not normalized.is_file() or normalized.stat().st_size == 0:
-        raise RuntimeError(f"FFmpeg produced no decoded audio for {input_path.name}.")
-    return normalized
-
-
-def _create_separator(temp_dir: Path) -> "Separator":
-    from audio_separator.separator import Separator
-
-    configure_environment()
-    _patch_librosa_compat()
-    temp_dir.mkdir(parents=True, exist_ok=True)
-    seed_bundled_models(get_model_dir())
-    separator = Separator(
-        model_file_dir=str(get_model_dir()), output_dir=str(temp_dir), output_format="wav"
+    return analyze_and_save_vocal_range(
+        song_dir,
+        full_stem,
+        backing_audio_path=backing_stem,
+        bpm=bpm,
+        analysis_source="full_vocals",
     )
-    _apply_inference_device(separator)
-    return separator
 
 
-def _apply_inference_device(separator: "Separator") -> None:
-    """Override audio-separator's auto-detected device with the configured one."""
-    device = get_inference_device()
-    if device == "cpu":
-        separator.torch_device = separator.torch_device_cpu
-        separator.onnx_execution_provider = ["CPUExecutionProvider"]
-    elif device == "mps" and device_availability().get("mps"):
-        import torch
+def _auto_analyze_key_bpm(song_dir: Path, full_mix_path: Path) -> Optional[float]:
+    """Estimate musical key (Camelot) & BPM from the full original mix; returns BPM if found."""
+    try:
+        meta = analyze_and_save_track_metadata(
+            song_dir,
+            full_mix_path,
+            analyze_musical_key=True,
+            analyze_bpm=True,
+        )
+        bpm_val = meta.get("bpm") if isinstance(meta, dict) else None
+        return float(bpm_val) if isinstance(bpm_val, (int, float)) and bpm_val > 0 else None
+    except Exception as exc:
+        logger.warning("[Separator] Auto Key/BPM analysis skipped for %s: %s", song_dir.name, exc)
+        return None
 
-        separator.torch_device = torch.device("mps")
-        separator.onnx_execution_provider = ["CoreMLExecutionProvider", "CPUExecutionProvider"]
-    elif device == "directml" and device_availability().get("directml"):
-        separator.torch_device = separator.torch_device_cpu
-        separator.onnx_execution_provider = ["DmlExecutionProvider", "CPUExecutionProvider"]
-    elif device == "vulkan" and device_availability().get("vulkan"):
-        import torch
 
-        separator.torch_device = torch.device("vulkan")
-        separator.onnx_execution_provider = ["CPUExecutionProvider"]
+def _auto_analyze_replaygain(song_dir: Path) -> None:
+    """Measure integrated LUFS loudness and write ReplayGain tags across all stems."""
+    try:
+        from app.services.batch_analysis import analyze_replaygain
+
+        analyze_replaygain(song_dir)
+    except Exception as exc:
+        logger.warning("[Separator] Auto ReplayGain tagging skipped for %s: %s", song_dir.name, exc)
+
+
+def _auto_promote_matching_midi(song_dir: Path, raw_artist: str, raw_title: str) -> None:
+    """If a matching standalone MIDI/KAR lives in midi_library_dir, align and promote it into song_dir."""
+    try:
+        promoted = promote_standalone_midi_to_studio(song_dir, raw_artist, raw_title)
+        if promoted:
+            logger.info(
+                "[Separator] Promoted standalone MIDI '%s' into studio folder %s",
+                promoted.get("midi_file"),
+                song_dir,
+            )
+    except Exception as exc:
+        logger.warning("[Separator] Standalone MIDI promotion skipped for %s: %s", song_dir.name, exc)
 
 
 def _prepare_song_directory(
@@ -272,9 +206,9 @@ def _prepare_song_directory(
     title: str,
     temp_song_dir: Path,
 ) -> Path:
-    """Merge into an existing incomplete song folder when present, preserving stems, cover & sidecar."""
     existing = find_song_directory(artist, album, title)
-    if existing and os.access(existing[0], os.W_OK):
+    # Never write separated audio stems into the standalone MIDI folder (MIDI_ROOT_INDEX).
+    if existing and existing[2] != MIDI_ROOT_INDEX and os.access(existing[0], os.W_OK):
         final_song_dir = existing[0]
     else:
         final_song_dir = output_root / artist / album / title
@@ -286,15 +220,14 @@ def _prepare_song_directory(
         existing_cover = final_song_dir / "covers" / "cover.jpg"
         if temp_cover.is_file() and (not existing_cover.is_file() or existing_cover.stat().st_size == 0):
             shutil.copy2(temp_cover, existing_cover)
-        _rmtree_safe(temp_song_dir)
+        rmtree_safe(temp_song_dir)
     else:
         final_song_dir.parent.mkdir(parents=True, exist_ok=True)
-        temp_song_dir.rename(final_song_dir)
+        shutil.move(str(temp_song_dir), str(final_song_dir))
     return final_song_dir
 
 
 def _merge_input_lyrics(input_file_path: Path, song_dir: Path, title: str) -> None:
-    """Compare any uploaded lyrics sidecars against existing lyrics and keep the single best file."""
     lyrics_dir = song_dir / "lyrics"
     lyrics_dir.mkdir(parents=True, exist_ok=True)
     uploaded = [
@@ -311,7 +244,6 @@ def _merge_input_lyrics(input_file_path: Path, song_dir: Path, title: str) -> No
 
 
 def _prune_stale_stem_variants(stems_dir: Path, stem_label: str, keep_path: Path) -> None:
-    """Remove older stems for the same role with a different extension (e.g. .mp3 vs .flac)."""
     suffix_tag = f"({stem_label})".casefold()
     try:
         for existing in stems_dir.iterdir():
@@ -326,19 +258,80 @@ def _prune_stale_stem_variants(stems_dir: Path, stem_label: str, keep_path: Path
         pass
 
 
-def run_basic_pipeline(input_file_path: Path, task_id: Optional[str] = None) -> Path:
-    output_root = output_root_for_input(input_file_path, get_output_dir())
-    ensure_output_root_available(output_root)
-    temp_root = processing_dir(output_root)
-    temp_root.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="basic-", dir=temp_root) as temp:
-        return _run_basic_pipeline(input_file_path, output_root, Path(temp), task_id)
+def _encode_stems_parallel(jobs: list[tuple[Path, Path, str, str, str, Path, Path, Path, str]]) -> None:
+    def _run(job):
+        wav_path, target, artist, album, stem_title, src, cover, stems_dir, label = job
+        convert_and_tag_stem(wav_path, target, artist, album, stem_title, src, cover)
+        _prune_stale_stem_variants(stems_dir, label, target)
+
+    if len(jobs) <= 1:
+        for job in jobs:
+            _run(job)
+        return
+    with ThreadPoolExecutor(max_workers=min(3, len(jobs)), thread_name_prefix="kanta-encode") as pool:
+        list(pool.map(_run, jobs))
 
 
-def _run_basic_pipeline(input_file_path: Path, output_root: Path, temp_dir: Path, task_id: Optional[str]) -> Path:
-    ext = audio_extension()
+def _save_processing_provenance(
+    song_dir: Path,
+    *,
+    mode: str,
+    separation_quality: str,
+    output_quality: str,
+    ext: str,
+    models_used: list[str],
+    source_sample_rate: Optional[int],
+    source_bitrate: Optional[int],
+) -> None:
+    from app.services.library import SIDECAR_NAME
+
+    sidecar_path = song_dir / SIDECAR_NAME
+    try:
+        raw = json.loads(sidecar_path.read_text(encoding="utf-8"))
+        data = raw if isinstance(raw, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        data = {}
+
+    stems_dir = song_dir / "stems"
+    stem_sizes: dict[str, int] = {}
+    if stems_dir.is_dir():
+        for f in sorted(stems_dir.iterdir(), key=lambda p: p.name.casefold()):
+            if f.is_file() and f.suffix.lower() in AUDIO_SUFFIXES:
+                try:
+                    stem_sizes[f.name] = f.stat().st_size
+                except OSError:
+                    pass
+
+    data["processing"] = {
+        "mode": mode,
+        "separation_quality": separation_quality,
+        "output_quality": output_quality,
+        "format": ext.lstrip("."),
+        "models_used": models_used,
+        "inference_device": get_inference_device(),
+        "source_sample_rate": source_sample_rate,
+        "source_bitrate": source_bitrate,
+        "stem_sizes_bytes": stem_sizes,
+        "processed_at": datetime.now(timezone.utc).isoformat(),
+    }
+    try:
+        atomic_write_json(sidecar_path, data, indent=None)
+    except OSError as exc:
+        logger.warning("Could not save processing provenance for %s: %s", song_dir, exc)
+
+
+def _setup_song_assets(
+    input_file_path: Path,
+    output_root: Path,
+    temp_dir: Path,
+    ext: str,
+    task_id: Optional[str],
+    *,
+    master_pct: int = 20,
+) -> dict[str, Any]:
+    set_pipeline_telemetry(task_id, stage="metadata")
     check_cancellation_and_update(task_id, "Extracting audio metadata...", 5)
-    separator_input = _separator_input_path(input_file_path, temp_dir)
+    sep_input = separator_input_path(input_file_path, temp_dir)
     audio_info = read_audio_file(input_file_path)
 
     temp_song_dir = temp_dir / "song"
@@ -349,8 +342,8 @@ def _run_basic_pipeline(input_file_path: Path, output_root: Path, temp_dir: Path
         artist,
         album,
         title,
-        stems_dir,
-        cover_path,
+        _stems_dir,
+        _cover_path,
     ) = extract_metadata_and_setup_dirs(input_file_path, temp_song_dir)
 
     final_song_dir = _prepare_song_directory(output_root, artist, album, title, temp_song_dir)
@@ -358,8 +351,13 @@ def _run_basic_pipeline(input_file_path: Path, output_root: Path, temp_dir: Path
 
     stems_dir = final_song_dir / "stems"
     cover_path = final_song_dir / "covers" / "cover.jpg"
+    if not cover_path.is_file() or cover_path.stat().st_size == 0:
+        set_pipeline_telemetry(task_id, stage="cover_art")
+        check_cancellation_and_update(task_id, "Fetching album cover...", 10)
+        fetch_and_save_cover(final_song_dir, raw_artist, raw_album, raw_title)
 
-    check_cancellation_and_update(task_id, "Fetching lyrics (TTML/LRC)...", 15)
+    set_pipeline_telemetry(task_id, stage="lyrics")
+    check_cancellation_and_update(task_id, "Fetching lyrics (TTML/LRC)...", 14)
     fetch_and_save_lyrics(
         final_song_dir,
         raw_artist,
@@ -369,8 +367,9 @@ def _run_basic_pipeline(input_file_path: Path, output_root: Path, temp_dir: Path
         audio_info.info.length if audio_info and audio_info.info else None,
     )
 
-    check_cancellation_and_update(task_id, "Creating original audio...", 25)
     if get_keep_original():
+        set_pipeline_telemetry(task_id, stage="encoding_original")
+        check_cancellation_and_update(task_id, "Creating original audio...", master_pct)
         master_target = final_song_dir / f"{title}{ext}"
         if not master_target.is_file():
             create_compressed_original_with_cover(
@@ -382,204 +381,475 @@ def _run_basic_pipeline(input_file_path: Path, output_root: Path, temp_dir: Path
                 raw_title,
             )
 
-    separator: Optional["Separator"] = None
+    return {
+        "separator_input": sep_input,
+        "audio_info": audio_info,
+        "raw_artist": raw_artist,
+        "raw_album": raw_album,
+        "raw_title": raw_title,
+        "artist": artist,
+        "album": album,
+        "title": title,
+        "final_song_dir": final_song_dir,
+        "stems_dir": stems_dir,
+        "cover_path": cover_path,
+    }
+
+
+def _run_primary_separation(
+    separator_input: Path,
+    temp_dir: Path,
+    *,
+    device: str,
+    separation_quality: str,
+    task_id: Optional[str],
+    start_pct: int,
+    end_pct: int,
+    label_prefix: str = "Separating",
+) -> tuple[Path, Path, list[str]]:
+    """Run primary Vocals/Instrumental separation (single model or Dual-ONNX)."""
+    plan = resolve_primary_separation(device, separation_quality)
+
+    if plan["kind"] == "dual_onnx":
+        mid_pct = start_pct + (end_pct - start_pct) // 2
+        voc_model = str(plan["vocal_model"])
+        inst_model = str(plan["inst_model"])
+        voc_dir = temp_dir / "pass_vocals"
+        inst_dir = temp_dir / "pass_inst"
+
+        try:
+            TaskProgressTqdm.set_task_context(
+                task_id, start_pct, mid_pct, f"{label_prefix} vocals ({separation_quality.title()})"
+            )
+            voc_sep = acquire_warm_separator(voc_dir, separation_quality, voc_model, task_id=task_id)
+            voc_files = separate_files(voc_sep, separator_input, 2, voc_dir)
+            voc_inst_discard = pick_stem(voc_files, ("(instrumental)", "(no vocals)", "(other)"), 0)
+            vocal_raw = pick_stem(voc_files, ("(vocals)",), 1, exclude=voc_inst_discard)
+            if voc_inst_discard != vocal_raw:
+                voc_inst_discard.unlink(missing_ok=True)
+
+            TaskProgressTqdm.set_task_context(
+                task_id, mid_pct, end_pct, f"{label_prefix} instrumental ({separation_quality.title()})"
+            )
+            inst_sep = acquire_warm_separator(inst_dir, separation_quality, inst_model, task_id=task_id)
+            inst_files = separate_files(inst_sep, separator_input, 2, inst_dir)
+            inst_raw = pick_stem(inst_files, ("(instrumental)", "(no vocals)", "(other)"), 0)
+            inst_voc_discard = pick_stem(inst_files, ("(vocals)",), 1, exclude=inst_raw)
+            if inst_voc_discard != inst_raw:
+                inst_voc_discard.unlink(missing_ok=True)
+        except Exception:
+            flush_separator_cache()
+            raise
+
+        return inst_raw, vocal_raw, [voc_model, inst_model]
+
+    model_name = str(plan["vocal_model"])
+    pass_dir = temp_dir / "pass_primary"
     try:
-        TaskProgressTqdm.set_task_context(task_id, 25, 80, "BS-RoFormer Separating")
-        separator = _create_separator(temp_dir)
-        separator.load_model("model_bs_roformer_ep_317_sdr_12.9755.ckpt")
-        pass1_files = _separate(separator, separator_input, 2, temp_dir)
-    finally:
-        _release_separator_memory(separator)
-        separator = None
+        TaskProgressTqdm.set_task_context(
+            task_id, start_pct, end_pct, f"{label_prefix} ({separation_quality.title()})"
+        )
+        sep = acquire_warm_separator(pass_dir, separation_quality, model_name, task_id=task_id)
+        pass_files = separate_files(sep, separator_input, 2, pass_dir)
+    except Exception:
+        flush_separator_cache()
+        raise
 
-    check_cancellation_and_update(task_id, "Converting stems...", 85)
+    inst_raw = pick_stem(pass_files, ("(instrumental)", "(no vocals)", "(other)"), 0)
+    vocal_raw = pick_stem(pass_files, ("(vocals)",), 1, exclude=inst_raw)
+    return inst_raw, vocal_raw, [model_name]
+
+
+# ---------------------------------------------------------------------------
+# Pipeline 1: Basic (2 stems — Instrumental + Vocals)
+# ---------------------------------------------------------------------------
+
+def run_basic_pipeline(input_file_path: Path, task_id: Optional[str] = None) -> Path:
+    output_root = output_root_for_input(input_file_path, get_output_dir())
+    ensure_output_root_available(output_root)
+    temp_root = processing_dir(output_root)
+    temp_root.mkdir(parents=True, exist_ok=True)
+    with mark_separation_active(task_id=task_id):
+        with tempfile.TemporaryDirectory(prefix="basic-", dir=temp_root) as temp:
+            return _run_basic_pipeline(input_file_path, output_root, Path(temp), task_id)
+
+
+def _run_basic_pipeline(input_file_path: Path, output_root: Path, temp_dir: Path, task_id: Optional[str]) -> Path:
+    device = get_inference_device()
+    output_quality = get_output_quality()
+    separation_quality = get_separation_quality()
+    karaoke_model = resolve_karaoke_split_model(device, separation_quality)
+    do_lead_split = get_analysis_karaoke_split()
+    tuning = resolve_runtime_tuning(device, separation_quality)
+    ext = audio_extension(output_quality)
+
+    set_pipeline_telemetry(
+        task_id,
+        mode="basic",
+        separation_quality=separation_quality,
+        output_quality=output_quality,
+        device=device,
+        pass_index=1,
+        pass_total=1,
+    )
+
+    ctx = _setup_song_assets(input_file_path, output_root, temp_dir, ext, task_id, master_pct=20)
+    final_song_dir: Path = ctx["final_song_dir"]
+    stems_dir: Path = ctx["stems_dir"]
+    cover_path: Path = ctx["cover_path"]
+    raw_artist, raw_album, raw_title, title = ctx["raw_artist"], ctx["raw_album"], ctx["raw_title"], ctx["title"]
+    audio_info = ctx["audio_info"]
+
+    inst_raw, vocal_raw, models_used = _run_primary_separation(
+        ctx["separator_input"],
+        temp_dir,
+        device=device,
+        separation_quality=separation_quality,
+        task_id=task_id,
+        start_pct=22,
+        end_pct=74,
+    )
+
+    if do_lead_split and tuning["low_vram"]:
+        flush_separator_cache()
+
+    vocal_analysis_wav: Optional[Path] = None
+    if do_lead_split:
+        vocal_analysis_wav = temp_dir / "vocal_for_analysis.wav"
+        shutil.copy2(vocal_raw, vocal_analysis_wav)
+
+    set_pipeline_telemetry(task_id, stage="encoding_stems", chunk_current=0, chunk_total=0, eta_seconds=0)
+    check_cancellation_and_update(task_id, "Encoding stems...", 76)
     inst_stem_path = stems_dir / f"{title} (Instrumental){ext}"
-    convert_and_tag_stem(
-        pass1_files[0],
-        inst_stem_path,
-        raw_artist,
-        raw_album,
-        f"{raw_title} (Instrumental)",
-        input_file_path,
-        cover_path,
-    )
-    _prune_stale_stem_variants(stems_dir, "Instrumental", inst_stem_path)
-
     vocal_stem_path = stems_dir / f"{title} (Vocals){ext}"
-    convert_and_tag_stem(
-        pass1_files[1],
-        vocal_stem_path,
-        raw_artist,
-        raw_album,
-        f"{raw_title} (Vocals)",
-        input_file_path,
-        cover_path,
+    _encode_stems_parallel([
+        (inst_raw, inst_stem_path, raw_artist, raw_album, f"{raw_title} (Instrumental)", input_file_path, cover_path, stems_dir, "Instrumental"),
+        (vocal_raw, vocal_stem_path, raw_artist, raw_album, f"{raw_title} (Vocals)", input_file_path, cover_path, stems_dir, "Vocals"),
+    ])
+
+    set_pipeline_telemetry(task_id, stage="analyzing_vocals")
+    check_cancellation_and_update(task_id, "Analyzing key, BPM & loudness...", 80)
+    detected_bpm = _auto_analyze_key_bpm(final_song_dir, ctx["separator_input"])
+    _auto_analyze_replaygain(final_song_dir)
+
+    if do_lead_split and vocal_analysis_wav is not None and vocal_analysis_wav.is_file():
+        check_cancellation_and_update(task_id, "Analyzing lead vocals & FX...", 85)
+        split_dir = temp_dir / "lead_split"
+        lead_raw, backing_raw = separate_lead_backing_temp(
+            vocal_analysis_wav, split_dir, task_id=task_id, start_pct=85, end_pct=93
+        )
+        if lead_raw is not None and lead_raw.is_file():
+            models_used.append(f"{karaoke_model} (analysis)")
+            analyze_and_save_vocal_range(
+                final_song_dir,
+                lead_raw,
+                fallback_audio_path=vocal_analysis_wav,
+                backing_audio_path=backing_raw,
+                bpm=detected_bpm,
+                analysis_source="temp_kara_split",
+            )
+        else:
+            analyze_and_save_vocal_range(
+                final_song_dir, vocal_stem_path, bpm=detected_bpm, analysis_source="full_vocals"
+            )
+    else:
+        check_cancellation_and_update(task_id, "Analyzing vocals & FX...", 88)
+        analyze_and_save_vocal_range(
+            final_song_dir, vocal_stem_path, bpm=detected_bpm, analysis_source="full_vocals"
+        )
+
+    _auto_promote_matching_midi(final_song_dir, raw_artist, raw_title)
+
+    _save_processing_provenance(
+        final_song_dir,
+        mode="basic",
+        separation_quality=separation_quality,
+        output_quality=output_quality,
+        ext=ext,
+        models_used=models_used,
+        source_sample_rate=getattr(audio_info.info, "sample_rate", None) if audio_info and audio_info.info else None,
+        source_bitrate=getattr(audio_info.info, "bitrate", None) if audio_info and audio_info.info else None,
     )
-    _prune_stale_stem_variants(stems_dir, "Vocals", vocal_stem_path)
 
-    analyze_and_save_vocal_range(final_song_dir, vocal_stem_path)
-
-    check_cancellation_and_update(task_id, "Finalizing...", 95)
+    set_pipeline_telemetry(task_id, stage="finalizing")
+    check_cancellation_and_update(task_id, "Finalizing...", 97)
     return final_song_dir
 
+
+# ---------------------------------------------------------------------------
+# Pipeline 2: Karaoke (Instrumental + Vocals + Lead Vocals + Backing Vocals; no Demucs)
+# ---------------------------------------------------------------------------
+
+def run_karaoke_3stem_pipeline(input_file_path: Path, task_id: Optional[str] = None) -> Path:
+    output_root = output_root_for_input(input_file_path, get_output_dir())
+    ensure_output_root_available(output_root)
+    temp_root = processing_dir(output_root)
+    temp_root.mkdir(parents=True, exist_ok=True)
+    with mark_separation_active(task_id=task_id):
+        with tempfile.TemporaryDirectory(prefix="kara3-", dir=temp_root) as temp:
+            return _run_karaoke_3stem_pipeline(input_file_path, output_root, Path(temp), task_id)
+
+
+def _run_karaoke_3stem_pipeline(
+    input_file_path: Path,
+    output_root: Path,
+    temp_dir: Path,
+    task_id: Optional[str],
+) -> Path:
+    device = get_inference_device()
+    output_quality = get_output_quality()
+    separation_quality = get_separation_quality()
+    karaoke_model = resolve_karaoke_split_model(device, separation_quality)
+    tuning = resolve_runtime_tuning(device, separation_quality)
+    ext = audio_extension(output_quality)
+
+    set_pipeline_telemetry(
+        task_id,
+        mode="karaoke",
+        separation_quality=separation_quality,
+        output_quality=output_quality,
+        device=device,
+        pass_index=1,
+        pass_total=2,
+    )
+
+    ctx = _setup_song_assets(input_file_path, output_root, temp_dir, ext, task_id, master_pct=18)
+    final_song_dir: Path = ctx["final_song_dir"]
+    stems_dir: Path = ctx["stems_dir"]
+    cover_path: Path = ctx["cover_path"]
+    raw_artist, raw_album, raw_title, title = ctx["raw_artist"], ctx["raw_album"], ctx["raw_title"], ctx["title"]
+    audio_info = ctx["audio_info"]
+
+    inst_raw, vocal_raw, models_used = _run_primary_separation(
+        ctx["separator_input"],
+        temp_dir,
+        device=device,
+        separation_quality=separation_quality,
+        task_id=task_id,
+        start_pct=20,
+        end_pct=64,
+        label_prefix="Pass 1/2",
+    )
+
+    vocal_pass2_input = temp_dir / "vocal_pass2.wav"
+    shutil.copy2(vocal_raw, vocal_pass2_input)
+
+    if tuning["low_vram"]:
+        flush_separator_cache()
+
+    pass2_dir = temp_dir / "pass_karaoke"
+    set_pipeline_telemetry(task_id, pass_index=2, pass_total=2)
+    try:
+        TaskProgressTqdm.set_task_context(task_id, 64, 82, "Pass 2/2 (Lead & Backing)")
+        kara_sep = acquire_warm_separator(
+            pass2_dir,
+            "fast" if karaoke_model == KARAOKE_MDX_MODEL else separation_quality,
+            karaoke_model,
+            force_fp32=(karaoke_model == KARAOKE_MDX_MODEL),
+            task_id=task_id,
+        )
+        pass2_files = separate_files(kara_sep, vocal_pass2_input, 2, pass2_dir)
+    except Exception:
+        flush_separator_cache()
+        raise
+
+    backing_raw = pick_stem(pass2_files, _KARAOKE_BACKING_TOKENS, 0)
+    lead_raw = pick_stem(pass2_files, _KARAOKE_LEAD_TOKENS, 1, exclude=backing_raw)
+    models_used.append(karaoke_model)
+
+    set_pipeline_telemetry(task_id, stage="encoding_stems", chunk_current=0, chunk_total=0, eta_seconds=0)
+    check_cancellation_and_update(task_id, "Encoding karaoke stems...", 84)
+    inst_stem_path = stems_dir / f"{title} (Instrumental){ext}"
+    vocal_stem_path = stems_dir / f"{title} (Vocals){ext}"
+    lead_stem_path = stems_dir / f"{title} (Lead Vocals){ext}"
+    backing_stem_path = stems_dir / f"{title} (Backing Vocals){ext}"
+
+    _encode_stems_parallel([
+        (inst_raw, inst_stem_path, raw_artist, raw_album, f"{raw_title} (Instrumental)", input_file_path, cover_path, stems_dir, "Instrumental"),
+        (vocal_raw, vocal_stem_path, raw_artist, raw_album, f"{raw_title} (Vocals)", input_file_path, cover_path, stems_dir, "Vocals"),
+        (lead_raw, lead_stem_path, raw_artist, raw_album, f"{raw_title} (Lead Vocals)", input_file_path, cover_path, stems_dir, "Lead Vocals"),
+        (backing_raw, backing_stem_path, raw_artist, raw_album, f"{raw_title} (Backing Vocals)", input_file_path, cover_path, stems_dir, "Backing Vocals"),
+    ])
+
+    set_pipeline_telemetry(task_id, stage="analyzing_vocals")
+    check_cancellation_and_update(task_id, "Analyzing key, BPM & loudness...", 89)
+    detected_bpm = _auto_analyze_key_bpm(final_song_dir, ctx["separator_input"])
+    _auto_analyze_replaygain(final_song_dir)
+
+    check_cancellation_and_update(task_id, "Analyzing lead vocals & FX...", 93)
+    analyze_and_save_vocal_range(
+        final_song_dir,
+        lead_stem_path,
+        fallback_audio_path=vocal_stem_path,
+        backing_audio_path=backing_stem_path,
+        bpm=detected_bpm,
+        analysis_source="lead_stem",
+    )
+
+    _auto_promote_matching_midi(final_song_dir, raw_artist, raw_title)
+
+    _save_processing_provenance(
+        final_song_dir,
+        mode="karaoke",
+        separation_quality=separation_quality,
+        output_quality=output_quality,
+        ext=ext,
+        models_used=models_used,
+        source_sample_rate=getattr(audio_info.info, "sample_rate", None) if audio_info and audio_info.info else None,
+        source_bitrate=getattr(audio_info.info, "bitrate", None) if audio_info and audio_info.info else None,
+    )
+
+    set_pipeline_telemetry(task_id, stage="finalizing")
+    check_cancellation_and_update(task_id, "Finalizing...", 98)
+    return final_song_dir
+
+
+# ---------------------------------------------------------------------------
+# Pipeline 3: Full (Vocals + Lead/Backing + Demucs multi-instrument stems)
+# ---------------------------------------------------------------------------
 
 def run_karaoke_pipeline(input_file_path: Path, task_id: Optional[str] = None) -> Path:
     output_root = output_root_for_input(input_file_path, get_output_dir())
     ensure_output_root_available(output_root)
     temp_root = processing_dir(output_root)
     temp_root.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="karaoke-", dir=temp_root) as temp:
-        return _run_karaoke_pipeline(input_file_path, output_root, Path(temp), task_id)
+    with mark_separation_active(task_id=task_id):
+        with tempfile.TemporaryDirectory(prefix="karaoke-", dir=temp_root) as temp:
+            return _run_karaoke_pipeline(input_file_path, output_root, Path(temp), task_id)
 
 
 def _run_karaoke_pipeline(input_file_path: Path, output_root: Path, temp_dir: Path, task_id: Optional[str]) -> Path:
-    ext = audio_extension()
-    check_cancellation_and_update(task_id, "Extracting metadata...", 5)
-    separator_input = _separator_input_path(input_file_path, temp_dir)
-    audio_info = read_audio_file(input_file_path)
+    flush_separator_cache()
+    device = get_inference_device()
+    output_quality = get_output_quality()
+    separation_quality = get_separation_quality()
+    karaoke_model = resolve_karaoke_split_model(device, separation_quality)
+    demucs_model = resolve_demucs_model(separation_quality)
+    ext = audio_extension(output_quality)
 
-    temp_song_dir = temp_dir / "song"
-    (
-        raw_artist,
-        raw_album,
-        raw_title,
-        artist,
-        album,
-        title,
-        stems_dir,
-        cover_path,
-    ) = extract_metadata_and_setup_dirs(input_file_path, temp_song_dir)
-
-    final_song_dir = _prepare_song_directory(output_root, artist, album, title, temp_song_dir)
-    _merge_input_lyrics(input_file_path, final_song_dir, title)
-
-    stems_dir = final_song_dir / "stems"
-    cover_path = final_song_dir / "covers" / "cover.jpg"
-
-    check_cancellation_and_update(task_id, "Fetching lyrics...", 10)
-    fetch_and_save_lyrics(
-        final_song_dir,
-        raw_artist,
-        raw_album,
-        raw_title,
-        title,
-        audio_info.info.length if audio_info and audio_info.info else None,
+    set_pipeline_telemetry(
+        task_id,
+        mode="full",
+        separation_quality=separation_quality,
+        output_quality=output_quality,
+        device=device,
+        pass_index=1,
+        pass_total=3,
     )
 
-    check_cancellation_and_update(task_id, "Creating master original...", 15)
-    if get_keep_original():
-        master_target = final_song_dir / f"{title}{ext}"
-        if not master_target.is_file():
-            create_compressed_original_with_cover(
-                input_file_path,
-                master_target,
-                cover_path,
-                raw_artist,
-                raw_album,
-                raw_title,
-            )
+    ctx = _setup_song_assets(input_file_path, output_root, temp_dir, ext, task_id, master_pct=15)
+    final_song_dir: Path = ctx["final_song_dir"]
+    stems_dir: Path = ctx["stems_dir"]
+    cover_path: Path = ctx["cover_path"]
+    raw_artist, raw_album, raw_title, title = ctx["raw_artist"], ctx["raw_album"], ctx["raw_title"], ctx["title"]
+    audio_info = ctx["audio_info"]
+
+    inst_raw, vocal_raw, models_used = _run_primary_separation(
+        ctx["separator_input"],
+        temp_dir,
+        device=device,
+        separation_quality=separation_quality,
+        task_id=task_id,
+        start_pct=16,
+        end_pct=42,
+        label_prefix="Pass 1/3",
+    )
+    flush_separator_cache()
+
+    vocal_pass2_input = temp_dir / "vocal_temp.wav"
+    shutil.copy2(vocal_raw, vocal_pass2_input)
+
+    inst_stem_path = stems_dir / f"{title} (Instrumental){ext}"
+    vocal_stem_path = stems_dir / f"{title} (Vocals){ext}"
+    _encode_stems_parallel([
+        (inst_raw, inst_stem_path, raw_artist, raw_album, f"{raw_title} (Instrumental)", input_file_path, cover_path, stems_dir, "Instrumental"),
+        (vocal_raw, vocal_stem_path, raw_artist, raw_album, f"{raw_title} (Vocals)", input_file_path, cover_path, stems_dir, "Vocals"),
+    ])
 
     separator: Optional["Separator"] = None
     try:
-        separator = _create_separator(temp_dir)
-
-        # Pass 1: BS-RoFormer (15% -> 40%)
-        TaskProgressTqdm.set_task_context(task_id, 15, 40, "Pass 1/3 (BS-RoFormer)")
-        separator.load_model("model_bs_roformer_ep_317_sdr_12.9755.ckpt")
-        pass1_files = _separate(separator, separator_input, 2, temp_dir)
-        _release_separator_memory(separator)
-
-        vocal_pass2_input = temp_dir / "vocal_temp.wav"
-        shutil.copy(pass1_files[1], vocal_pass2_input)
-
-        inst_stem_path = stems_dir / f"{title} (Instrumental){ext}"
-        convert_and_tag_stem(
-            pass1_files[0],
-            inst_stem_path,
-            raw_artist,
-            raw_album,
-            f"{raw_title} (Instrumental)",
-            input_file_path,
-            cover_path,
+        # Pass 2: Lead/Backing split
+        pass2_dir = temp_dir / "pass2_kara"
+        set_pipeline_telemetry(task_id, pass_index=2, pass_total=3, stage="loading_model", active_model=karaoke_model)
+        is_kara_onnx = karaoke_model.casefold().endswith(".onnx")
+        separator = create_separator(
+            pass2_dir,
+            "fast" if is_kara_onnx else separation_quality,
+            force_fp32=is_kara_onnx,
+            mdx_overlap_override=(0.5 if is_kara_onnx else None),
         )
-        _prune_stale_stem_variants(stems_dir, "Instrumental", inst_stem_path)
-
-        vocal_stem_path = stems_dir / f"{title} (Vocals){ext}"
-        convert_and_tag_stem(
-            pass1_files[1],
-            vocal_stem_path,
-            raw_artist,
-            raw_album,
-            f"{raw_title} (Vocals)",
-            input_file_path,
-            cover_path,
-        )
-        _prune_stale_stem_variants(stems_dir, "Vocals", vocal_stem_path)
-
-        # Pass 2: Lead/Backing Vocals (40% -> 65%)
-        TaskProgressTqdm.set_task_context(task_id, 40, 65, "Pass 2/3 (Karaoke Split)")
-        separator.load_model("mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt")
-        pass2_files = _separate(separator, vocal_pass2_input, 2, temp_dir)
+        TaskProgressTqdm.set_task_context(task_id, 44, 64, "Pass 2/3 (Karaoke Split)")
+        separator.load_model(karaoke_model)
+        log_loaded_model(separator, karaoke_model, separation_quality, task_id=task_id)
+        pass2_files = separate_files(separator, vocal_pass2_input, 2, pass2_dir)
         _release_separator_memory(separator)
+        models_used.append(karaoke_model)
+
+        backing_raw = pick_stem(pass2_files, _KARAOKE_BACKING_TOKENS, 0)
+        lead_raw = pick_stem(pass2_files, _KARAOKE_LEAD_TOKENS, 1, exclude=backing_raw)
 
         lead_vocal_stem_path = stems_dir / f"{title} (Lead Vocals){ext}"
-        convert_and_tag_stem(
-            pass2_files[1],
-            lead_vocal_stem_path,
-            raw_artist,
-            raw_album,
-            f"{raw_title} (Lead Vocals)",
-            input_file_path,
-            cover_path,
-        )
-        _prune_stale_stem_variants(stems_dir, "Lead Vocals", lead_vocal_stem_path)
-
         backing_vocal_stem_path = stems_dir / f"{title} (Backing Vocals){ext}"
-        convert_and_tag_stem(
-            pass2_files[0],
-            backing_vocal_stem_path,
-            raw_artist,
-            raw_album,
-            f"{raw_title} (Backing Vocals)",
-            input_file_path,
-            cover_path,
-        )
-        _prune_stale_stem_variants(stems_dir, "Backing Vocals", backing_vocal_stem_path)
+        _encode_stems_parallel([
+            (lead_raw, lead_vocal_stem_path, raw_artist, raw_album, f"{raw_title} (Lead Vocals)", input_file_path, cover_path, stems_dir, "Lead Vocals"),
+            (backing_raw, backing_vocal_stem_path, raw_artist, raw_album, f"{raw_title} (Backing Vocals)", input_file_path, cover_path, stems_dir, "Backing Vocals"),
+        ])
 
-        # Prefer Lead Vocals for monophonic accuracy, falling back to full Vocals if sparse or duet-split.
+        set_pipeline_telemetry(task_id, stage="analyzing_vocals")
+        detected_bpm = _auto_analyze_key_bpm(final_song_dir, ctx["separator_input"])
         analyze_and_save_vocal_range(
             final_song_dir,
             lead_vocal_stem_path,
             fallback_audio_path=vocal_stem_path,
+            backing_audio_path=backing_vocal_stem_path,
+            bpm=detected_bpm,
+            analysis_source="lead_stem",
         )
-        if vocal_pass2_input.exists():
-            vocal_pass2_input.unlink()
+        vocal_pass2_input.unlink(missing_ok=True)
 
-        # Pass 3: Multi-Instruments (65% -> 90%)
-        TaskProgressTqdm.set_task_context(task_id, 65, 90, "Pass 3/3 (Demucs 6s)")
-        separator.load_model("htdemucs_6s.yaml")
-        pass3_files = _separate(separator, separator_input, 1, temp_dir)
+        # Pass 3: Multi-Instrument Demucs
+        pass3_dir = temp_dir / "pass3_demucs"
+        set_pipeline_telemetry(task_id, pass_index=3, pass_total=3, stage="loading_model", active_model=demucs_model)
+        separator = create_separator(pass3_dir, separation_quality)
+        TaskProgressTqdm.set_task_context(task_id, 66, 88, f"Pass 3/3 ({demucs_model.replace('.yaml', '')})")
+        separator.load_model(demucs_model)
+        log_loaded_model(separator, demucs_model, separation_quality, task_id=task_id)
+        pass3_files = separate_files(separator, ctx["separator_input"], 1, pass3_dir)
+        models_used.append(demucs_model)
     finally:
         _release_separator_memory(separator)
         separator = None
 
+    set_pipeline_telemetry(task_id, stage="encoding_stems", chunk_current=0, chunk_total=0, eta_seconds=0)
+    instrument_jobs = []
     for wav_file in pass3_files:
         stem_type = wav_file.name.split("_(")[-1].split(")")[0].title()
         if stem_type.lower() in ["vocals", "instrumental"]:
-            if wav_file.exists():
-                wav_file.unlink()
+            wav_file.unlink(missing_ok=True)
             continue
         stem_target = stems_dir / f"{title} ({stem_type}){ext}"
-        convert_and_tag_stem(
-            wav_file,
-            stem_target,
-            raw_artist,
-            raw_album,
-            f"{raw_title} ({stem_type})",
-            input_file_path,
-            cover_path,
-        )
-        _prune_stale_stem_variants(stems_dir, stem_type, stem_target)
+        instrument_jobs.append((
+            wav_file, stem_target, raw_artist, raw_album,
+            f"{raw_title} ({stem_type})", input_file_path, cover_path, stems_dir, stem_type,
+        ))
+    _encode_stems_parallel(instrument_jobs)
 
-    check_cancellation_and_update(task_id, "Finalizing files...", 95)
+    check_cancellation_and_update(task_id, "Measuring ReplayGain loudness...", 93)
+    _auto_analyze_replaygain(final_song_dir)
+
+    _auto_promote_matching_midi(final_song_dir, raw_artist, raw_title)
+
+    _save_processing_provenance(
+        final_song_dir,
+        mode="full",
+        separation_quality=separation_quality,
+        output_quality=output_quality,
+        ext=ext,
+        models_used=models_used,
+        source_sample_rate=getattr(audio_info.info, "sample_rate", None) if audio_info and audio_info.info else None,
+        source_bitrate=getattr(audio_info.info, "bitrate", None) if audio_info and audio_info.info else None,
+    )
+
+    set_pipeline_telemetry(task_id, stage="finalizing")
+    check_cancellation_and_update(task_id, "Finalizing files...", 97)
     return final_song_dir

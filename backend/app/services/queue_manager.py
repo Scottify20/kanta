@@ -10,12 +10,17 @@ from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.services import library
+from app.services import assets, library
 from app.services.lyrics import lyrics_file_quality_score
 from app.services.paths import DATA_DIR
 from app.services.fsutil import atomic_write_json
 from app.services.settings import get_output_mode
-from app.services.separator import run_basic_pipeline, run_karaoke_pipeline
+from app.services.separator import (
+    flush_separator_cache,
+    run_basic_pipeline,
+    run_karaoke_3stem_pipeline,
+    run_karaoke_pipeline,
+)
 from app.tasks import (
     TaskCancelledException,
     clear_task_control,
@@ -65,6 +70,8 @@ class QueueManager:
         self.karaoke_queue: List[QueueItem] = []
         self.current_task: Optional[QueueItem] = None
         self.processing_paused = False
+        self._completed_seq = 0
+        self._last_completed: Optional[Dict[str, str]] = None
         self._lock = asyncio.Lock()
         self._wake_event = asyncio.Event()
         self._pipeline_lock = asyncio.Lock()
@@ -110,7 +117,6 @@ class QueueManager:
 
     @staticmethod
     def _upgrade_queued_lyrics_sidecar(existing: QueueItem, incoming: QueueItem) -> None:
-        """If a duplicate upload brings higher-quality lyrics than the queued copy, keep the better one."""
         existing_input = Path(existing.file_path)
         incoming_input = Path(incoming.file_path)
         incoming_sidecars = [
@@ -343,6 +349,7 @@ class QueueManager:
             tasks_db[task_id].update(
                 {"status": "paused", "pause_requested": True, "step": "Paused."}
             )
+            self._sort_pending_items()
             self._save_state()
             return item
 
@@ -358,6 +365,7 @@ class QueueManager:
                 tasks_db[task_id].update(
                     {"status": "paused", "pause_requested": True, "step": "Queue paused."}
                 )
+                self._sort_pending_items()
                 self._save_state()
                 return item
             set_task_paused(task_id, False)
@@ -384,6 +392,7 @@ class QueueManager:
                 tasks_db[task_id].update(
                     {"status": "paused", "pause_requested": True, "step": "Paused."}
                 )
+            self._sort_pending_items()
             self._save_state()
 
     async def resume_all(self) -> None:
@@ -395,25 +404,39 @@ class QueueManager:
                 tasks_db[task_id].update(
                     {"status": "processing", "pause_requested": False, "step": "Resuming..."}
                 )
+            self._sort_pending_items()
             self._save_state()
             self._wake_event.set()
 
     def _release_pause_if_idle(self) -> None:
-        # A global pause is meaningless once nothing is left to process.
         active = {"pending", "processing", "paused", "cancelling"}
         if self.processing_paused and not any(item.status in active for item in self.queue):
             self.processing_paused = False
 
     async def reorder_processing(self, task_ids: List[str]) -> None:
         async with self._lock:
-            pending = {item.task_id: item for item in self.queue if item.status == "pending"}
+            reorderable = {
+                item.task_id: item
+                for item in self.queue
+                if item.status in {"pending", "paused"}
+                or (
+                    item.status == "processing"
+                    and tasks_db.get(item.task_id, {}).get("status") == "paused"
+                )
+            }
             counters: Dict[QueuePriority, int] = {}
+            seen: set[str] = set()
             for task_id in task_ids:
-                item = pending.get(task_id)
-                if item is None:
+                item = reorderable.get(task_id)
+                if item is None or task_id in seen:
                     continue
+                seen.add(task_id)
                 item.position = counters.get(item.priority, 0)
                 counters[item.priority] = item.position + 1
+            for item in self.queue:
+                if item.task_id in reorderable and item.task_id not in seen:
+                    item.position = counters.get(item.priority, 0)
+                    counters[item.priority] = item.position + 1
             self._sort_pending_items()
             self._save_state()
             self._notify()
@@ -440,6 +463,8 @@ class QueueManager:
                 "processing_queue": processing,
                 "current_task": current,
                 "processing_paused": self.processing_paused,
+                "completed_seq": self._completed_seq,
+                "last_completed": self._last_completed,
             }
 
     async def run_exclusive(self, pipeline: Any, input_path: Path, task_id: str) -> Path:
@@ -466,6 +491,8 @@ class QueueManager:
                     tasks_db[item.task_id].update(
                         {"status": "processing", "step": "Starting..."}
                     )
+                    self._sort_pending_items()
+                    self._notify()
 
                 await self._run_item(item)
 
@@ -473,32 +500,75 @@ class QueueManager:
                     self.current_task = None
                     self._notify()
 
+            # Processing queue is now idle: free warm GPU model weights.
+            if not self._stopping and not self.processing_paused:
+                await asyncio.to_thread(flush_separator_cache)
+
+    @staticmethod
+    def _select_pipeline():
+        """Route to Basic, Karaoke (Lead+Backing), or Full pipeline."""
+        mode = get_output_mode()
+        if mode == "full":
+            if assets.has_full_models():
+                return run_karaoke_pipeline
+            logger.warning(
+                "Full separation mode is enabled, but full models are missing (%s); falling back to karaoke mode.",
+                ", ".join(assets.missing_files(True)),
+            )
+            return run_karaoke_3stem_pipeline
+        if mode == "karaoke":
+            return run_karaoke_3stem_pipeline
+        return run_basic_pipeline
+
     async def _run_item(self, item: QueueItem) -> None:
         try:
             if item.source_type == "processed":
                 return
-            pipeline = (
-                run_karaoke_pipeline
-                if item.priority == QueuePriority.KARAOKE and get_output_mode() == "full"
-                else run_basic_pipeline
-            )
+            pipeline = self._select_pipeline()
             self._save_state()
             output_dir = await self.run_exclusive(
                 pipeline, Path(item.file_path), item.task_id
             )
-            item.output_dir = str(output_dir.resolve())
+            resolved_dir = str(output_dir.resolve())
+            item.output_dir = resolved_dir
             library.invalidate(output_dir)
             item.status = "completed"
             item.progress = 100
             item.step = "Completed."
+            item.error = None
             tasks_db[item.task_id].update(
                 {
-                    "status": item.status,
-                    "progress": item.progress,
-                    "step": item.step,
-                    "output_dir": item.output_dir,
+                    "status": "completed",
+                    "progress": 100,
+                    "step": "Completed.",
+                    "output_dir": resolved_dir,
+                    "error": None,
                 }
             )
+            async with self._lock:
+                for k_item in self.karaoke_queue:
+                    if k_item.task_id == item.task_id or self._same_song(k_item, item):
+                        k_item.status = "completed"
+                        k_item.progress = 100
+                        k_item.step = "Completed."
+                        k_item.output_dir = resolved_dir
+                        k_item.error = None
+                        if k_item.task_id in tasks_db:
+                            tasks_db[k_item.task_id].update(
+                                {
+                                    "status": "completed",
+                                    "progress": 100,
+                                    "step": "Completed.",
+                                    "output_dir": resolved_dir,
+                                    "error": None,
+                                }
+                            )
+                self._completed_seq += 1
+                self._last_completed = {
+                    "task_id": item.task_id,
+                    "title": item.raw_title or item.title,
+                    "artist": item.raw_artist or item.artist,
+                }
         except TaskCancelledException as exc:
             item.status = "cancelled"
             item.step = "Cancelled by user."
@@ -520,18 +590,31 @@ class QueueManager:
                 self._delete_input(item)
             self._save_state()
 
+    def _is_actively_running(self, item: QueueItem) -> bool:
+        if item.status not in {"processing", "cancelling"}:
+            return False
+        live_status = tasks_db.get(item.task_id, {}).get("status")
+        return live_status != "paused"
+
     def _next_pending_item(self) -> Optional[QueueItem]:
         self._sort_pending_items()
         return next((item for item in self.queue if item.status == "pending"), None)
 
     def _sort_pending_items(self) -> None:
-        self.queue.sort(key=lambda item: (item.priority, item.position, item.created_at))
+        self.queue.sort(
+            key=lambda item: (
+                0 if self._is_actively_running(item) else 1,
+                item.priority,
+                item.position,
+                item.created_at,
+            )
+        )
 
     def _next_position(self, priority: QueuePriority) -> int:
         positions = [
             item.position
             for item in self.queue
-            if item.status == "pending" and item.priority == priority
+            if item.status in {"pending", "paused"} and item.priority == priority
         ]
         return max(positions, default=-1) + 1
 
@@ -564,10 +647,11 @@ class QueueManager:
             {
                 key: value
                 for key, value in tasks_db.get(item.task_id, {}).items()
-                if key in {"status", "progress", "step", "error", "output_dir"}
+                if key in {"status", "progress", "step", "error", "output_dir", "pipeline"}
             }
         )
-        if record.get("status") == "completed":
+        if item.status == "completed" or record.get("status") == "completed":
+            record["status"] = "completed"
             record["progress"] = 100
         return record
 
@@ -676,7 +760,6 @@ class QueueManager:
         return item
 
     def _save_state(self) -> None:
-        """Debounced persistence; also wakes stream subscribers."""
         self._notify()
         self._save_dirty = True
         try:

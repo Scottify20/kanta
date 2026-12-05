@@ -1,138 +1,992 @@
-<main class="settings-page">
-  <div class="settings-shell">
+<main class="settings-page" [style.--cat-accent]="activeTabMeta().accent">
+  <!-- Single-pass clear progressive header blur (kept strictly above content top edge) -->
+  <div class="header-progressive-blur" aria-hidden="true">
+    <span class="blur-layer"></span>
+  </div>
+
+  <!-- Sticky Page Header -->
+  <div class="settings-header-wrap">
     <header class="settings-header">
-      <button class="circle-button" type="button" appTooltip="Menu" aria-label="Toggle menu" [attr.aria-expanded]="layout.sidebarOpen()" (click)="layout.toggleSidebar()">
-        <svg lucideMenu [size]="20"></svg>
-      </button>
-      <h1>Settings</h1>
-      <span class="save-status" [class.error-status]="!!error()" role="status" aria-live="polite">
-        @if (saving()) { Saving… } @else if (saved()) { Saved } @else if (error()) { {{ error() }} }
-      </span>
+      <div class="title-block">
+        <h1>Settings</h1>
+      </div>
+
+      <div class="header-right">
+        @if (saving() || saved() || error()) {
+          <span
+            class="save-pill"
+            [class.is-saved]="saved() && !saving() && !error()"
+            [class.is-error]="!!error()"
+            role="status"
+            aria-live="polite"
+          >
+            @if (saving()) {
+              <span>Saving…</span>
+            } @else if (error()) {
+              <span>{{ error() }}</span>
+            } @else if (saved()) {
+              <svg lucideCheck [size]="13" aria-hidden="true"></svg>
+              <span>Saved</span>
+            }
+          </span>
+        }
+      </div>
     </header>
+  </div>
 
-    <div class="settings-content">
-      <app-settings-section title="Playback and Microphone" description="Choose which audio devices Kanta uses for playback and input.">
-        <app-settings-audio-device-controls #audioControls />
-        <div class="replaygain-controls">
-          <label class="replaygain-toggle">
-            <input class="switch" type="checkbox" role="switch" [checked]="replayGainEnabled()" (change)="setReplayGainEnabled($any($event.target).checked)" />
-            <span><strong>Apply ReplayGain</strong><small>Normalize playback loudness using embedded ReplayGain tags.</small></span>
-          </label>
-          <div class="replaygain-segment" role="group" aria-label="ReplayGain mode">
-            <button type="button" [disabled]="!replayGainEnabled()" [class.selected]="replayGainMode() === 'track'" [attr.aria-pressed]="replayGainMode() === 'track'" (click)="setReplayGainMode('track')">Track</button>
-            <button type="button" [disabled]="!replayGainEnabled()" [class.selected]="replayGainMode() === 'album'" [attr.aria-pressed]="replayGainMode() === 'album'" (click)="setReplayGainMode('album')">Album</button>
-          </div>
-          <p class="replaygain-hint">Track mode adjusts each song independently; album mode preserves relative loudness across an album.</p>
-        </div>
-      </app-settings-section>
+  <!-- Centered Sections + Snug Left-Side Navigation Rail -->
+  <div class="settings-workspace">
+    <nav
+      #navContainer
+      class="settings-nav"
+      role="tablist"
+      aria-label="Settings categories"
+    >
+      <span
+        class="nav-indicator"
+        [class.is-ready]="indicator().ready"
+        [class.is-animated]="indicatorAnimated()"
+        [style.transform]="indicatorTransform()"
+        [style.width.px]="indicator().width"
+        [style.height.px]="indicator().height"
+        aria-hidden="true"
+      ></span>
 
-      <app-settings-section title="Singers and Vocal Profiles" description="Manage the singers in your household and tailor key suggestions to each voice.">
-        <app-singer-profiles-panel [microphoneDeviceId]="audioControls.inputId()" />
-      </app-settings-section>
-
-      <app-settings-section title="Audio and Library Analysis" description="Analyze existing processed songs in the background. You can continue using Kanta while the library is scanned.">
-        <app-library-analysis-panel />
-      </app-settings-section>
-
-      <app-settings-section title="Output Folders" description="Choose where processed songs are saved. Select a default folder for new jobs.">
-        <app-settings-folders
-          [outputDirs]="outputDirs()"
-          [defaultOutputDir]="defaultOutputDir()"
-          [newOutputDir]="newOutputDir()"
-          [placeholder]="suggestedOutputDir()"
-          (outputDirsChange)="setOutputDirs($event)"
-          (defaultOutputDirChange)="setDefaultOutputDir($event)"
-          (newOutputDirChange)="setNewOutputDir($event)"
-          (browseRequest)="openPicker($event)"
-        />
-        <app-settings-storage-devices
-          [configuredPaths]="outputDirs()"
-          [statuses]="outputDirsStatus()"
-          (addPath)="addOutputFolder($event)"
-        />
-      </app-settings-section>
-
-      <app-settings-section title="Original Audio" description="Choose whether to keep a compressed copy of each source song alongside its processed stems.">
-        <div class="replaygain-controls">
-          <label class="replaygain-toggle">
-            <input class="switch" type="checkbox" role="switch" [checked]="keepOriginal()" (change)="setKeepOriginal($any($event.target).checked)" />
-            <span><strong>Keep original audio</strong><small>Save a compressed source copy for new jobs. Existing copies are kept.</small></span>
-          </label>
-        </div>
-      </app-settings-section>
-
-      <app-settings-section title="Metadata Separators" description="Choose which characters split multiple artists and genres into separate library entries.">
-        <div class="metadata-delimiters">
-          <label>
-            <span><strong>Artist delimiters</strong><small>One separator per line. Includes feat. and common punctuation.</small></span>
-            <textarea aria-label="Artist delimiters" rows="5" maxlength="128" [ngModel]="artistDelimiters()" (ngModelChange)="setArtistDelimiters($event)"></textarea>
-          </label>
-          <label>
-            <span><strong>Genre delimiters</strong><small>One separator per line; multi-character separators are supported.</small></span>
-            <textarea aria-label="Genre delimiters" rows="4" maxlength="128" [ngModel]="genreDelimiters()" (ngModelChange)="setGenreDelimiters($event)"></textarea>
-          </label>
-        </div>
-      </app-settings-section>
-
-      <app-settings-section title="Output Mode" description="Choose how vocals and instruments are separated.">
-        <app-settings-option-group
-          label="Output mode"
-          [options]="modeOptions"
-          [selected]="outputMode()"
-          (selectedChange)="setOutputMode($event)"
-        />
-      </app-settings-section>
-
-      <app-settings-section title="Output Quality" description="Set the audio format for exported stems. Source quality is preserved without upsampling.">
-        <app-settings-option-group
-          label="Output quality"
-          [columns]="3"
-          [options]="qualityOptions"
-          [selected]="outputQuality()"
-          (selectedChange)="setOutputQuality($event)"
-        />
-      </app-settings-section>
-
-      <app-settings-section title="Models Folder" description="Choose the folder containing the audio separation models used for audio separation.">
-        <div class="model-path">
-          <input type="text" aria-label="Models folder path" autocomplete="off" placeholder="Choose models folder" [ngModel]="modelDir()" (ngModelChange)="setModelDir($event)" />
-          <button class="browse-button" type="button" appTooltip="Browse folders" aria-label="Browse model folders" (click)="openPicker('model')">
-            <svg lucideFolderOpen [size]="17"></svg><span>Browse</span>
-          </button>
-        </div>
-      </app-settings-section>
-
-      <app-settings-section title="Inference Device" description="Select the processor used for audio separation. Some devices may be unavailable on this system.">
-        <app-settings-option-group
-          label="Inference device"
-          [options]="deviceOptions()"
-          [selected]="inferenceDevice()"
-          (selectedChange)="setInferenceDevice($event)"
-        />
-      </app-settings-section>
-
-      <app-settings-section title="Lyrics" description="Choose which sources are searched for lyrics, in what order, and whether Kanta keeps looking for better lyrics on its own.">
-        <app-settings-lyrics />
-      </app-settings-section>
-      <app-settings-section title="Developer Mode" description="Show detailed backend logs in a separate window to help diagnose problems such as failed song processing.">
-        <div class="replaygain-controls">
-          <label class="replaygain-toggle">
-            <input class="switch" type="checkbox" role="switch" [checked]="developerMode()" (change)="setDeveloperMode($any($event.target).checked)" />
-            <span><strong>Enable developer mode</strong><small>Adds a button to open the live backend log window.</small></span>
-          </label>
-          @if (developerMode()) {
-            <button class="browse-button" type="button" (click)="openLogs()"><span>Open log window</span></button>
+      @for (tab of tabs; track tab.id) {
+        <button
+          #tabBtn
+          type="button"
+          role="tab"
+          class="nav-tab"
+          [style.--item-accent]="tab.accent"
+          [class.active]="activeTab() === tab.id"
+          [attr.aria-selected]="activeTab() === tab.id"
+          (click)="selectTab(tab.id)"
+        >
+          <span class="nav-icon" aria-hidden="true">
+            @switch (tab.id) {
+              @case ('audio') { <svg lucideVolume2 [size]="16"></svg> }
+              @case ('singers') { <svg lucideUsers [size]="16"></svg> }
+              @case ('lyrics') { <svg lucideMusic [size]="16"></svg> }
+              @case ('processing') { <svg lucideCpu [size]="16"></svg> }
+              @case ('library') { <svg lucideDatabase [size]="16"></svg> }
+              @case ('system') { <svg lucideShield [size]="16"></svg> }
+            }
+          </span>
+          <span class="nav-label">{{ tab.label }}</span>
+          @if (tab.id === 'library' && libraryTools.anyRunning()) {
+            <span class="nav-live-dot" aria-label="Background task running"></span>
           }
+        </button>
+      }
+    </nav>
+
+    <!-- Horizontally Centered Active Tab Panel -->
+    <div class="settings-panels">
+      <!-- TAB 1: AUDIO & PLAYBACK -->
+      @if (activeTab() === 'audio') {
+        <div class="tab-content" role="tabpanel">
+          <app-settings-section [title]="'Devices & Microphone'">
+            <svg section-icon lucideMic [size]="19"></svg>
+            <app-settings-audio-device-controls />
+          </app-settings-section>
+
+          <app-settings-section [title]="'Sound & Leveling'" [flush]="true">
+            <svg section-icon lucideSlidersHorizontal [size]="19"></svg>
+
+            <div class="list-row">
+              <div class="row-label">
+                <span>ReplayGain</span>
+                <app-info-tip
+                  text="Matches studio audio loudness automatically. Track levels each song individually; Album preserves relative album dynamics. MIDI playback is leveled separately via MIDI output trim below."
+                />
+              </div>
+              <div class="row-controls">
+                <div class="segmented" role="group" aria-label="ReplayGain mode">
+                  <button
+                    type="button"
+                    [disabled]="!audioPlayer.replayGainEnabled()"
+                    [class.selected]="audioPlayer.replayGainMode() === 'track'"
+                    (click)="setReplayGainMode('track')"
+                  >
+                    Track
+                  </button>
+                  <button
+                    type="button"
+                    [disabled]="!audioPlayer.replayGainEnabled()"
+                    [class.selected]="audioPlayer.replayGainMode() === 'album'"
+                    (click)="setReplayGainMode('album')"
+                  >
+                    Album
+                  </button>
+                </div>
+                <input
+                  class="switch"
+                  type="checkbox"
+                  role="switch"
+                  aria-label="Apply ReplayGain"
+                  [checked]="audioPlayer.replayGainEnabled()"
+                  (change)="setReplayGainEnabled($any($event.target).checked)"
+                />
+              </div>
+            </div>
+
+            <div class="list-row">
+              <div class="row-label">
+                <span>Output boost</span>
+                <app-info-tip
+                  text="Adds clean master gain before the built-in peak limiter across both studio stems and Karaoke MIDI. Synced with the Audio Mix popover in the player dock."
+                />
+              </div>
+              <div class="slider-control">
+                <input
+                  class="glass-slider"
+                  type="range"
+                  min="0"
+                  [max]="maxVolumeBoostDb"
+                  step="0.5"
+                  aria-label="Output volume boost"
+                  [value]="audioPlayer.volumeBoostDb()"
+                  (input)="setVolumeBoost($event)"
+                />
+                <output class="value-chip">+{{ audioPlayer.volumeBoostDb().toFixed(1) }} dB</output>
+              </div>
+            </div>
+
+            <div class="list-row">
+              <div class="row-label">
+                <span>Guide vocal timbre</span>
+                <app-info-tip
+                  text="Applies to separated studio vocal stems when key-shifting. Original preserves the singer's natural vocal character; Deeper or Brighter shifts vocal formants."
+                />
+              </div>
+              <div class="segmented" role="radiogroup" aria-label="Guide vocal timbre">
+                @for (opt of vocalTimbreOptions; track opt.value) {
+                  <button
+                    type="button"
+                    [class.selected]="playbackSettings.vocalTimbreMode() === opt.value"
+                    (click)="playbackSettings.setVocalTimbreMode(opt.value)"
+                  >
+                    {{ opt.label }}
+                  </button>
+                }
+              </div>
+            </div>
+          </app-settings-section>
+
+          <app-settings-section [title]="'MIDI Karaoke & SoundFont'" [flush]="true">
+            <svg section-icon lucideMusic [size]="19"></svg>
+
+            <div class="list-row is-stacked">
+              <app-soundfont-manager />
+            </div>
+
+            <div class="list-row">
+              <div class="row-label">
+                <span>MIDI output trim</span>
+                <app-info-tip
+                  text="Level-matches your active SoundFont bank against ReplayGain-leveled studio audio tracks (-6 dB to +6 dB)."
+                />
+              </div>
+              <div class="slider-control">
+                <input
+                  class="glass-slider"
+                  type="range"
+                  min="-6"
+                  max="6"
+                  step="0.5"
+                  aria-label="MIDI output gain trim"
+                  [value]="midiPlayer.gainTrimDb()"
+                  (input)="setMidiGainTrim($event)"
+                />
+                <output class="value-chip">{{ midiGainTrimLabel() }}</output>
+              </div>
+            </div>
+
+            <div class="list-row">
+              <div class="row-label">
+                <span>Synth reverb</span>
+                <app-info-tip text="Scales SoundFont room reverb send across all live MIDI channels." />
+              </div>
+              <div class="slider-control">
+                <input
+                  class="glass-slider"
+                  type="range"
+                  min="0"
+                  max="2"
+                  step="0.05"
+                  aria-label="MIDI synth reverb"
+                  [value]="midiPlayer.reverbGain()"
+                  (input)="setMidiReverb($event)"
+                />
+                <output class="value-chip">{{ midiReverbLabel() }}</output>
+              </div>
+            </div>
+
+            <div class="list-row">
+              <div class="row-label">
+                <span>Synth chorus</span>
+                <app-info-tip text="Scales SoundFont chorus depth across all live MIDI channels." />
+              </div>
+              <div class="slider-control">
+                <input
+                  class="glass-slider"
+                  type="range"
+                  min="0"
+                  max="2"
+                  step="0.05"
+                  aria-label="MIDI synth chorus"
+                  [value]="midiPlayer.chorusGain()"
+                  (input)="setMidiChorus($event)"
+                />
+                <output class="value-chip">{{ midiChorusLabel() }}</output>
+              </div>
+            </div>
+
+            <div class="list-row is-stacked">
+              <div class="row-head">
+                <div class="row-label">
+                  <span>Guide melody instrument</span>
+                  <app-info-tip
+                    text="Optionally overrides the General MIDI instrument on the detected vocal melody channel—useful when older .kar files use harsh synth leads."
+                  />
+                </div>
+                @if (midiTuningModified()) {
+                  <button
+                    type="button"
+                    class="pill-btn"
+                    appTooltip="Reset MIDI synth tuning to defaults"
+                    (click)="resetMidiTuning()"
+                  >
+                    <svg lucideRotateCcw [size]="13" aria-hidden="true"></svg>
+                    <span>Reset tuning</span>
+                  </button>
+                }
+              </div>
+
+              <app-select
+                label="MIDI guide melody instrument"
+                [options]="midiProgramOptions"
+                [value]="midiProgramValue()"
+                (valueChange)="setMidiProgram($event)"
+              />
+            </div>
+          </app-settings-section>
+
+          <app-settings-section [title]="'Song Flow'" [flush]="true">
+            <svg section-icon lucideSparkles [size]="19"></svg>
+
+            <div class="list-row">
+              <span class="row-label">
+                <label for="settings-song-announcement">Song announcement</label>
+                <app-info-tip
+                  text="Shows a brief full-screen cover, title, and singer spotlight before each track begins."
+                />
+              </span>
+              <input
+                id="settings-song-announcement"
+                class="switch"
+                type="checkbox"
+                role="switch"
+                [checked]="playbackSettings.announcementEnabled()"
+                (change)="playbackSettings.setAnnouncementEnabled($any($event.target).checked)"
+              />
+            </div>
+
+            <div
+              class="collapse-block"
+              [class.is-open]="playbackSettings.announcementEnabled()"
+              [attr.inert]="!playbackSettings.announcementEnabled() ? '' : null"
+            >
+              <div class="collapse-inner">
+                <div class="list-row is-sub">
+                  <div class="row-label">
+                    <span>Display duration</span>
+                  </div>
+                  <div class="segmented" role="radiogroup" aria-label="Announcement duration">
+                    @for (opt of announcementDurationOptions; track opt.ms) {
+                      <button
+                        type="button"
+                        [class.selected]="playbackSettings.announcementDurationMs() === opt.ms"
+                        (click)="playbackSettings.setAnnouncementDurationMs(opt.ms)"
+                      >
+                        {{ opt.label }}
+                      </button>
+                    }
+                  </div>
+                </div>
+
+                <div class="list-row is-sub">
+                  <div class="row-label">
+                    <span>Intro playback</span>
+                    <app-info-tip
+                      text="Smart starts music under the card during long intros. Instant always starts right away. Wait holds audio until the card finishes."
+                    />
+                  </div>
+                  <div class="segmented" role="radiogroup" aria-label="Instrumental intro behavior">
+                    @for (opt of introBehaviorOptions; track opt.value) {
+                      <button
+                        type="button"
+                        [class.selected]="playbackSettings.announcementIntroMode() === opt.value"
+                        (click)="playbackSettings.setAnnouncementIntroMode(opt.value)"
+                      >
+                        {{ opt.label }}
+                      </button>
+                    }
+                  </div>
+                </div>
+
+                <div
+                  class="collapse-block"
+                  [class.is-open]="playbackSettings.announcementIntroMode() === 'smart'"
+                  [attr.inert]="playbackSettings.announcementIntroMode() !== 'smart' ? '' : null"
+                >
+                  <div class="collapse-inner">
+                    <div class="list-row is-sub">
+                      <div class="row-label">
+                        <span>Long intro threshold</span>
+                        <app-info-tip text="Starts music during the announcement when the first vocal enters after this time." />
+                      </div>
+                      <div class="slider-control">
+                        <input
+                          class="glass-slider"
+                          type="range"
+                          min="3"
+                          max="30"
+                          step="1"
+                          aria-label="Long intro threshold"
+                          [value]="playbackSettings.announcementIntroThresholdSec()"
+                          (input)="setIntroThreshold($event)"
+                        />
+                        <output class="value-chip">{{ playbackSettings.announcementIntroThresholdSec() }}s</output>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <label class="list-row is-sub is-clickable">
+                  <span class="row-label">
+                    <span>Show assigned singers</span>
+                  </span>
+                  <input
+                    class="switch"
+                    type="checkbox"
+                    role="switch"
+                    [checked]="playbackSettings.announcementShowSingers()"
+                    (change)="playbackSettings.setAnnouncementShowSingers($any($event.target).checked)"
+                  />
+                </label>
+              </div>
+            </div>
+
+            <div class="list-row">
+              <div class="row-label">
+                <span>Up Next preview</span>
+                <app-info-tip
+                  text="Shows the next queued song and singer near the end of the current track."
+                />
+              </div>
+              <div class="segmented" role="radiogroup" aria-label="Up Next lead time">
+                @for (opt of upNextOptions; track opt.sec) {
+                  <button
+                    type="button"
+                    [class.selected]="playbackSettings.upNextLeadSeconds() === opt.sec"
+                    (click)="playbackSettings.setUpNextLeadSeconds(opt.sec)"
+                  >
+                    {{ opt.label }}
+                  </button>
+                }
+              </div>
+            </div>
+          </app-settings-section>
         </div>
-      </app-settings-section>
+      }
+
+      <!-- TAB 2: SINGERS & PARTY -->
+      @if (activeTab() === 'singers') {
+        <div class="tab-content" role="tabpanel">
+          <app-settings-section
+            [title]="'Household Singers & Party'"
+            tip="Saved singers are stored on your Kanta backend and shared across sessions and devices."
+          >
+            <svg section-icon lucideUsers [size]="19"></svg>
+            <app-singer-profiles-panel [microphoneDeviceId]="microphoneDeviceId()" />
+          </app-settings-section>
+        </div>
+      }
+
+      <!-- TAB 3: LYRICS & DISPLAY -->
+      @if (activeTab() === 'lyrics') {
+        <div class="tab-content" role="tabpanel">
+          <app-settings-section
+            [title]="'Lyrics Sources'"
+            tip="Providers are searched in priority order for studio audio tracks. Keep word-synced sources at the top for syllable timing; .kar files also supply native syllable lyrics."
+          >
+            <svg section-icon lucideMusic [size]="19"></svg>
+            <app-settings-lyrics />
+          </app-settings-section>
+
+          <app-settings-section [title]="'Transliteration'" [flush]="true">
+            <svg section-icon lucideLanguages [size]="19"></svg>
+
+            <div class="list-row">
+              <div class="row-label">
+                <span>Display script</span>
+                <app-info-tip
+                  text="Romanized shows phonetic readings for Japanese, Korean, Chinese, and other non-Latin lyrics."
+                />
+              </div>
+              <div class="segmented" role="radiogroup" aria-label="Lyrics display script">
+                <button
+                  type="button"
+                  [class.selected]="lyricsDisplay.mode() === 'original'"
+                  (click)="lyricsDisplay.setMode('original')"
+                >
+                  Original
+                </button>
+                <button
+                  type="button"
+                  [class.selected]="lyricsDisplay.mode() === 'transliteration'"
+                  (click)="lyricsDisplay.setMode('transliteration')"
+                >
+                  Romanized
+                </button>
+              </div>
+            </div>
+
+            <div class="list-row">
+              <span class="row-label">
+                <label for="settings-google-translit">Google auto-transliterate</label>
+                <app-info-tip
+                  text="Automatically romanizes non-Latin lines when the lyrics file has no embedded reading."
+                />
+              </span>
+              <input
+                id="settings-google-translit"
+                class="switch"
+                type="checkbox"
+                role="switch"
+                [checked]="lyricsDisplay.googleTransliterationEnabled()"
+                (change)="lyricsDisplay.setGoogleTransliterationEnabled($any($event.target).checked)"
+              />
+            </div>
+
+            <div class="list-row is-stacked">
+              <div class="row-head">
+                <div class="row-label">
+                  <svg lucideKeyRound [size]="14" class="inline-icon" aria-hidden="true"></svg>
+                  <span>Google Translate API key</span>
+                  <app-info-tip text="Optional. Prevents rate limits when transliterating many songs." />
+                </div>
+                <span class="status-chip" [class.is-ok]="googleTranslateConfigured()">
+                  {{ googleTranslateConfigured() ? 'Saved' : 'Optional' }}
+                </span>
+              </div>
+
+              <div class="inline-form">
+                <div class="secret-input">
+                  <input
+                    [type]="googleTranslateKeyVisible() ? 'text' : 'password'"
+                    autocomplete="off"
+                    spellcheck="false"
+                    aria-label="Google Translate API key"
+                    [placeholder]="googleTranslateConfigured() ? 'Enter new key to replace…' : 'Paste API key…'"
+                    [ngModel]="googleTranslateKeyDraft()"
+                    (ngModelChange)="googleTranslateKeyDraft.set($event)"
+                    (keyup.enter)="saveGoogleTranslateKey()"
+                  />
+                  <button
+                    type="button"
+                    class="reveal-btn"
+                    [attr.aria-label]="googleTranslateKeyVisible() ? 'Hide API key' : 'Show API key'"
+                    (click)="googleTranslateKeyVisible.set(!googleTranslateKeyVisible())"
+                  >
+                    @if (googleTranslateKeyVisible()) {
+                      <svg lucideEyeOff [size]="14" aria-hidden="true"></svg>
+                    } @else {
+                      <svg lucideEye [size]="14" aria-hidden="true"></svg>
+                    }
+                  </button>
+                </div>
+                <button
+                  class="pill-btn primary"
+                  type="button"
+                  [disabled]="!googleTranslateKeyDraft().trim() || savingTranslateKey()"
+                  (click)="saveGoogleTranslateKey()"
+                >
+                  Save
+                </button>
+                @if (googleTranslateConfigured()) {
+                  <button
+                    class="pill-btn danger"
+                    type="button"
+                    [disabled]="savingTranslateKey()"
+                    (click)="clearGoogleTranslateKey()"
+                  >
+                    Clear
+                  </button>
+                }
+              </div>
+            </div>
+          </app-settings-section>
+
+          <app-settings-section [title]="'Colors & Album Accents'" [flush]="true">
+            <svg section-icon lucidePalette [size]="19"></svg>
+
+            <div class="list-row">
+              <div class="row-label">
+                <span>Lyrics color</span>
+                <app-info-tip
+                  text="Auto extracts colors from album artwork and switches to assigned singer colors on duets."
+                />
+              </div>
+              <div class="segmented" role="radiogroup" aria-label="Lyrics color mode">
+                @for (opt of lyricsColorModes; track opt.value) {
+                  <button
+                    type="button"
+                    [class.selected]="lyricsColors.mode() === opt.value"
+                    (click)="lyricsColors.setMode(opt.value)"
+                  >
+                    {{ opt.label }}
+                  </button>
+                }
+              </div>
+            </div>
+
+            <div
+              class="collapse-block"
+              [class.is-open]="lyricsColors.mode() === 'custom'"
+              [attr.inert]="lyricsColors.mode() !== 'custom' ? '' : null"
+            >
+              <div class="collapse-inner">
+                <div class="list-row is-sub">
+                  <span class="row-label">Custom palette</span>
+                  <div class="swatch-pickers">
+                    <label class="color-chip">
+                      <input
+                        type="color"
+                        [value]="lyricsColors.custom()[0]"
+                        (input)="lyricsColors.setCustom(0, $any($event.target).value)"
+                      />
+                      <span>Primary</span>
+                    </label>
+                    <label class="color-chip">
+                      <input
+                        type="color"
+                        [value]="lyricsColors.custom()[1]"
+                        (input)="lyricsColors.setCustom(1, $any($event.target).value)"
+                      />
+                      <span>Secondary</span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="list-row is-stacked">
+              <div class="row-label">
+                <span>Album accent detection</span>
+                <app-info-tip
+                  text="Controls how Kanta picks accent colors from the current song's cover art."
+                />
+              </div>
+              <app-settings-option-group
+                label="Album accent detection"
+                [columns]="3"
+                [options]="colorStrategyOptions"
+                [selected]="lyricsColors.strategy()"
+                (selectedChange)="setAlbumColorStrategy($event)"
+              />
+            </div>
+
+            <div class="list-row">
+              <div class="row-label">
+                <span>Accent count</span>
+                <app-info-tip text="Number of distinct colors extracted for lyrics and ambient backdrop glow." />
+              </div>
+              <div class="row-controls">
+                @if (lyricsColors.hasAlbumAccents()) {
+                  <div class="swatch-strip" aria-label="Active cover accents">
+                    @for (hex of lyricsColors.automaticAccents(); track $index) {
+                      <span class="accent-dot" [style.background]="hex" [appTooltip]="hex"></span>
+                    }
+                  </div>
+                }
+                <div class="segmented" role="radiogroup" aria-label="Accent color count">
+                  @for (count of accentCounts; track count) {
+                    <button
+                      type="button"
+                      [class.selected]="lyricsColors.accentCount() === count"
+                      (click)="lyricsColors.setAccentCount(count)"
+                    >
+                      {{ count }}
+                    </button>
+                  }
+                </div>
+              </div>
+            </div>
+          </app-settings-section>
+        </div>
+      }
+
+      <!-- TAB 4: PROCESSING & OUTPUT -->
+      @if (activeTab() === 'processing') {
+        <div class="tab-content" role="tabpanel">
+          <app-settings-section [title]="'Stem Separation'" [flush]="true">
+            <svg section-icon lucideLayers [size]="19"></svg>
+
+            <div class="list-row is-stacked">
+              <div class="row-head">
+                <div class="row-label">
+                  <span>Separation mode</span>
+                  <app-info-tip
+                    text="Applies to imported studio audio files (.flac, .mp3, .wav, etc.). Basic saves Vocals + Instrumental. Karaoke adds independent Lead & Backing vocal stems. Full adds Demucs multi-instrument stems. MIDI/KAR files skip separation and import instantly."
+                  />
+                </div>
+              </div>
+              <app-settings-option-group
+                label="Separation mode"
+                [columns]="3"
+                [options]="modeOptions"
+                [selected]="outputMode()"
+                (selectedChange)="setOutputMode($event)"
+              />
+            </div>
+
+            <div class="list-row is-stacked">
+              <div class="row-head">
+                <div class="row-label">
+                  <span>Quality &amp; speed</span>
+                  <app-info-tip
+                    text="Controls model tier, window overlap, Demucs shifts, and GPU FP16 precision. Balanced (Mel-Band RoFormer) is the sweet spot on 6–8 GB+ GPUs; Fast (ONNX MDX-Net) is best for 4 GB VRAM, CPU, or bulk queues."
+                  />
+                </div>
+                @if (activeDeviceInfo(); as dev) {
+                  <span class="device-meta-chip">{{ dev.name || dev.label }}</span>
+                }
+              </div>
+              <app-settings-option-group
+                label="Separation quality"
+                [columns]="3"
+                [options]="separationQualityOptions()"
+                [selected]="separationQuality()"
+                (selectedChange)="setSeparationQuality($event)"
+              />
+            </div>
+
+            <div class="list-row">
+              <div class="row-label-stack">
+                <span class="row-label">
+                  <label for="proc-kara-split">Lead-vocal split for analysis</label>
+                  <app-info-tip
+                    text="In Basic mode and retroactive Library Analysis, temporarily separates lead vs. backing vocals using fast ONNX MDX-Net so vocal range, lyrics auto-sync, and vocal FX aren't skewed by backing harmonies—without saving extra stems."
+                  />
+                </span>
+                <small class="row-hint">
+                  Isolates lead vocals transiently for Basic mode &amp; retroactive analysis; Karaoke &amp; Full modes already save Lead Vocals.
+                </small>
+              </div>
+              <input
+                id="proc-kara-split"
+                class="switch"
+                type="checkbox"
+                role="switch"
+                [checked]="analysisKaraokeSplit()"
+                (change)="setAnalysisKaraokeSplit($any($event.target).checked)"
+              />
+            </div>
+          </app-settings-section>
+
+          <app-settings-section [title]="'Audio Output'" [flush]="true">
+            <svg section-icon lucideFileAudio [size]="19"></svg>
+
+            <div class="list-row is-stacked">
+              <div class="row-label">
+                <span>Stem format</span>
+                <app-info-tip text="Applies to newly separated audio stems. Opus 192k is perceptually transparent at ~40% smaller size than MP3 320k. MIDI/KAR tracks remain native (~40 KB)." />
+              </div>
+              <app-settings-option-group
+                label="Output audio format"
+                [columns]="4"
+                [options]="qualityOptions()"
+                [selected]="outputQuality()"
+                (selectedChange)="setOutputQuality($event)"
+              />
+            </div>
+
+            <div class="list-row">
+              <div class="row-label-stack">
+                <span class="row-label">
+                  <label for="proc-keep-original">Keep original audio</label>
+                  <app-info-tip
+                    text="Saves an unseparated master copy alongside stems for lossless bypass playback when guide vocals are at 100% with no key or tempo shift."
+                  />
+                </span>
+                <small class="row-hint">Enables instant master bypass at 100% vocals &amp; original key.</small>
+              </div>
+              <input
+                id="proc-keep-original"
+                class="switch"
+                type="checkbox"
+                role="switch"
+                [checked]="keepOriginal()"
+                (change)="setKeepOriginal($any($event.target).checked)"
+              />
+            </div>
+          </app-settings-section>
+
+          <app-settings-section [title]="'Hardware & Models'" [flush]="true">
+            <svg section-icon lucideCpu [size]="19"></svg>
+
+            <div class="list-row is-stacked">
+              <div class="row-label">
+                <span>Accelerator</span>
+                <app-info-tip
+                  text="Hardware used for AI stem separation. Selecting a device immediately adapts recommended quality presets and vocal models."
+                />
+              </div>
+              <app-settings-option-group
+                label="Inference device"
+                [columns]="deviceGridColumns()"
+                [options]="deviceOptions()"
+                [selected]="inferenceDevice()"
+                (selectedChange)="setInferenceDevice($event)"
+              />
+              @if (activeDeviceInfo()?.note; as note) {
+                <p class="hardware-note">{{ note }}</p>
+              }
+            </div>
+
+            <div class="list-row is-stacked">
+              <div class="row-head">
+                <div class="row-label">
+                  <span>Vocal model</span>
+                  <app-info-tip
+                    text="Automatic picks the best model for your accelerator and Quality preset: lightweight Dual-ONNX on Fast / 4 GB / CPU, Mel-Band RoFormer on Balanced, and BS-RoFormer 1296 on Studio."
+                  />
+                </div>
+                @if (selectedVocalModelInfo(); as info) {
+                  <span class="status-chip" [class.is-ok]="info.installed">
+                    {{ info.id === 'auto' ? 'Active: ' + info.resolved_model : (info.installed ? 'Installed' : 'Downloads on first run') }}
+                  </span>
+                }
+              </div>
+
+              <app-select
+                label="Vocal separation model"
+                [options]="vocalModelOptions()"
+                [value]="vocalModel()"
+                (valueChange)="setVocalModel($event)"
+              />
+
+              @if (selectedVocalModelInfo(); as info) {
+                <small class="row-hint">{{ info.description }}</small>
+                @if (info.warning) {
+                  <p class="compat-warning" role="alert">{{ info.warning }}</p>
+                }
+              }
+            </div>
+
+            <div class="list-row is-stacked">
+              <div class="row-label">
+                <span>Models folder</span>
+                <app-info-tip text="Directory where AI separation checkpoints (.ckpt / .onnx) and SoundFont banks (soundfonts/) are stored." />
+              </div>
+              <div class="inline-form">
+                <input
+                  class="glass-input"
+                  type="text"
+                  aria-label="Models folder path"
+                  autocomplete="off"
+                  spellcheck="false"
+                  placeholder="Choose models folder"
+                  [ngModel]="modelDir()"
+                  (ngModelChange)="setModelDir($event)"
+                />
+                <button
+                  class="pill-btn"
+                  type="button"
+                  appTooltip="Browse folders"
+                  aria-label="Browse model folders"
+                  (click)="openPicker('model')"
+                >
+                  <svg lucideFolderOpen [size]="15" aria-hidden="true"></svg>
+                  <span>Browse</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="list-row is-stacked">
+              <app-model-manager
+                [activeDevice]="inferenceDevice()"
+                [separationQuality]="separationQuality()"
+                [vocalModel]="vocalModel()"
+                [modelDir]="modelDir()"
+                (modelsChanged)="refreshVocalModels()"
+              />
+            </div>
+          </app-settings-section>
+        </div>
+      }
+
+      <!-- TAB 5: LIBRARY & BATCH TOOLS -->
+      @if (activeTab() === 'library') {
+        <div class="tab-content" role="tabpanel">
+          <app-settings-section
+            [title]="'Overview & Batch Tools'"
+            tip="Inspect catalog health, clean cached files, and run background batch analysis, lyrics, metadata, or MIDI/KAR archive imports."
+          >
+            <svg section-icon lucideDatabase [size]="19"></svg>
+            <app-library-analysis-panel (browseMidiArchive)="openPicker('midi_archive')" />
+          </app-settings-section>
+
+          <app-settings-section
+            [title]="'Storage & Folders'"
+            tip="Select which folder newly separated studio songs are saved to by default, or attach additional drives."
+          >
+            <svg section-icon lucideHardDrive [size]="19"></svg>
+            <app-settings-folders
+              [outputDirs]="outputDirs()"
+              [defaultOutputDir]="defaultOutputDir()"
+              [newOutputDir]="newOutputDir()"
+              [statuses]="outputDirsStatus()"
+              [placeholder]="suggestedOutputDir()"
+              (outputDirsChange)="setOutputDirs($event)"
+              (defaultOutputDirChange)="setDefaultOutputDir($event)"
+              (newOutputDirChange)="setNewOutputDir($event)"
+              (browseRequest)="openPicker($event)"
+            />
+            <app-settings-storage-devices
+              [configuredPaths]="outputDirs()"
+              (addPath)="addOutputFolder($event)"
+            />
+          </app-settings-section>
+
+          <app-settings-section
+            [title]="'Standalone MIDI Library'"
+            [flush]="true"
+            tip="Unmatched .mid/.kar imports are kept here so your studio audio folders stay clean. When matching studio audio is added, Kanta automatically aligns and promotes them."
+          >
+            <svg section-icon lucideMusic [size]="19"></svg>
+
+            <div class="list-row is-stacked">
+              <div class="row-head">
+                <div class="row-label">
+                  <span>Standalone MIDI folder</span>
+                  <app-info-tip
+                    text="Stores MIDI-only songs that have no matching studio audio yet. Automatically indexed alongside your main folders."
+                  />
+                </div>
+                <span class="status-chip" [class.is-ok]="midiLibraryAvailable()">
+                  {{ midiLibraryAvailable() ? 'Ready' : 'Unavailable' }}
+                </span>
+              </div>
+
+              <div class="inline-form">
+                <input
+                  class="glass-input"
+                  type="text"
+                  aria-label="Standalone MIDI folder path"
+                  autocomplete="off"
+                  spellcheck="false"
+                  [placeholder]="defaultMidiLibraryDir() || 'Choose standalone MIDI folder'"
+                  [ngModel]="midiLibraryDir()"
+                  (ngModelChange)="setMidiLibraryDir($event)"
+                />
+                <button
+                  class="pill-btn"
+                  type="button"
+                  appTooltip="Browse folders"
+                  aria-label="Browse standalone MIDI folder"
+                  (click)="openPicker('midi_library')"
+                >
+                  <svg lucideFolderOpen [size]="15" aria-hidden="true"></svg>
+                  <span>Browse</span>
+                </button>
+                @if (defaultMidiLibraryDir() && midiLibraryDir() && midiLibraryDir() !== defaultMidiLibraryDir()) {
+                  <button
+                    class="pill-btn"
+                    type="button"
+                    appTooltip="Reset to default Kanta MIDI folder"
+                    (click)="resetMidiLibraryDir()"
+                  >
+                    <svg lucideRotateCcw [size]="13" aria-hidden="true"></svg>
+                    <span>Reset</span>
+                  </button>
+                }
+              </div>
+              <small class="row-hint">
+                Matched .mid/.kar files attach directly to their studio audio folder; unmatched songs stay here until matching studio audio is separated.
+              </small>
+            </div>
+
+            <div class="list-row">
+              <div class="row-label-stack">
+                <span class="row-label">
+                  <span>Promote matching MIDI songs</span>
+                  <app-info-tip
+                    text="Scans the Standalone MIDI folder and aligns/moves any songs that now match studio tracks in your audio folders (useful after reconnecting an external drive)."
+                  />
+                </span>
+                <small class="row-hint">
+                  Aligns melody &amp; lyrics, migrates playlists, and cleans up promoted standalone entries.
+                </small>
+              </div>
+              <button
+                class="pill-btn primary"
+                type="button"
+                [disabled]="promotingMidi()"
+                (click)="promoteStandaloneMidi()"
+              >
+                {{ promotingMidi() ? 'Promoting…' : 'Promote now' }}
+              </button>
+            </div>
+          </app-settings-section>
+
+          <app-settings-section
+            [title]="'Tag Separators'"
+            tip="Splits combined artist or genre tags into separate catalog entries. Press Enter to add."
+          >
+            <svg section-icon lucideTags [size]="19"></svg>
+            <app-delimiter-chips
+              label="Artists"
+              [values]="artistDelimiters()"
+              [defaults]="defaultArtistDelimiters"
+              (valuesChange)="setArtistDelimiters($event)"
+            />
+            <app-delimiter-chips
+              label="Genres"
+              [values]="genreDelimiters()"
+              [defaults]="defaultGenreDelimiters"
+              (valuesChange)="setGenreDelimiters($event)"
+            />
+          </app-settings-section>
+        </div>
+      }
+
+      <!-- TAB 6: BACKUP & SYSTEM -->
+      @if (activeTab() === 'system') {
+        <div class="tab-content" role="tabpanel">
+          <app-settings-section [title]="'Backup, Reset & Diagnostics'" [plain]="true">
+            <svg section-icon lucideShield [size]="19"></svg>
+            <app-backup-system-panel
+              [developerMode]="developerMode()"
+              (developerModeChange)="setDeveloperMode($event)"
+              (backupImported)="onBackupImported($event)"
+              (settingsReset)="onSettingsReset($event)"
+            />
+          </app-settings-section>
+        </div>
+      }
     </div>
   </div>
 
-  @if (pickerTarget()) {
-    <app-settings-folder-picker
-      [initialPath]="pickerStartPath()"
-      (selected)="acceptFolder($event)"
-      (cancelled)="pickerTarget.set(null)"
-    />
-  }
+  <!-- Top-level CDK Overlay Folder Picker -->
+  <app-settings-folder-picker
+    [open]="!!pickerTarget()"
+    [initialPath]="pickerStartPath()"
+    [title]="pickerTitle()"
+    (selected)="acceptFolder($event)"
+    (cancelled)="pickerTarget.set(null)"
+  />
 </main>

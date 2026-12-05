@@ -18,7 +18,11 @@
     } @else if (coverSrc(); as src) {
       <img [src]="src" [alt]="entry().title + ' cover'" loading="lazy" decoding="async" />
     } @else {
-      <div class="placeholder"></div>
+      <div class="placeholder" [class.is-midi]="isMidiOnly()">
+        @if (isMidiOnly()) {
+          <svg lucideMusic [size]="20" aria-hidden="true"></svg>
+        }
+      </div>
     }
 
     @if (progress() !== null) {
@@ -46,11 +50,23 @@
     }
 
     <div class="col-badges">
+      @if (isMidiOnly()) {
+        <span class="lyrics-chip midi-only" appTooltip="Playable MIDI Karaoke track">MIDI</span>
+      } @else if (isHybridMidi()) {
+        <span
+          class="lyrics-chip midi-hybrid"
+          appTooltip="Includes both Original Audio and Karaoke MIDI"
+        >
+          MIDI+
+        </span>
+      }
       @if (lyricsLevel(); as level) {
         @if (level !== 'none') {
           <span class="lyrics-chip" [class]="'level-' + level">
             {{ level === 'word' ? 'Word' : 'Line' }}
           </span>
+        } @else if (progress() === null) {
+          <span class="lyrics-chip level-none">No lyrics</span>
         }
       }
       @if (isDuet()) {

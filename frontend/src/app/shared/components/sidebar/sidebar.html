@@ -6,15 +6,18 @@
   (focusin)="onFocusIn()"
   (focusout)="onFocusOut($event)"
 >
-  <!-- Distinct frosted drawer peek tab (never confused with a scrollbar) -->
   <button
     #edgeTab
     type="button"
     class="edge-tab"
+    [class.has-activity]="libraryTools.anyRunning()"
     aria-label="Open navigation"
     (click)="openFromEdge()"
   >
     <svg lucideChevronRight [size]="14" aria-hidden="true"></svg>
+    @if (libraryTools.anyRunning()) {
+      <span class="edge-batch-dot" aria-hidden="true"></span>
+    }
   </button>
 
   <aside class="nav-rail" aria-label="Main navigation" (pointerenter)="onRailEnter()">
@@ -52,6 +55,9 @@
       >
         <span class="nav-indicator" aria-hidden="true">
           <svg lucideSettings [size]="23"></svg>
+          @if (libraryTools.anyRunning()) {
+            <span class="nav-batch-dot" aria-label="Batch job running"></span>
+          }
         </span>
         <span class="nav-label">Settings</span>
       </a>

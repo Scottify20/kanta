@@ -60,7 +60,12 @@
     transform: translateY(-1px);
 
     .singer-chip-bg {
-      background: color-mix(in srgb, var(--singer-color, #ffffff) 22%, rgba(255, 255, 255, 0.14));
+      background: color-mix(in srgb, var(--singer-color, #ffffff) var(--singer-chip-tint-hover, 42%), rgba(255, 255, 255, 0.14));
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.36),
+        inset 0 0 0 1px color-mix(in srgb, var(--singer-color, #ffffff) var(--singer-chip-ring, 34%), transparent),
+        inset 0 -1px 0 rgba(255, 255, 255, 0.05),
+        0 12px 28px rgba(0, 0, 0, 0.28);
     }
   }
 
@@ -92,9 +97,10 @@
   box-sizing: border-box;
   border: 0;
   border-radius: 99rem;
-  background: color-mix(in srgb, var(--singer-color, #ffffff) 18%, rgba(255, 255, 255, 0.1));
+  background: color-mix(in srgb, var(--singer-color, #ffffff) var(--singer-chip-tint, 32%), rgba(255, 255, 255, 0.1));
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.3),
+    inset 0 0 0 1px color-mix(in srgb, var(--singer-color, #ffffff) var(--singer-chip-ring, 34%), transparent),
     inset 0 -1px 0 rgba(255, 255, 255, 0.05),
     0 10px 26px rgba(0, 0, 0, 0.22);
   pointer-events: none;
@@ -106,8 +112,16 @@
   .singer-chip-bg {
     background: linear-gradient(
       90deg,
-      color-mix(in srgb, var(--singer-color, #ffffff) 18%, rgba(255, 255, 255, 0.1)) 0%,
-      color-mix(in srgb, var(--singer-color-2, #ffffff) 18%, rgba(255, 255, 255, 0.1)) 100%
+      color-mix(in srgb, var(--singer-color, #ffffff) var(--singer-chip-tint, 32%), rgba(255, 255, 255, 0.1)) 0%,
+      color-mix(in srgb, var(--singer-color-2, #ffffff) var(--singer-chip-tint, 32%), rgba(255, 255, 255, 0.1)) 100%
+    );
+  }
+
+  &:hover .singer-chip-bg {
+    background: linear-gradient(
+      90deg,
+      color-mix(in srgb, var(--singer-color, #ffffff) var(--singer-chip-tint-hover, 42%), rgba(255, 255, 255, 0.14)) 0%,
+      color-mix(in srgb, var(--singer-color-2, #ffffff) var(--singer-chip-tint-hover, 42%), rgba(255, 255, 255, 0.14)) 100%
     );
   }
 
@@ -147,17 +161,18 @@
 
 .morph-bg-to {
   opacity: 0;
-  background: color-mix(in srgb, var(--singer-color, #ffffff) 18%, rgba(255, 255, 255, 0.12));
+  background: color-mix(in srgb, var(--singer-color, #ffffff) var(--singer-chip-tint, 32%), rgba(255, 255, 255, 0.1));
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.3),
+    inset 0 0 0 1px color-mix(in srgb, var(--singer-color, #ffffff) var(--singer-chip-ring, 34%), transparent),
     inset 0 -1px 0 rgba(255, 255, 255, 0.05),
     0 10px 26px rgba(0, 0, 0, 0.22);
 
   &.is-duet {
     background: linear-gradient(
       90deg,
-      color-mix(in srgb, var(--singer-color, #ffffff) 18%, rgba(255, 255, 255, 0.12)) 0%,
-      color-mix(in srgb, var(--singer-color-2, #ffffff) 18%, rgba(255, 255, 255, 0.12)) 100%
+      color-mix(in srgb, var(--singer-color, #ffffff) var(--singer-chip-tint, 32%), rgba(255, 255, 255, 0.1)) 0%,
+      color-mix(in srgb, var(--singer-color-2, #ffffff) var(--singer-chip-tint, 32%), rgba(255, 255, 255, 0.1)) 100%
     );
   }
 }
