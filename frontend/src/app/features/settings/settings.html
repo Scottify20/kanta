@@ -414,7 +414,7 @@
                 }
               </div>
 
-              <app-select
+              <app-dropdown
                 label="MIDI guide melody instrument"
                 [options]="midiProgramOptions"
                 [value]="midiProgramValue()"
@@ -1120,7 +1120,7 @@
                 }
               </div>
 
-              <app-select
+              <app-dropdown
                 label="Vocal separation model"
                 [options]="vocalModelOptions()"
                 [value]="vocalModel()"
@@ -1185,7 +1185,7 @@
             tip="Inspect catalog health, clean cached files, and run background batch analysis, lyrics, metadata, or MIDI/KAR archive imports."
           >
             <svg section-icon lucideDatabase [size]="19"></svg>
-            <app-library-analysis-panel
+            <app-catalog-analysis-panel
               (browseMidiArchive)="openPicker('midi_archive')"
               (browseMidiArchiveFile)="openArchiveFilePicker()"
             />

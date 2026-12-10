@@ -1,16 +1,16 @@
 import { ChangeDetectionStrategy, Component, computed, inject, input, output } from '@angular/core';
 import { LucideMusic } from '@lucide/angular';
 
-import { Tooltip } from '../../../../shared/directives/tooltip';
-import { LibraryService, songCover, songKey } from '../../../../shared/services/library.service';
-import { LyricsService } from '../../../../shared/services/lyrics';
+import { Tooltip } from '../../../../shared/directives/tooltip.directive';
+import { CatalogService, songCover, songKey } from '../../../../core/catalog/catalog.service';
+import { LyricsService } from '../../../../core/api/lyrics.service';
 import {
   LyricsLevel,
   SongsService,
   songAlbum,
   songArtist,
   songTitle,
-} from '../../../../shared/services/songs.service';
+} from '../../../../core/api/songs.service';
 import { sizedImageUrl } from '../../../../shared/util/image-url';
 import {
   SongChip,
@@ -18,7 +18,7 @@ import {
   lyricsChipFor,
   sourceChipFor,
 } from '../../../../shared/util/song-chips';
-import { PipelineStage, QueueItem } from '../../interfaces/queue.models';
+import { PipelineStage, QueueItem } from '../../../../core/catalog/queue.models';
 import { QueuePartyControls } from './queue-party-controls';
 
 type PipelineBadgeTone = 'active' | 'download' | 'loading' | 'warn' | 'danger' | 'muted';
@@ -102,7 +102,7 @@ export class QueueTrackSummary {
   readonly duetPrompt = input(false);
   readonly duetPromptHandled = output<void>();
 
-  private readonly library = inject(LibraryService);
+  private readonly library = inject(CatalogService);
   private readonly lyrics = inject(LyricsService);
   private readonly songs = inject(SongsService);
 

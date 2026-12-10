@@ -20,13 +20,13 @@ class ServerPortTests(unittest.TestCase):
         with patch.object(sys, "argv", ["run_server.py", *args]), \
              patch.dict(os.environ, environment, clear=True), \
              patch.object(run_server, "_ensure_streams"), \
-             patch.object(run_server, "_enable_file_logging"), \
+             patch.object(run_server, "_configure_logging", return_value={"version": 1}), \
              patch("uvicorn.run") as run:
             run_server.main()
         return run.call_args.kwargs["port"]
 
     def test_default_matches_frontend(self):
-        config = Path(__file__).resolve().parents[2] / "frontend/src/app/app.config.ts"
+        config = Path(__file__).resolve().parents[2] / "frontend/src/app/core/api/api-config.ts"
         match = re.search(r"API_URL\s*=\s*['\"]http://127\.0\.0\.1:(\d+)['\"]", config.read_text())
         self.assertIsNotNone(match)
         self.assertEqual(self.run_server_with([], {}), int(match.group(1)))
@@ -56,7 +56,7 @@ class ServerPortTests(unittest.TestCase):
 
     def test_desktop_server_serves_api_after_port_conflict(self):
         backend_dir = Path(__file__).resolve().parents[1]
-        with tempfile.TemporaryDirectory() as data, socket.socket() as occupied, \
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as data, socket.socket() as occupied, \
              tempfile.TemporaryFile(mode="w+", encoding="utf-8") as output:
             occupied.bind(("127.0.0.1", 0))
             occupied.listen()

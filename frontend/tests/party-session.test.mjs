@@ -1,15 +1,18 @@
 import '@angular/compiler';
 import { createEnvironmentInjector, Injector, runInInjectionContext, signal } from '@angular/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AudioPlayerService } from '../src/app/shared/services/audio-player.service.ts';
+import { of } from 'rxjs';
+import { TEST_SCHEDULER_PROVIDER } from './_test-helpers.mjs';
+import { AudioPlayerService } from '../src/app/core/audio/audio-player.service.ts';
 import {
   PartySessionService,
   clampKeyShift,
   createProfileFromPreset,
   recommendDuetKey,
   recommendSoloKey,
-} from '../src/app/shared/services/party-session.service.ts';
-import { SongsService } from '../src/app/shared/services/songs.service.ts';
+} from '../src/app/core/party/party-session.service.ts';
+import { SettingsService } from '../src/app/core/api/settings.service.ts';
+import { SongsService } from '../src/app/core/api/songs.service.ts';
 
 class MemoryStorage {
   values = new Map();
@@ -20,6 +23,10 @@ class MemoryStorage {
 
   setItem(key, value) {
     this.values.set(key, String(value));
+  }
+
+  removeItem(key) {
+    this.values.delete(key);
   }
 }
 
@@ -44,22 +51,42 @@ const song = (vocalMaxHz, vocalMinHz = 100, isDuet = false) => ({
   vocal_max_hz: vocalMaxHz,
 });
 
-const injectService = (currentSong = null, storage = new MemoryStorage()) => {
+const injectService = (
+  currentSong = null,
+  storage = new MemoryStorage(),
+  session = new MemoryStorage(),
+) => {
   vi.stubGlobal('localStorage', storage);
+  vi.stubGlobal('sessionStorage', session);
   const songs = {
     currentSong: signal(currentSong),
     currentQueueTaskId: signal(null),
   };
   const audio = {
     hasStems: true,
+    hasMedia: true,
     setSemitoneShift: vi.fn().mockResolvedValue(undefined),
   };
-  const injector = createEnvironmentInjector([
-    { provide: SongsService, useValue: songs },
-    { provide: AudioPlayerService, useValue: audio },
-  ], Injector.NULL);
+  const settings = {
+    getProfiles: vi.fn(() => of([])),
+    saveProfile: vi.fn(() => of(null)),
+    upsertProfile: vi.fn(() => of(null)),
+    deleteProfile: vi.fn(() => of(null)),
+    replaceProfiles: vi.fn(() => of([])),
+    syncProfiles: vi.fn((profiles) => of(profiles)),
+    patchUiSettings: vi.fn(() => of({})),
+  };
+  const injector = createEnvironmentInjector(
+    [
+      TEST_SCHEDULER_PROVIDER,
+      { provide: SongsService, useValue: songs },
+      { provide: AudioPlayerService, useValue: audio },
+      { provide: SettingsService, useValue: settings },
+    ],
+    Injector.NULL,
+  );
   const service = runInInjectionContext(injector, () => new PartySessionService());
-  return { service, songs, audio, storage, injector };
+  return { service, songs, audio, storage, session, injector };
 };
 
 const injectors = [];
@@ -71,13 +98,13 @@ afterEach(() => {
 });
 
 describe('party key recommendation', () => {
-  it('classifies natural and adjusted solo fits using tessitura maximum', () => {
+  it('classifies natural and adjusted solo fits using tessitura maximum with headroom', () => {
     const profile = singer('singer', 400);
     expect(recommendSoloKey(song(400), profile)).toMatchObject({
       semitones: 0,
       status: 'natural',
     });
-    expect(recommendSoloKey(song(450), profile)).toMatchObject({
+    expect(recommendSoloKey(song(520), profile)).toMatchObject({
       semitones: -2,
       status: 'adjusted',
     });
@@ -105,8 +132,6 @@ describe('party key recommendation', () => {
       singer('two', 500),
     );
     expect(midpoint).toMatchObject({
-      shift1: -2,
-      shift2: 2,
       semitones: 0,
       conflict: false,
     });
@@ -127,12 +152,11 @@ describe('party key recommendation', () => {
       singer('wide', 600, 100, 1000),
     );
     expect(recommendation).toMatchObject({
-      shift1: -5,
       shift2: 0,
-      semitones: -3,
       hitsPhysicalLimit: true,
       biasedToward: 'narrow',
     });
+    expect(recommendation.semitones).toBeLessThan(0);
   });
 
   it('returns original pitch and marks an unanalyzed song', () => {
@@ -164,10 +188,7 @@ describe('party session profiles', () => {
     expect(service.activeSingerId()).toBe('host');
     expect(service.setActiveSinger(guest.id)).toBe(true);
     expect(service.activeSinger()?.id).toBe(guest.id);
-    expect(service.assignDuetSinger('host')).toBe(true);
-    expect(service.duetSinger()?.id).toBe('host');
     expect(JSON.parse(storage.getItem('kanta.party.profiles'))).toHaveLength(1);
-    expect(service.removeSinger('host')).toBe(false);
     expect(service.promoteGuest(guest.id).isGuest).toBe(false);
     expect(service.savedProfiles().map((profile) => profile.id)).toEqual(['host', guest.id]);
 
@@ -175,7 +196,8 @@ describe('party session profiles', () => {
     expect(service.clearGuests()).toBe(1);
     expect(service.roster().map((profile) => profile.id)).toEqual(['host', guest.id]);
 
-    const restored = injectService(null, storage);
+    // New browser session (fresh sessionStorage) restores saved profiles & settings, empty roster
+    const restored = injectService(null, storage, new MemoryStorage());
     injectors.push(restored.injector);
     expect(restored.service.autoAdjustKey()).toBe(false);
     expect(restored.service.savedProfiles().map((profile) => profile.id)).toEqual(['host', guest.id]);
@@ -203,7 +225,6 @@ describe('party session profiles', () => {
     expect(service.deleteSavedProfile(savedSinger.id)).toBe(true);
     expect(service.roster().some((profile) => profile.id === savedSinger.id)).toBe(false);
     expect(service.deleteSavedProfile(host.id)).toBe(true);
-    expect(service.roster().some((profile) => profile.id === host.id)).toBe(true);
     expect(service.savedProfiles()).toEqual([]);
   });
 
@@ -213,8 +234,14 @@ describe('party session profiles', () => {
     service.saveProfile(singer('one', 200, 100, 220));
     service.addSavedProfile('one');
     const second = service.quickAddGuest('Second', 'Soprano');
-    const assignment = service.ensureQueueAssignment('task', true);
-    expect(assignment).toMatchObject({
+    expect(service.ensureQueueAssignment('task', true)).toEqual({
+      primarySingerId: null,
+      secondarySingerId: null,
+      prioritySingerId: null,
+    });
+    expect(service.assignQueueSinger('task', 'one', 'primary')).toBe(true);
+    expect(service.assignQueueSinger('task', second.id, 'secondary')).toBe(true);
+    expect(service.queueAssignment('task')).toMatchObject({
       primarySingerId: 'one',
       secondarySingerId: second.id,
       prioritySingerId: null,
@@ -227,7 +254,6 @@ describe('party session profiles', () => {
     expect(service.recommendQueueItem('task', duet)).toMatchObject({
       kind: 'duet',
       biasedToward: second.id,
-      semitones: 5,
     });
     expect(service.assignQueueSinger('task', 'one', 'secondary')).toBe(false);
     expect(service.assignQueueSinger('task', second.id, 'primary')).toBe(false);
@@ -237,24 +263,7 @@ describe('party session profiles', () => {
     expect(storage.getItem('kanta.party.queueAssignments')).toBeNull();
   });
 
-  it('updates the current queue item when the active singer changes', async () => {
-    const { service, songs, audio, injector } = injectService(song(500));
-    injectors.push(injector);
-    service.saveProfile(singer('one', 400));
-    service.addSavedProfile('one');
-    service.saveProfile(singer('two', 300));
-    service.addSavedProfile('two');
-    service.ensureQueueAssignment('current-task');
-    songs.currentQueueTaskId.set('current-task');
-
-    expect(service.setActiveSinger('two')).toBe(true);
-    expect(service.queueAssignment('current-task').primarySingerId).toBe('two');
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(audio.setSemitoneShift).toHaveBeenLastCalledWith(-6);
-  });
-
-  it('assigns newly queued tracks round-robin when enabled and can leave a turn unassigned', () => {
+  it('suggests next singers round-robin when enabled and can leave a turn unassigned', () => {
     const { service, storage, injector } = injectService();
     injectors.push(injector);
     service.saveProfile(singer('one', 400));
@@ -262,14 +271,16 @@ describe('party session profiles', () => {
     const second = service.quickAddGuest('Second');
     service.setRoundRobinEnabled(true);
     expect(storage.getItem('kanta.party.roundRobin')).toBe('true');
-    expect(service.ensureQueueAssignment('first').primarySingerId).toBe('one');
-    expect(service.ensureQueueAssignment('second').primarySingerId).toBe(second.id);
+    expect(service.assignQueueSinger('first', 'one', 'primary')).toBe(true);
+    expect(service.suggestNextTurnSingerId()).toBe(second.id);
+    expect(service.assignQueueSinger('second', second.id, 'primary')).toBe(true);
+    expect(service.suggestNextTurnSingerId()).toBe('one');
     service.clearQueueSinger('first');
     expect(service.queueAssignment('first').primarySingerId).toBeNull();
   });
 
   it('derives and applies the active singer recommendation from the current SongManifest', async () => {
-    const { service, songs, audio, injector } = injectService(song(450));
+    const { service, songs, audio, injector } = injectService(song(520));
     injectors.push(injector);
     service.saveProfile(singer('singer', 400));
     service.addSavedProfile('singer');

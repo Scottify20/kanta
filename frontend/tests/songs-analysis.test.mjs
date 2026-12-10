@@ -2,7 +2,7 @@ import '@angular/compiler';
 import { signal } from '@angular/core';
 import { describe, expect, it, vi } from 'vitest';
 import { of } from 'rxjs';
-import { SongsService } from '../src/app/shared/services/songs.service.ts';
+import { SongsService } from '../src/app/core/api/songs.service.ts';
 
 const song = {
   artist: 'Artist',
@@ -25,7 +25,7 @@ function serviceWithHttp(http) {
 
 describe('song vocal and batch analysis requests', () => {
   it('forces vocal range re-analysis even when a result and prior attempt exist', async () => {
-    const updated = { ...song, vocal_min_hz: 110, vocal_max_hz: 220 };
+    const updated = { ...song, display_title: 'Title', vocal_min_hz: 110, vocal_max_hz: 220 };
     const http = { post: vi.fn(() => of({ song: updated })) };
     const service = serviceWithHttp(http);
     service.vocalRangeAttempts.add('Artist\u0000Album\u0000Title');

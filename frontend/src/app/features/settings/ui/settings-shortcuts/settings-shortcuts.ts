@@ -15,7 +15,7 @@ import {
   LucideX,
 } from '@lucide/angular';
 
-import { Tooltip } from '../../../../shared/directives/tooltip';
+import { Tooltip } from '../../../../shared/directives/tooltip.directive';
 import {
   ShortcutActionId,
   ShortcutCategory,
@@ -23,7 +23,7 @@ import {
   ShortcutsService,
   comboFromKeyboardEvent,
   formatShortcutCaps,
-} from '../../../../shared/services/shortcuts.service';
+} from '../../../../core/shell/shortcuts.service';
 
 interface ShortcutGroup {
   id: ShortcutCategory;

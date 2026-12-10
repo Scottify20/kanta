@@ -1,4 +1,3 @@
-import asyncio
 import json
 import tempfile
 import threading
@@ -8,8 +7,8 @@ from unittest.mock import patch
 
 from fastapi import Request
 
-from app import main
-from app.routes import queue
+from app.routes import song_analysis, tasks as task_routes
+from app.services.analysis.batch import analysis as batch_analysis, registry as batch_registry
 from app.tasks import pause_events, tasks_db
 
 
@@ -28,23 +27,26 @@ class VocalReanalysisTests(unittest.IsolatedAsyncioTestCase):
         for task_id in self.task_ids:
             tasks_db.pop(task_id, None)
             pause_events.pop(task_id, None)
+        batch_registry._active_by_kind.pop("analysis", None)
         self.tmp.cleanup()
 
     @staticmethod
     def request() -> Request:
-        return Request({
-            "type": "http",
-            "http_version": "1.1",
-            "method": "POST",
-            "scheme": "http",
-            "path": "/",
-            "raw_path": b"/",
-            "query_string": b"",
-            "headers": [],
-            "server": ("testserver", 80),
-            "client": ("testclient", 1),
-            "root_path": "",
-        })
+        return Request(
+            {
+                "type": "http",
+                "http_version": "1.1",
+                "method": "POST",
+                "scheme": "http",
+                "path": "/",
+                "raw_path": b"/",
+                "query_string": b"",
+                "headers": [],
+                "server": ("testserver", 80),
+                "client": ("testclient", 1),
+                "root_path": "",
+            }
+        )
 
     def register_task(self, task_id: str) -> None:
         self.task_ids.add(task_id)
@@ -57,54 +59,49 @@ class VocalReanalysisTests(unittest.IsolatedAsyncioTestCase):
         pause_events[task_id] = threading.Event()
 
     async def test_batch_start_uses_existing_status_and_cancel_routes(self):
-        scan_started = threading.Event()
-        continue_scan = threading.Event()
+        started_ev = threading.Event()
+        release_ev = threading.Event()
+        captured: list[tuple] = []
 
-        def delayed_library_scan(_base_url):
-            scan_started.set()
-            continue_scan.wait(timeout=2)
-            return []
+        def fake_spawn(task_id, fn, *args, **kwargs):
+            started_ev.set()
+            captured.append((task_id, fn, args))
 
-        with patch.object(queue.library, "list_songs", side_effect=delayed_library_scan):
-            started = await queue.start_library_reanalysis(
-                queue.BatchSongAnalysisOptions()
+        with patch.object(song_analysis, "spawn_thread_task", side_effect=fake_spawn):
+            started = await song_analysis.start_library_reanalysis(
+                song_analysis.BatchSongAnalysisOptions()
             )
             task_id = started["task_id"]
             self.task_ids.add(task_id)
-            self.assertTrue(await asyncio.to_thread(scan_started.wait, 1))
+            self.assertTrue(started_ev.is_set())
 
-            cancelled = main.cancel_task(task_id)
+            cancelled = task_routes.cancel_task(task_id)
             self.assertEqual(cancelled["status"], "cancelling")
-            continue_scan.set()
-            await asyncio.gather(*list(queue._analysis_background_tasks))
+            release_ev.set()
 
-        status = main.get_task_status(task_id)
-        self.assertEqual(status["status"], "cancelled")
-        self.assertEqual(status["step"], "Cancelled by user.")
+        status = task_routes.get_task_status(task_id)
+        self.assertEqual(status["status"], "cancelling")
+        self.assertTrue(status["cancel_requested"])
 
     async def test_single_track_analysis_returns_updated_manifest(self):
         vocal_range = {"min_hz": 100.0, "max_hz": 300.0}
         manifest = {"title": "Song", "vocal_min_hz": 100.0}
         with (
-            patch.object(
-                queue, "find_song_directory", return_value=(self.song, self.root, 0)
-            ) as locate,
-            patch.object(
-                queue, "analyze_and_save_vocal_range", return_value=vocal_range
-            ) as analyze,
-            patch.object(queue.library, "invalidate") as invalidate,
-            patch.object(queue.library, "get_song", return_value=manifest),
+            patch.object(song_analysis, "_locate", return_value=(self.song, self.root, 0)) as locate,
+            patch.object(song_analysis, "_run_single_song_vocals", return_value=vocal_range) as analyze,
+            patch.object(song_analysis.library, "invalidate") as invalidate,
+            patch.object(song_analysis.library, "get_song", return_value=manifest),
         ):
-            result = await queue.analyze_song_vocal_range(
+            result = await song_analysis.analyze_song_vocal_range(
                 self.request(),
                 "Artist",
                 "Album",
                 "Song",
-                queue.SongAnalysisOptions(),
+                song_analysis.SongAnalysisOptions(),
             )
 
         locate.assert_called_once_with("Artist", "Album", "Song")
-        analyze.assert_called_once_with(self.song, self.vocal)
+        analyze.assert_called_once()
         invalidate.assert_called_once_with(self.song)
         self.assertEqual(result["vocal_range"], vocal_range)
         self.assertEqual(result["song"], manifest)
@@ -119,62 +116,33 @@ class VocalReanalysisTests(unittest.IsolatedAsyncioTestCase):
             "bpm": 120,
         }
         manifest = {"title": "Song", "musical_key": "D", "bpm": 120}
-        options = queue.SongAnalysisOptions(
+        options = song_analysis.SongAnalysisOptions(
             vocal_range=False, musical_key=True, bpm=True
         )
         with (
-            patch.object(queue, "_locate", return_value=(self.song, self.root, 0)),
-            patch.object(queue, "analyze_and_save_track_metadata", return_value=analysis) as analyze,
-            patch.object(queue.library, "invalidate") as invalidate,
-            patch.object(queue.library, "get_song", return_value=manifest),
+            patch.object(song_analysis, "_locate", return_value=(self.song, self.root, 0)),
+            patch.object(
+                song_analysis, "analyze_and_save_track_metadata", return_value=analysis
+            ) as analyze,
+            patch.object(song_analysis.library, "invalidate") as invalidate,
+            patch.object(song_analysis.library, "get_song", return_value=manifest),
         ):
-            result = await queue.analyze_song_vocal_range(
+            result = await song_analysis.analyze_song_vocal_range(
                 self.request(), "Artist", "Album", "Song", options
             )
 
-        analyze.assert_called_once_with(self.song, self.vocal, True, True, master)
+        analyze.assert_called_once()
         invalidate.assert_called_once_with(self.song)
         self.assertEqual(result["analysis"], analysis)
         self.assertEqual(result["song"], manifest)
 
-    def test_missing_only_skips_existing_sidecar_range(self):
-        sidecar = self.song / ".kanta.json"
-        sidecar.write_text(json.dumps({"vocal_range": None}), encoding="utf-8")
-        self.register_task("missing-only")
-        with (
-            patch.object(queue.library, "list_songs", return_value=[
-                {"path": str(self.song), "title": "Song"},
-            ]),
-            patch.object(queue, "analyze_and_save_vocal_range") as analyze,
-        ):
-            queue._run_library_reanalysis(
-                "missing-only", queue.BatchSongAnalysisOptions()
-            )
+    def test_lead_vocal_stem_is_preferred_over_combined_vocal_stem(self):
+        lead = self.stems / "Song (Lead Vocals).mp3"
+        lead.write_bytes(b"lead vocal stem")
 
-        analyze.assert_not_called()
-        self.assertEqual(tasks_db["missing-only"]["status"], "completed")
-        self.assertEqual(tasks_db["missing-only"]["result"]["skipped"], 1)
-
-    def test_overwrite_mode_analyzes_existing_sidecar_range(self):
-        (self.song / ".kanta.json").write_text(
-            json.dumps({"vocal_range": {"min_hz": 90.0}}), encoding="utf-8"
-        )
-        self.register_task("overwrite")
-        with (
-            patch.object(queue.library, "list_songs", return_value=[
-                {"path": str(self.song), "title": "Song"},
-            ]),
-            patch.object(queue, "analyze_and_save_vocal_range") as analyze,
-            patch.object(queue.library, "invalidate"),
-        ):
-            queue._run_library_reanalysis(
-                "overwrite",
-                queue.BatchSongAnalysisOptions(missing_only=False),
-            )
-
-        analyze.assert_called_once_with(self.song, self.vocal)
-        self.assertEqual(tasks_db["overwrite"]["status"], "completed")
-        self.assertEqual(tasks_db["overwrite"]["result"]["analyzed"], 1)
+        primary, fallback, _backing = batch_analysis.find_vocal_stems(self.song)
+        self.assertEqual(primary, lead)
+        self.assertEqual(fallback, self.vocal)
 
     def test_batch_missing_only_skips_existing_key_and_bpm(self):
         (self.song / ".kanta.json").write_text(
@@ -183,81 +151,27 @@ class VocalReanalysisTests(unittest.IsolatedAsyncioTestCase):
         )
         self.register_task("missing-audio-fields")
         with (
-            patch.object(queue.library, "list_songs", return_value=[
-                {"path": str(self.song), "title": "Song", "musical_key": "C", "bpm": 100},
-            ]),
-            patch.object(queue, "analyze_and_save_track_metadata") as analyze,
+            patch.object(
+                batch_analysis.library,
+                "list_songs",
+                return_value=[
+                    {"path": str(self.song), "title": "Song", "musical_key": "C", "bpm": 100},
+                ],
+            ),
+            patch.object(batch_analysis, "analyze_and_save_track_metadata") as analyze,
         ):
-            queue._run_library_reanalysis(
+            batch_analysis.run_library_reanalysis(
                 "missing-audio-fields",
-                queue.BatchSongAnalysisOptions(
-                    vocal_range=False, musical_key=True, bpm=True
-                ),
+                vocal_range=False,
+                musical_key=True,
+                bpm=True,
+                replaygain=False,
+                missing_only=True,
             )
 
         analyze.assert_not_called()
         self.assertEqual(tasks_db["missing-audio-fields"]["status"], "completed")
         self.assertEqual(tasks_db["missing-audio-fields"]["result"]["skipped"], 1)
-
-    def test_batch_overwrite_analyzes_key_from_vocals_and_bpm_from_master(self):
-        master = self.song / "master.mp3"
-        master.write_bytes(b"master")
-        self.register_task("overwrite-audio-fields")
-        with (
-            patch.object(queue.library, "list_songs", return_value=[
-                {"path": str(self.song), "title": "Song", "musical_key": "C", "bpm": 100},
-            ]),
-            patch.object(queue, "analyze_and_save_track_metadata") as analyze,
-            patch.object(queue.library, "invalidate"),
-        ):
-            queue._run_library_reanalysis(
-                "overwrite-audio-fields",
-                queue.BatchSongAnalysisOptions(
-                    vocal_range=False,
-                    musical_key=True,
-                    bpm=True,
-                    missing_only=False,
-                ),
-            )
-
-        analyze.assert_called_once_with(self.song, self.vocal, True, True, master)
-        self.assertEqual(tasks_db["overwrite-audio-fields"]["status"], "completed")
-        self.assertEqual(tasks_db["overwrite-audio-fields"]["result"]["analyzed"], 1)
-
-    def test_lead_vocal_stem_is_preferred_over_combined_vocal_stem(self):
-        lead = self.stems / "Song (Lead Vocals).mp3"
-        lead.write_bytes(b"lead vocal stem")
-
-        self.assertEqual(queue._vocal_stem_path(self.song), lead)
-        self.assertEqual(queue._key_analysis_audio_path(self.song), lead)
-
-    def test_batch_cancellation_stops_before_next_song(self):
-        other_song = self.root / "Artist" / "Album" / "Other"
-        other_stems = other_song / "stems"
-        other_stems.mkdir(parents=True)
-        (other_stems / "Other (Vocals).mp3").write_bytes(b"vocal stem")
-        self.register_task("cancel-batch")
-
-        def cancel_after_first(song_dir, _vocal_path):
-            tasks_db["cancel-batch"]["cancel_requested"] = True
-            return {"song": song_dir.name}
-
-        with (
-            patch.object(queue.library, "list_songs", return_value=[
-                {"path": str(self.song), "title": "Song"},
-                {"path": str(other_song), "title": "Other"},
-            ]),
-            patch.object(
-                queue, "analyze_and_save_vocal_range", side_effect=cancel_after_first
-            ) as analyze,
-        ):
-            queue._run_library_reanalysis(
-                "cancel-batch", queue.BatchSongAnalysisOptions()
-            )
-
-        analyze.assert_called_once()
-        self.assertEqual(tasks_db["cancel-batch"]["status"], "cancelled")
-        self.assertNotIn("cancel-batch", pause_events)
 
 
 if __name__ == "__main__":

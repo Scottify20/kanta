@@ -22,15 +22,15 @@ import {
 } from '@lucide/angular';
 import { EMPTY, catchError, exhaustMap, interval, switchMap, takeWhile } from 'rxjs';
 
-import { ModalShell } from '../../../../shared/components/modal-shell/modal-shell';
-import { Tooltip } from '../../../../shared/directives/tooltip';
-import { MidiKaraokePlayerService } from '../../../../shared/services/midi-karaoke-player.service';
+import { ModalShell } from '../../../../shared/ui/modal-shell/modal-shell';
+import { Tooltip } from '../../../../shared/directives/tooltip.directive';
+import { MidiKaraokePlayerService } from '../../../../core/audio/midi-karaoke-player.service';
 import {
   SoundFontInfo,
   SoundFontsInventoryResponse,
   SoundFontsService,
-} from '../../../../shared/services/soundfonts.service';
-import { ToastService } from '../../../../shared/services/toast.service';
+} from '../../../../core/api/soundfonts.service';
+import { ToastService } from '../../../../core/shell/toast.service';
 
 @Component({
   selector: 'app-soundfont-manager',

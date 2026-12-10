@@ -1,0 +1,70 @@
+<div class="kanta-dropdown-root" cdkOverlayOrigin #origin="cdkOverlayOrigin">
+  <button
+    #triggerBtn
+    type="button"
+    class="kanta-dropdown-trigger"
+    data-keep-open
+    [class.is-open]="open()"
+    [disabled]="disabled()"
+    [attr.aria-label]="label()"
+    [attr.aria-expanded]="open()"
+    aria-haspopup="listbox"
+    (click)="toggle($event)"
+    (keydown)="onTriggerKeydown($event)"
+  >
+    <span class="kanta-dropdown-label" [class.is-placeholder]="!selectedOption()">
+      {{ selectedOption()?.label ?? placeholder() }}
+    </span>
+    @if (selectedOption()?.badge; as badge) {
+      <span class="kanta-dropdown-badge">{{ badge }}</span>
+    }
+    <svg class="kanta-dropdown-chevron" [class.is-rotated]="open()" lucideChevronDown [size]="16"></svg>
+  </button>
+
+  <ng-template
+    cdkConnectedOverlay
+    [cdkConnectedOverlayOrigin]="origin"
+    [cdkConnectedOverlayOpen]="open()"
+    [cdkConnectedOverlayPositions]="positions"
+    [cdkConnectedOverlayPush]="true"
+    [cdkConnectedOverlayViewportMargin]="12"
+    [cdkConnectedOverlayMinWidth]="menuWidth()"
+    [cdkConnectedOverlayPanelClass]="'kanta-submenu-pane'"
+  >
+    <div
+      #overlayEl
+      class="kanta-dropdown-overlay"
+      role="listbox"
+      tabindex="-1"
+      data-keep-open
+      (click)="$event.stopPropagation()"
+      (keydown)="onOverlayKeydown($event)"
+    >
+      @for (opt of options(); track opt.value) {
+        <button
+          type="button"
+          class="kanta-dropdown-item"
+          role="option"
+          data-keep-open
+          [disabled]="opt.disabled ?? false"
+          [class.selected]="opt.value === value()"
+          [attr.aria-selected]="opt.value === value()"
+          (click)="pick(opt, $event)"
+        >
+          <span class="kanta-dropdown-item-text">
+            <span class="kanta-dropdown-item-label">{{ opt.label }}</span>
+            @if (opt.hint) {
+              <span class="kanta-dropdown-item-hint">{{ opt.hint }}</span>
+            }
+          </span>
+          @if (opt.badge) {
+            <span class="kanta-dropdown-badge">{{ opt.badge }}</span>
+          }
+          @if (opt.value === value()) {
+            <svg class="kanta-dropdown-check" lucideCheck [size]="15"></svg>
+          }
+        </button>
+      }
+    </div>
+  </ng-template>
+</div>

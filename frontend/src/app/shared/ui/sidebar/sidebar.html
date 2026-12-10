@@ -1,0 +1,66 @@
+<div
+  class="nav-rail-shell"
+  [class.is-open]="open()"
+  [class.is-approaching]="approaching()"
+  (pointerleave)="onPointerLeave()"
+  (focusin)="onFocusIn()"
+  (focusout)="onFocusOut($event)"
+>
+  <button
+    #edgeTab
+    type="button"
+    class="edge-tab"
+    [class.has-activity]="libraryTools.anyRunning()"
+    aria-label="Open navigation"
+    (click)="openFromEdge()"
+  >
+    <svg class="edge-chevron" lucideChevronRight aria-hidden="true"></svg>
+    @if (libraryTools.anyRunning()) {
+      <span class="edge-batch-dot" aria-hidden="true"></span>
+    }
+  </button>
+
+  <aside class="nav-rail" aria-label="Main navigation" (pointerenter)="onRailEnter()">
+    <nav class="nav-list" aria-label="Primary">
+      <a
+        class="nav-item"
+        routerLink="/"
+        routerLinkActive="is-active"
+        [routerLinkActiveOptions]="{ exact: true }"
+        (click)="dismiss()"
+      >
+        <span class="nav-indicator" aria-hidden="true">
+          <svg class="nav-icon" lucideDisc3></svg>
+        </span>
+        <span class="nav-label">Player</span>
+      </a>
+
+      <a
+        class="nav-item"
+        routerLink="/catalog"
+        routerLinkActive="is-active"
+        (click)="dismiss()"
+      >
+        <span class="nav-indicator" aria-hidden="true">
+          <svg class="nav-icon" lucideLayoutGrid></svg>
+        </span>
+        <span class="nav-label">Catalog</span>
+      </a>
+
+      <a
+        class="nav-item"
+        routerLink="/settings"
+        routerLinkActive="is-active"
+        (click)="dismiss()"
+      >
+        <span class="nav-indicator" aria-hidden="true">
+          <svg class="nav-icon" lucideSettings></svg>
+          @if (libraryTools.anyRunning()) {
+            <span class="nav-batch-dot" aria-label="Batch job running"></span>
+          }
+        </span>
+        <span class="nav-label">Settings</span>
+      </a>
+    </nav>
+  </aside>
+</div>

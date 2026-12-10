@@ -9,7 +9,7 @@ import {
   signal,
 } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
-import { SetupService } from '../../../../shared/services/setup.service';
+import { SetupService } from '../../../../core/api/setup.service';
 import {
   LucideCheck,
   LucideCircleAlert,
@@ -20,16 +20,16 @@ import {
   LucideX,
   LucideSparkles
 } from '@lucide/angular';
-import { InfoTip } from '../../../../shared/components/info-tip/info-tip';
-import { ModalShell } from '../../../../shared/components/modal-shell/modal-shell';
+import { InfoTip } from '../../../../shared/ui/info-tip/info-tip';
+import { ModalShell } from '../../../../shared/ui/modal-shell/modal-shell';
 import {
   AppSettings,
   BackupCategory,
   BackupImportResult,
   BackupInspectResult,
   SettingsService,
-} from '../../../../shared/services/settings.service';
-import { ToastService } from '../../../../shared/services/toast.service';
+} from '../../../../core/api/settings.service';
+import { ToastService } from '../../../../core/shell/toast.service';
 
 interface CategoryDescriptor {
   id: BackupCategory;

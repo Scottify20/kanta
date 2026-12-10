@@ -6,17 +6,15 @@ from typing import Any, Literal, Optional
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from app.services import (
-    backup,
-    folder_dialog,
-    library,
-    profiles as profiles_service,
-    separator as separator_service,
-    storage,
-)
-from app.services.hardware import system_resources
-from app.services.lyrics_providers import PROVIDERS_BY_ID
-from app.services.settings import (
+from app.services.config import backup
+from app.services.core import folder_dialog
+from app.services.catalog import service as library
+from app.services.config import profiles as profiles_service
+from app.services.separation import pipeline as separator_service
+from app.services.core import storage
+from app.services.core.hardware import system_resources
+from app.services.lyrics.providers import PROVIDERS_BY_ID
+from app.services.config.settings import (
     DEFAULT_MIDI_LIBRARY_DIR,
     device_capabilities,
     get_analysis_karaoke_split,

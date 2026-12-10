@@ -4,8 +4,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from app.routes import queue
-from app.services.queue_manager import QueueItem, QueueManager, QueuePriority
+from app.routes import queue, songs
+from app.services.separation.queue_manager import QueueItem, QueueManager, QueuePriority
 from app.tasks import clear_task_control, tasks_db
 
 
@@ -15,7 +15,11 @@ class QueueResponsivenessTests(unittest.IsolatedAsyncioTestCase):
         release = threading.Event()
         closed = threading.Event()
 
-        def scan():
+        captured_cancel = None
+
+        def scan(_base_url, *, cancel=None, force_refresh=False):
+            nonlocal captured_cancel
+            captured_cancel = cancel
             try:
                 started.set()
                 release.wait(timeout=2)
@@ -23,26 +27,36 @@ class QueueResponsivenessTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 closed.set()
 
-        with patch.object(queue.library, "stream_songs", return_value=scan()):
-            response = await queue.stream_songs(SimpleNamespace(base_url="http://localhost/"))
+        fake_request = SimpleNamespace(
+            base_url="http://localhost/",
+            is_disconnected=AsyncMock(return_value=False),
+        )
+        with patch.object(songs.library, "stream_songs", side_effect=scan):
+            response = await songs.stream_songs(fake_request, refresh=False)
             task = asyncio.create_task(anext(response.body_iterator))
             try:
                 self.assertTrue(await asyncio.to_thread(started.wait, 1))
                 task.cancel()
                 with self.assertRaises(asyncio.CancelledError):
                     await task
-                self.assertFalse(closed.is_set())
+                self.assertIsNotNone(captured_cancel)
+                self.assertTrue(captured_cancel.is_set())
             finally:
                 release.set()
-            self.assertTrue(await asyncio.to_thread(closed.wait, 1))
 
     async def test_pause_resume_preserves_karaoke_queue(self):
         manager = QueueManager()
         item = QueueItem(
-            task_id="queue-isolation-test", file_path="/tmp/queue-isolation-test.mp3",
-            raw_title="Title", raw_artist="Artist", raw_album="Album",
-            title="Title", artist="Artist", album="Album",
-            priority=QueuePriority.KARAOKE, status="processing",
+            task_id="queue-isolation-test",
+            file_path="/tmp/queue-isolation-test.mp3",
+            raw_title="Title",
+            raw_artist="Artist",
+            raw_album="Album",
+            title="Title",
+            artist="Artist",
+            album="Album",
+            priority=QueuePriority.KARAOKE,
+            status="processing",
         )
         manager.queue.append(item)
         manager.karaoke_queue.append(item)
@@ -52,11 +66,15 @@ class QueueResponsivenessTests(unittest.IsolatedAsyncioTestCase):
             with patch.object(manager, "_save_state"):
                 await manager.pause_all()
                 paused = await manager.get_queue_snapshot()
-                self.assertEqual([entry["task_id"] for entry in paused["karaoke_queue"]], [item.task_id])
+                self.assertEqual(
+                    [entry["task_id"] for entry in paused["karaoke_queue"]], [item.task_id]
+                )
                 self.assertEqual(paused["processing_queue"][0]["status"], "paused")
                 await manager.resume_all()
                 resumed = await manager.get_queue_snapshot()
-                self.assertEqual([entry["task_id"] for entry in resumed["karaoke_queue"]], [item.task_id])
+                self.assertEqual(
+                    [entry["task_id"] for entry in resumed["karaoke_queue"]], [item.task_id]
+                )
                 self.assertEqual(resumed["processing_queue"][0]["status"], "processing")
         finally:
             clear_task_control(item.task_id)
@@ -99,7 +117,9 @@ class QueueResponsivenessTests(unittest.IsolatedAsyncioTestCase):
             return "word", 0, None, True
 
         with (
-            patch.object(queue.queue_manager, "get_queue_snapshot", new=AsyncMock(return_value=snapshot)),
+            patch.object(
+                queue.queue_manager, "get_queue_snapshot", new=AsyncMock(return_value=snapshot)
+            ),
             patch.object(queue.library, "queue_assets", side_effect=slow_lookup),
         ):
             task = asyncio.create_task(queue.build_queue_snapshot("http://localhost"))

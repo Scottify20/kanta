@@ -1,8 +1,8 @@
 import { ChangeDetectionStrategy, Component, input, output } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { LucideCircleAlert, LucideFolderOpen, LucidePlus, LucideTrash2 } from '@lucide/angular';
-import { Tooltip } from '../../../../shared/directives/tooltip';
-import { OutputDirectoryStatus } from '../../../../shared/services/settings.service';
+import { Tooltip } from '../../../../shared/directives/tooltip.directive';
+import { OutputDirectoryStatus } from '../../../../core/api/settings.service';
 
 @Component({
   selector: 'app-settings-folders',

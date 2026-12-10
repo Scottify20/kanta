@@ -4,8 +4,8 @@ from typing import Any, Dict
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
-from app.services import playlists
-from app.services.settings import find_song_directory
+from app.services.config import playlists
+from app.services.config.settings import find_song_directory
 
 router = APIRouter(prefix="/api/playlists", tags=["Playlists"])
 

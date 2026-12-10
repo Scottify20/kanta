@@ -1,45 +1,38 @@
-# Python
+# Python & Backend Tooling
 /backend/venv/
-/backend/__pycache__/
-/backend/**/__pycache__/
+/backend/.venv/
+**/__pycache__/
 /backend/.pytest_cache/
 /backend/.mypy_cache/
 /backend/.ruff_cache/
 *.py[cod]
-
-# Local backend state and generated media
-/backend/.env
-/backend/settings.json
-/backend/artist_info.json
-/backend/artist_photos/
-/backend/playlists.json
-/backend/uploads/
-/backend/queue_state.json
-/backend/temp_processing/
-/backend/separated/
 /backend/build/
 /backend/dist/
 /backend/vendor/
 /backend/*.egg-info/
+*.spec.bak
+
+# Backend Runtime Data & Generated Media
+/backend/.env
+/backend/kanta.db*
+/backend/settings.json
+/backend/profiles.json
+/backend/playlists.json
+/backend/queue_state.json
+/backend/artist_info.json
+/backend/artist_photos/
+/backend/bin/
+/backend/cache/
+/backend/image_cache/
+/backend/logs/
+/backend/midi_library/
+/backend/separated/
 /backend/models/*
 !/backend/models/*.yaml
-# /backend/logs/
-# /backend/tests/
+*.kanta.json
+.*.tmp
 
-# Frontend
-/frontend/node_modules/
-/frontend/dist/
-/frontend/.angular/
-/frontend/coverage/
-/frontend/out-tsc/
-/frontend/src-tauri/target/
-/frontend/src-tauri/gen/
-/frontend/src-tauri/binaries/*
-!/frontend/src-tauri/binaries/.gitignore
-*.spec.bak
-npm-debug.log*
-
-# Packaged installers
+# Packaged Installers
 *.deb
 *.msi
 *.exe
@@ -47,21 +40,10 @@ npm-debug.log*
 *.AppImage
 *.rpm
 
-# Local workspace and OS files
+# OS & Local Workspace Files
 .DS_Store
 Thumbs.db
-
-node_modules/
-backend/logs/
-
-commits.txt
-previous commit.txt
-backend/cache/
-changes.diff
-tests
-
-backend/models/
-profiles.json
-
-kanta.db*
 AGENTS.md
+previous commit.txt
+commits.txt
+changes.diff

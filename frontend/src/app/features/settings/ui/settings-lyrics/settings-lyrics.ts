@@ -17,13 +17,13 @@ import {
   LucideListOrdered,
   LucideX,
 } from '@lucide/angular';
-import { InfoTip } from '../../../../shared/components/info-tip/info-tip';
-import { ModalShell } from '../../../../shared/components/modal-shell/modal-shell';
+import { InfoTip } from '../../../../shared/ui/info-tip/info-tip';
+import { ModalShell } from '../../../../shared/ui/modal-shell/modal-shell';
 import {
   LyricsProviderInfo,
   LyricsSettings,
   SettingsService,
-} from '../../../../shared/services/settings.service';
+} from '../../../../core/api/settings.service';
 
 @Component({
   selector: 'app-settings-lyrics',

@@ -11,18 +11,18 @@ import {
 import { LucideCircleAlert, LucideUserPlus } from '@lucide/angular';
 import { firstValueFrom } from 'rxjs';
 
-import { Tooltip } from '../../../../shared/directives/tooltip';
-import { LibraryService, songKey } from '../../../../shared/services/library.service';
-import { PartySessionService, UserProfile } from '../../../../shared/services/party-session.service';
-import { PlaybackActions } from '../../../../shared/services/playback-actions.service';
-import { SongAssignmentService } from '../../../../shared/services/song-assignment.service';
+import { Tooltip } from '../../../../shared/directives/tooltip.directive';
+import { CatalogService, songKey } from '../../../../core/catalog/catalog.service';
+import { PartySessionService, UserProfile } from '../../../../core/party/party-session.service';
+import { PlaybackActions } from '../../../../core/playback/playback-actions.service';
+import { SongAssignmentService } from '../../../../core/party/song-assignment.service';
 import {
   SongManifest,
   SongsService,
   hasVocalRange,
   hasVocalStem,
-} from '../../../../shared/services/songs.service';
-import { QueueItem } from '../../interfaces/queue.models';
+} from '../../../../core/api/songs.service';
+import { QueueItem } from '../../../../core/catalog/queue.models';
 
 @Component({
   selector: 'app-queue-party-controls',
@@ -38,7 +38,7 @@ export class QueuePartyControls {
   readonly duetPromptHandled = output<void>();
 
   protected readonly party = inject(PartySessionService);
-  private readonly library = inject(LibraryService);
+  private readonly library = inject(CatalogService);
   private readonly songsService = inject(SongsService);
   private readonly assignmentService = inject(SongAssignmentService);
   private readonly playbackActions = inject(PlaybackActions);

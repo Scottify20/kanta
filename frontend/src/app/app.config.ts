@@ -3,13 +3,9 @@ import { provideHttpClient } from '@angular/common/http';
 import { RouteReuseStrategy, provideRouter } from '@angular/router';
 
 import { routes } from './app.routes';
-import { KantaRouteReuseStrategy } from './shared/routing/kanta-route-reuse.strategy';
+import { KantaRouteReuseStrategy } from './core/shell/kanta-route-reuse.strategy';
 
-export let API_URL = 'http://127.0.0.1:8004';
-
-export function setApiPort(port: number): void {
-  API_URL = `http://127.0.0.1:${port}`;
-}
+export { API_URL, setApiPort } from './core/api/api-config';
 
 export const appConfig: ApplicationConfig = {
   providers: [

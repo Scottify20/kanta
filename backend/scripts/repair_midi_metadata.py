@@ -1,4 +1,4 @@
-"""Repair already-imported standalone MIDI folders with 6-digit videoke codes in Artist/Title.
+r"""Repair already-imported standalone MIDI folders with 6-digit videoke codes in Artist/Title.
 
 Usage (from backend/):
   .\venv\Scripts\python scripts/repair_midi_metadata.py           # dry run (preview only)
@@ -16,18 +16,18 @@ BACKEND_ROOT = Path(__file__).resolve().parents[1]
 if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
-from app.services import library
-from app.services.fsutil import atomic_write_json
-from app.services.library_record import is_midi_bucket_dir, midi_bucket_name
-from app.services.metadata import sanitize_filename
-from app.services.midi_metadata import (
+from app.services.catalog import service as library
+from app.services.core.fsutil import atomic_write_json
+from app.services.catalog.record import is_midi_bucket_dir, midi_bucket_name
+from app.services.media.metadata import sanitize_filename
+from app.services.midi.metadata import (
     clean_midi_display_name,
     find_song_midi_file,
     read_sidecar,
     song_has_audio,
 )
-from app.services.midi_parser import parse_midi_karaoke
-from app.services.settings import get_midi_library_dir
+from app.services.midi.parser import parse_midi_karaoke
+from app.services.config.settings import get_midi_library_dir
 
 _CODE_RE = re.compile(r"^\d{5,7}$")
 

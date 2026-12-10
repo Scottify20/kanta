@@ -10,9 +10,9 @@ import {
 } from '@angular/core';
 import { LucideCheck, LucideHardDrive, LucideRefreshCw, LucideX } from '@lucide/angular';
 import { Subscription } from 'rxjs';
-import { ModalShell } from '../../../../shared/components/modal-shell/modal-shell';
-import { Tooltip } from '../../../../shared/directives/tooltip';
-import { SettingsService, StorageDevice } from '../../../../shared/services/settings.service';
+import { ModalShell } from '../../../../shared/ui/modal-shell/modal-shell';
+import { Tooltip } from '../../../../shared/directives/tooltip.directive';
+import { SettingsService, StorageDevice } from '../../../../core/api/settings.service';
 
 @Component({
   selector: 'app-settings-storage-devices',

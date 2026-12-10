@@ -3,7 +3,7 @@ from typing import Any, Optional
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from app.services import profiles as profile_service
+from app.services.config import profiles as profile_service
 
 router = APIRouter(prefix="/api/profiles", tags=["Profiles"])
 

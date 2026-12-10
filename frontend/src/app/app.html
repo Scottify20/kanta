@@ -13,7 +13,7 @@
   </aside>
 
   <div class="content" #content>
-    <app-now-playing [active]="playerVisible()" [style.display]="playerVisible() ? 'block' : 'none'" />
+    <app-player [active]="playerVisible()" [style.display]="playerVisible() ? 'block' : 'none'" />
     <router-outlet></router-outlet>
   </div>
 
@@ -79,14 +79,14 @@
       @if (menu.selection || menu.input) {
         <hr />
       }
-      @if (menu.page === 'library' || menu.page === 'settings') {
+      @if (menu.page === 'catalog' || menu.page === 'settings') {
         <button type="button" role="menuitem" (click)="openContextPlayer()">
           <svg lucideDisc3 [size]="16" aria-hidden="true"></svg>
           <span>Open player</span>
         </button>
       }
-      @if (menu.page !== 'library') {
-        <button type="button" role="menuitem" (click)="openContextLibrary()">
+      @if (menu.page !== 'catalog') {
+        <button type="button" role="menuitem" (click)="openContextCatalog()">
           <svg lucideLayoutGrid [size]="16" aria-hidden="true"></svg>
           <span>Go to catalog</span>
         </button>
@@ -97,7 +97,7 @@
           <span>Go to settings</span>
         </button>
       }
-      <button type="button" role="menuitem" (click)="refreshContextLibrary()">
+      <button type="button" role="menuitem" (click)="refreshContextCatalog()">
         <svg lucideRefreshCw [size]="16" aria-hidden="true"></svg>
         <span>Refresh catalog</span>
       </button>

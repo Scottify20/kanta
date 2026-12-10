@@ -1,5 +1,5 @@
 import { ChangeDetectionStrategy, Component, input } from '@angular/core';
-import { InfoTip } from '../../../../shared/components/info-tip/info-tip';
+import { InfoTip } from '../../../../shared/ui/info-tip/info-tip';
 
 @Component({
   selector: 'app-settings-section',

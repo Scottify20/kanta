@@ -30,42 +30,42 @@ import {
 } from '@lucide/angular';
 import { EMPTY, catchError, filter, map, retry, startWith } from 'rxjs';
 
-import { MetadataEditor } from './features/library/ui/metadata-editor/metadata-editor';
+import { MetadataEditor } from './shared/modals/metadata-editor/metadata-editor';
 import { QueueSheet } from './features/queue/ui/queue-sheet/queue-sheet';
-import { MiniLyrics } from './features/now-playing/ui/mini-lyrics/mini-lyrics';
-import { NowPlaying } from './features/now-playing/now-playing';
-import { Backdrop } from './shared/components/backdrop/backdrop';
-import { ContextMenu } from './shared/components/context-menu/context-menu';
-import { ToastHost } from './shared/components/toast-host/toast-host';
-import { SetupModal } from './shared/components/setup-modal/setup-modal';
-import { Sidebar } from './shared/components/sidebar/sidebar';
-import { AudioPlayerService } from './shared/services/audio-player.service';
-import { ClientLogBridgeService } from './shared/services/client-log-bridge.service';
-import { DevLogsService } from './shared/services/dev-logs.service';
-import { FullscreenService } from './shared/services/fullscreen.service';
-import { KANTA_DRAG_TYPE, LayoutService } from './shared/services/layout.service';
-import { OverlayScrollbarService } from './shared/services/overlay-scrollbar.service';
+import { MiniLyrics } from './features/player/ui/mini-lyrics/mini-lyrics';
+import { Player } from './features/player/player';
+import { Backdrop } from './shared/ui/backdrop/backdrop';
+import { ContextMenu } from './shared/ui/context-menu/context-menu';
+import { ToastHost } from './shared/ui/toast-host/toast-host';
+import { SetupModal } from './shared/modals/setup-modal/setup-modal';
+import { Sidebar } from './shared/ui/sidebar/sidebar';
+import { AudioPlayerService } from './core/audio/audio-player.service';
+import { ClientLogBridgeService } from './core/api/client-log-bridge.service';
+import { DevLogsService } from './core/shell/dev-logs.service';
+import { FullscreenService } from './core/shell/fullscreen.service';
+import { KANTA_DRAG_TYPE, LayoutService } from './core/shell/layout.service';
+import { OverlayScrollbarService } from './core/shell/overlay-scrollbar.service';
 import { autoScrollDuringDrag } from './shared/util/drag-autoscroll';
-import { EntryActionsService } from './shared/services/entry-actions.service';
-import { LibraryService, SongRef, songKey } from './shared/services/library.service';
-import { LyricsColorService } from './shared/services/lyrics-color.service';
-import { LyricsDisplayService } from './shared/services/lyrics-display.service';
-import { MicPitchService } from './shared/services/mic-pitch.service';
-import { PartySessionService } from './shared/services/party-session.service';
-import { PlaybackSettingsService } from './shared/services/playback-settings.service';
-import { PlaybackTransportService } from './shared/services/playback-transport.service';
-import { PlaylistsService } from './shared/services/playlists.service';
-import { SetupService } from './shared/services/setup.service';
-import { SettingsService } from './shared/services/settings.service';
-import { ShortcutsService } from './shared/services/shortcuts.service';
-import { SongManifest, SongsService } from './shared/services/songs.service';
-import { SplashScreenService } from './shared/services/splash-screen.service';
-import { VocalPocketService } from './shared/services/vocal-pocket.service';
-import { VocalTimbreService } from './shared/services/vocal-timbre.service';
-import { VoiceFxEngineService } from './shared/services/voice-fx-engine.service';
-import { QueueItem } from './features/queue/interfaces/queue.models';
-import { PopupStateService } from './shared/services/popup-state.service';
-import { ToastService } from './shared/services/toast.service';
+import { EntryActionsService } from './core/catalog/entry-actions.service';
+import { CatalogService, SongRef, songKey } from './core/catalog/catalog.service';
+import { LyricsColorService } from './core/playback/lyrics-color.service';
+import { LyricsDisplayService } from './core/playback/lyrics-display.service';
+import { MicPitchService } from './core/audio/mic-pitch.service';
+import { PartySessionService } from './core/party/party-session.service';
+import { PlaybackSettingsService } from './core/playback/playback-settings.service';
+import { PlaybackTransportService } from './core/playback/playback-transport.service';
+import { PlaylistsService } from './core/api/playlists.service';
+import { SetupService } from './core/api/setup.service';
+import { SettingsService } from './core/api/settings.service';
+import { ShortcutsService } from './core/shell/shortcuts.service';
+import { SongManifest, SongsService } from './core/api/songs.service';
+import { SplashScreenService } from './core/shell/splash-screen.service';
+import { VocalPocketService } from './core/audio/vocal-pocket.service';
+import { VocalTimbreService } from './core/audio/vocal-timbre.service';
+import { VoiceFxEngineService } from './core/audio/voice-fx-engine.service';
+import { QueueItem } from './core/catalog/queue.models';
+import { PopupStateService } from './core/shell/popup-state.service';
+import { ToastService } from './core/shell/toast.service';
 
 @Component({
   selector: 'app-root',
@@ -79,7 +79,7 @@ import { ToastService } from './shared/services/toast.service';
     ToastHost,
     MetadataEditor,
     MiniLyrics,
-    NowPlaying,
+    Player,
     ContextMenu,
     LucideCheckCheck,
     LucideClipboardPaste,
@@ -103,7 +103,7 @@ export class App implements OnDestroy {
   readonly setup = inject(SetupService);
   readonly settings = inject(SettingsService);
   readonly entryActions = inject(EntryActionsService);
-  readonly library = inject(LibraryService);
+  readonly library = inject(CatalogService);
 
   private readonly clientLogs = inject(ClientLogBridgeService);
   private readonly devLogs = inject(DevLogsService);
@@ -208,7 +208,7 @@ export class App implements OnDestroy {
   readonly contextMenu = signal<{
     x: number;
     y: number;
-    page: 'library' | 'settings' | 'other';
+    page: 'catalog' | 'settings' | 'other';
     input: HTMLInputElement | HTMLTextAreaElement | null;
     selection: string;
     start: number;
@@ -297,7 +297,7 @@ export class App implements OnDestroy {
         if (!this.logsWindow) {
           this.clientLogs.debug('router', `Route → ${event.urlAfterRedirects || '/'}`, 'ui');
         }
-        if (!this.isLibraryRoute(event.urlAfterRedirects)) {
+        if (!this.isCatalogRoute(event.urlAfterRedirects)) {
           const content = this.contentElement()?.nativeElement;
           if (content) content.scrollTop = 0;
         }
@@ -352,8 +352,8 @@ export class App implements OnDestroy {
     }
   }
 
-  private isLibraryRoute(url: string): boolean {
-    return this.router.parseUrl(url).root.children['primary']?.segments[0]?.path === 'library';
+  private isCatalogRoute(url: string): boolean {
+    return this.router.parseUrl(url).root.children['primary']?.segments[0]?.path === 'catalog';
   }
 
   private isSettingsRoute(url: string): boolean {
@@ -368,7 +368,7 @@ export class App implements OnDestroy {
     }
     event.preventDefault();
     const hasOpenModal = Boolean(
-      this.document.querySelector('[aria-modal="true"], app-metadata-editor'),
+      this.document.querySelector('[aria-modal="true"]'),
     );
     if (hasOpenModal) {
       this.contextMenu.set(null);
@@ -389,7 +389,7 @@ export class App implements OnDestroy {
     this.contextMenu.set({
       x: event.clientX,
       y: event.clientY,
-      page: this.isLibraryRoute(url) ? 'library' : this.isSettingsRoute(url) ? 'settings' : 'other',
+      page: this.isCatalogRoute(url) ? 'catalog' : this.isSettingsRoute(url) ? 'settings' : 'other',
       input,
       selection,
       start: input?.selectionStart ?? 0,
@@ -448,9 +448,9 @@ export class App implements OnDestroy {
     input?.select();
   }
 
-  openContextLibrary(): void {
+  openContextCatalog(): void {
     this.contextMenu.set(null);
-    void this.router.navigateByUrl('/library');
+    void this.router.navigateByUrl('/catalog');
   }
 
   openContextSettings(): void {
@@ -468,10 +468,10 @@ export class App implements OnDestroy {
     this.layout.toggleQueue();
   }
 
-  refreshContextLibrary(): void {
+  refreshContextCatalog(): void {
     this.contextMenu.set(null);
     void this.library.refreshFromDisk().catch((error: unknown) => {
-      console.error('Could not refresh library:', error);
+      console.error('Could not refresh catalog:', error);
     });
   }
 
@@ -515,7 +515,7 @@ export class App implements OnDestroy {
       if (this.shortcuts.matches('nav-library', event)) {
         event.preventDefault();
         this.layout.closeSidebar();
-        void this.router.navigateByUrl('/library');
+        void this.router.navigateByUrl('/catalog');
         return;
       }
       if (this.shortcuts.matches('nav-settings', event)) {
@@ -529,7 +529,7 @@ export class App implements OnDestroy {
     if (isTyping) return;
 
     const hasModal = Boolean(
-      this.document.querySelector('[aria-modal="true"], app-metadata-editor'),
+      this.document.querySelector('[aria-modal="true"]'),
     );
 
     if (!hasModal) {

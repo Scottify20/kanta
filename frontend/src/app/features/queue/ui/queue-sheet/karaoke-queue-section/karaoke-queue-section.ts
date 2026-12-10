@@ -15,13 +15,13 @@ import {
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { LucideListMusic } from '@lucide/angular';
 
-import { QueueItem } from '../../../interfaces/queue.models';
+import { QueueItem } from '../../../../../core/catalog/queue.models';
 import { QueueTrackSummary } from '../../queue-track-summary/queue-track-summary';
 import { QueueItemActions } from '../../queue-item-actions/queue-item-actions';
-import { SongRef, songKey, songCover, LibraryService } from '../../../../../shared/services/library.service';
+import { SongRef, songKey, songCover, CatalogService } from '../../../../../core/catalog/catalog.service';
 import { activeDragSongs, readDragPayload } from '../../../../../shared/util/drag-payload';
-import { KANTA_DRAG_TYPE, LayoutService } from '../../../../../shared/services/layout.service';
-import { PlaybackActions } from '../../../../../shared/services/playback-actions.service';
+import { KANTA_DRAG_TYPE, LayoutService } from '../../../../../core/shell/layout.service';
+import { PlaybackActions } from '../../../../../core/playback/playback-actions.service';
 import { MarqueeBox, MarqueeController, applyExplorerClick } from '../../../../../shared/util/explorer-selection';
 import { VerticalQueueDragController } from '../../../../../shared/util/queue-reorder';
 
@@ -53,7 +53,7 @@ export class KaraokeQueueSection {
 
   protected readonly layout = inject(LayoutService);
   private readonly actions = inject(PlaybackActions);
-  private readonly library = inject(LibraryService);
+  private readonly library = inject(CatalogService);
   private readonly destroyRef = inject(DestroyRef);
 
   readonly karaokeSection = viewChild<ElementRef<HTMLElement>>('karaokeSection');

@@ -1,6 +1,6 @@
 import { signal } from '@angular/core';
-import { KANTA_DRAG_TYPE } from '../services/layout.service';
-import { SongRef } from '../services/library.service';
+import { KANTA_DRAG_TYPE } from '../../core/shell/layout.service';
+import { SongRef } from '../../core/catalog/catalog.service';
 import { sizedImageUrl } from './image-url';
 
 export interface DragPreviewOptions {

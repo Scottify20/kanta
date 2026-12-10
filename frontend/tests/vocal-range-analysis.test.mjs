@@ -3,13 +3,14 @@ import { HttpClient } from '@angular/common/http';
 import { createEnvironmentInjector, Injector, runInInjectionContext, signal } from '@angular/core';
 import { describe, expect, it, vi } from 'vitest';
 import { of } from 'rxjs';
-import { LibraryService } from '../src/app/shared/services/library.service.ts';
-import { SongsService } from '../src/app/shared/services/songs.service.ts';
+import { CatalogService } from '../src/app/core/catalog/catalog.service.ts';
+import { SongsService } from '../src/app/core/api/songs.service.ts';
 
 const song = {
   artist: 'Artist Name',
   album: 'Album Name',
   title: 'Track Name',
+  display_title: 'Track Name',
   stems: [{ name: 'Track Name (Vocals).flac', url: '/vocals' }],
   lyrics: [],
   covers: [],
@@ -42,38 +43,40 @@ describe('on-demand vocal range analysis', () => {
     injector.destroy();
   });
 
-  it('deduplicates library requests and refreshes the indexed song', async () => {
+  it('deduplicates catalog requests and refreshes the indexed song', async () => {
     const updated = { ...song, vocal_min_hz: 110, vocal_max_hz: 440 };
     let resolveAnalysis;
     const songsService = {
       analyzeSongVocalRange: vi.fn(() => new Promise((resolve) => { resolveAnalysis = resolve; })),
     };
-    const library = Object.create(LibraryService.prototype);
-    library.songs = signal([song]);
-    library.vocalRangeRequests = new Map();
-    library.vocalRangeAnalysisQueue = Promise.resolve();
-    library.songsService = songsService;
-    library.toast = { error: vi.fn() };
+    const catalog = Object.create(CatalogService.prototype);
+    catalog.songs = signal([song]);
+    catalog.pagedMode = signal(false);
+    catalog.vocalRangeRequests = new Map();
+    catalog.vocalRangeAnalysisQueue = Promise.resolve();
+    catalog.songsService = songsService;
+    catalog.toast = { error: vi.fn() };
 
-    const first = library.requestVocalRangeAnalysis(song);
-    const second = library.requestVocalRangeAnalysis(song);
+    const first = catalog.requestVocalRangeAnalysis(song);
+    const second = catalog.requestVocalRangeAnalysis(song);
     await Promise.resolve();
     expect(songsService.analyzeSongVocalRange).toHaveBeenCalledOnce();
     resolveAnalysis(updated);
     await Promise.all([first, second]);
-    expect(library.songs()).toEqual([updated]);
-    expect(library.toast.error).not.toHaveBeenCalled();
+    expect(catalog.songs()).toEqual([updated]);
+    expect(catalog.toast.error).not.toHaveBeenCalled();
   });
 
   it('does not request analysis when a vocal stem is unavailable', async () => {
-    const library = Object.create(LibraryService.prototype);
-    library.songsService = { analyzeSongVocalRange: vi.fn() };
-    library.vocalRangeRequests = new Map();
-    library.toast = { error: vi.fn() };
+    const catalog = Object.create(CatalogService.prototype);
+    catalog.songsService = { analyzeSongVocalRange: vi.fn() };
+    catalog.pagedMode = signal(false);
+    catalog.vocalRangeRequests = new Map();
+    catalog.toast = { error: vi.fn() };
 
-    await expect(library.requestVocalRangeAnalysis({ ...song, stems: [] })).resolves.toMatchObject({
+    await expect(catalog.requestVocalRangeAnalysis({ ...song, stems: [] })).resolves.toMatchObject({
       vocal_max_hz: null,
     });
-    expect(library.songsService.analyzeSongVocalRange).not.toHaveBeenCalled();
+    expect(catalog.songsService.analyzeSongVocalRange).not.toHaveBeenCalled();
   });
 });

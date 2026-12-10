@@ -1,6 +1,6 @@
 import { containsNonLatin } from '@braccato/core/text';
 import type { Lyric } from '@braccato/parsers';
-import type { LyricsDisplayMode } from '../services/lyrics-display.service';
+import type { LyricsDisplayMode } from '../../core/playback/lyrics-display.service';
 
 export function lyricRomanization(lyric: Lyric): string | null {
   const text =

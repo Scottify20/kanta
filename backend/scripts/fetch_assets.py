@@ -17,9 +17,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from app.services import assets  # noqa: E402
-from app.services.hardware import INFERENCE_DEVICES  # noqa: E402
-from app.services.settings import (  # noqa: E402
+from app.services.config import assets  # noqa: E402
+from app.services.core.hardware import INFERENCE_DEVICES  # noqa: E402
+from app.services.config.settings import (  # noqa: E402
     OUTPUT_MODES,
     SEPARATION_QUALITIES,
     get_inference_device,

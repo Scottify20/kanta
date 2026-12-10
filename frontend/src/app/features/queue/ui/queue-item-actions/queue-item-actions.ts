@@ -31,17 +31,17 @@ import {
   LucideX,
 } from '@lucide/angular';
 
-import { ContextMenu } from '../../../../shared/components/context-menu/context-menu';
-import { PlaylistPicker } from '../../../../shared/components/playlist-picker/playlist-picker';
-import { PopupPanel } from '../../../../shared/components/popup-panel/popup-panel';
-import { Tooltip } from '../../../../shared/directives/tooltip';
-import { EntryActionsService } from '../../../../shared/services/entry-actions.service';
-import { LibraryService, songKey } from '../../../../shared/services/library.service';
-import { PlaylistsService } from '../../../../shared/services/playlists.service';
-import { SongManifest, SongsService } from '../../../../shared/services/songs.service';
-import { ToastService } from '../../../../shared/services/toast.service';
-import { UPLOAD_TASK_PREFIX } from '../../data-access/queue-import.service';
-import { QueueItem } from '../../interfaces/queue.models';
+import { ContextMenu } from '../../../../shared/ui/context-menu/context-menu';
+import { PlaylistPicker } from '../../../../shared/ui/playlist-picker/playlist-picker';
+import { PopupPanel } from '../../../../shared/ui/popup-panel/popup-panel';
+import { Tooltip } from '../../../../shared/directives/tooltip.directive';
+import { EntryActionsService } from '../../../../core/catalog/entry-actions.service';
+import { CatalogService, songKey } from '../../../../core/catalog/catalog.service';
+import { PlaylistsService } from '../../../../core/api/playlists.service';
+import { SongManifest, SongsService } from '../../../../core/api/songs.service';
+import { ToastService } from '../../../../core/shell/toast.service';
+import { UPLOAD_TASK_PREFIX } from '../../../../core/catalog/queue-import.service';
+import { QueueItem } from '../../../../core/catalog/queue.models';
 
 const SUBMENU_OPEN_DELAY_MS = 70;
 const SUBMENU_CLOSE_DELAY_MS = 160;
@@ -98,7 +98,7 @@ export class QueueItemActions {
   readonly batchRemove = output<void>();
 
   private readonly popup = viewChild(PopupPanel);
-  private readonly library = inject(LibraryService);
+  private readonly library = inject(CatalogService);
   private readonly songs = inject(SongsService);
   private readonly entryActions = inject(EntryActionsService);
   private readonly playlistsService = inject(PlaylistsService);

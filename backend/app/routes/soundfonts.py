@@ -10,7 +10,7 @@ from typing import Any
 from fastapi import APIRouter, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 
-from app.services import soundfonts as sf_service
+from app.services.config import soundfonts as sf_service
 from app.tasks import tasks_db
 
 logger = logging.getLogger("uvicorn")

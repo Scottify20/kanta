@@ -7,7 +7,7 @@
     "dev": "ng serve",
     "build": "ng build",
     "watch": "ng build --watch --configuration development",
-    "test": "ng test",
+    "test": "vitest run tests",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
     "doctor": "node scripts/kanta.mjs doctor",

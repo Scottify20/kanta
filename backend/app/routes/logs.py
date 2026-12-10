@@ -6,7 +6,7 @@ from fastapi import APIRouter, Body, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from app.services import log_buffer
+from app.services.core import log_buffer
 
 router = APIRouter(prefix="/api/logs", tags=["Logs"])
 

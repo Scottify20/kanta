@@ -19,9 +19,9 @@ import {
   LucideShield,
 } from '@lucide/angular';
 
-import { Tooltip } from '../../../../shared/directives/tooltip';
-import { SplashScreenService } from '../../../../shared/services/splash-screen.service';
-import { ToastService } from '../../../../shared/services/toast.service';
+import { Tooltip } from '../../../../shared/directives/tooltip.directive';
+import { SplashScreenService } from '../../../../core/shell/splash-screen.service';
+import { ToastService } from '../../../../core/shell/toast.service';
 
 interface AppRuntimeInfo {
   appName: string;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { filterImportFiles, matchImportFiles } from '../src/app/features/queue/ui/queue-sheet/import-files.ts';
+import { filterImportFiles, matchImportFiles } from '../src/app/core/catalog/import-files.ts';
 
 async function inspectMp4(file) {
   if (file.name === 'broken.mp4') throw new Error('Invalid MP4');
@@ -23,9 +23,9 @@ describe('processing folder imports', () => {
     const orphan = file('Other.ttml', 'Music/Album B/Other.ttml');
     const result = matchImportFiles([first, firstLyrics, second, secondLyrics, nested, unrelated, orphan]);
     expect(result.matches).toEqual([
-      { audio: first, lyrics: firstLyrics, ambiguous: false },
-      { audio: second, lyrics: secondLyrics, ambiguous: false },
-      { audio: nested, lyrics: undefined, ambiguous: false },
+      { audio: first, lyrics: firstLyrics, ambiguous: false, isMidi: false },
+      { audio: second, lyrics: secondLyrics, ambiguous: false, isMidi: false },
+      { audio: nested, lyrics: undefined, ambiguous: false, isMidi: false },
     ]);
     expect(result.unmatchedLyrics).toEqual([orphan]);
   });
@@ -40,8 +40,8 @@ describe('processing folder imports', () => {
       expect(result.skipped).toEqual([video]);
       expect(result.errors).toEqual([]);
       expect(matchImportFiles(result.files).matches).toEqual([
-        { audio, lyrics, ambiguous: false },
-        { audio: otherAudio, lyrics: undefined, ambiguous: false },
+        { audio, lyrics, ambiguous: false, isMidi: false },
+        { audio: otherAudio, lyrics: undefined, ambiguous: false, isMidi: false },
       ]);
     });
 
@@ -93,8 +93,8 @@ describe('processing folder imports', () => {
     const lyrics = file('Song.ttml', 'Music/Song.ttml');
     const result = matchImportFiles([a, b, lyrics]);
     expect(result.matches).toEqual([
-      { audio: a, lyrics: undefined, ambiguous: true },
-      { audio: b, lyrics: undefined, ambiguous: true },
+      { audio: a, lyrics: undefined, ambiguous: true, isMidi: false },
+      { audio: b, lyrics: undefined, ambiguous: true, isMidi: false },
     ]);
     expect(result.unmatchedLyrics).toEqual([]);
   });
@@ -113,10 +113,10 @@ describe('processing folder imports', () => {
     const lrc = file('song.LRC', 'Music/song.LRC');
     const ttml = file('song.ttml', 'Music/song.ttml');
     expect(matchImportFiles([audio, lrc]).matches).toEqual([
-      { audio, lyrics: lrc, ambiguous: false },
+      { audio, lyrics: lrc, ambiguous: false, isMidi: false },
     ]);
     const both = matchImportFiles([audio, lrc, ttml]);
-    expect(both.matches).toEqual([{ audio, lyrics: ttml, ambiguous: false }]);
+    expect(both.matches).toEqual([{ audio, lyrics: ttml, ambiguous: false, isMidi: false }]);
     expect(both.unmatchedLyrics).toEqual([]);
     expect(matchImportFiles([ttml, audio, lrc]).matches[0].lyrics).toBe(ttml);
   });
@@ -129,7 +129,7 @@ describe('processing folder imports', () => {
     const duplicateTtml = file('Song.TTML', 'Music/Song.TTML');
     expect(matchImportFiles([audio, lrc, duplicateLrc]).matches[0].ambiguous).toBe(true);
     expect(matchImportFiles([audio, lrc, duplicateLrc, ttml]).matches[0]).toEqual({
-      audio, lyrics: ttml, ambiguous: false,
+      audio, lyrics: ttml, ambiguous: false, isMidi: false,
     });
     expect(matchImportFiles([audio, ttml, duplicateTtml, lrc]).matches[0].ambiguous).toBe(true);
   });

@@ -9,9 +9,10 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException
 
-from app.services import model_registry, separator as separator_service
-from app.services.hardware import get_torch_import_error, system_resources
-from app.services.settings import (
+from app.services.config import model_registry
+from app.services.separation import pipeline as separator_service
+from app.services.core.hardware import get_torch_import_error, system_resources
+from app.services.config.settings import (
     get_inference_device,
     get_karaoke_model,
     get_model_dir,

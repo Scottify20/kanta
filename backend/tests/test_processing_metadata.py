@@ -11,15 +11,15 @@ from mutagen.mp4 import MP4
 from mutagen.oggopus import OggOpus
 from PIL import Image
 
-from app.services.metadata import (
+from app.services.media.metadata import (
     convert_and_tag_stem,
     create_compressed_original_with_cover,
     extract_metadata_and_setup_dirs,
     extract_raw_metadata,
 )
-from app.services.paths import run_ffmpeg
-from app.services.separator import _separator_input_path
-from app.services.tagging import read_duration
+from app.services.core.paths import run_ffmpeg
+from app.services.separation.runtime import separator_input_path as _separator_input_path
+from app.services.media.tagging import read_duration
 
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "ffmpeg and ffprobe are required")
@@ -79,7 +79,7 @@ class ProcessingMetadataTests(unittest.TestCase):
                 stem = self.root / f"stem.{extension}"
                 stem_input = self.root / f"stem-{extension}.wav"
                 shutil.copyfile(self.wav, stem_input)
-                with patch("app.services.metadata.get_output_quality", return_value="standard"):
+                with patch("app.services.media.metadata.get_output_quality", return_value="standard"):
                     create_compressed_original_with_cover(source, master, self.root / "missing.jpg",
                                                           "First artist", "Album", "Real title")
                     convert_and_tag_stem(stem_input, stem, "First artist", "Album",

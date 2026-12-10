@@ -15,27 +15,26 @@ from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from app.routes.song_assets import (
+from app.services.catalog import service as library
+from app.services.core.archive_extract import extract_archive_to_dir, is_archive_filename
+from app.services.core.fsutil import safe_upload_name
+from app.services.lyrics.service import classify_lyrics_content, upgrade_lyrics_from_file
+from app.services.media.enrichment import (
     MAX_LYRICS_BYTES,
     enrich_song_passive,
     refresh_song_lyrics,
 )
-from app.routes.songs import search_router, songs_router
-from app.services import library
-from app.services.archive_extract import extract_archive_to_dir, is_archive_filename
-from app.services.fsutil import safe_upload_name
-from app.services.lyrics import classify_lyrics_content, upgrade_lyrics_from_file
-from app.services.metadata import extract_raw_metadata
-from app.services.midi_karaoke import (
+from app.services.media.metadata import extract_raw_metadata
+from app.services.midi.karaoke import (
     MAX_MIDI_BYTES,
     find_song_midi_file,
     ingest_midi_karaoke_file,
     is_midi_filename,
     parse_midi_karaoke,
 )
-from app.services.paths import upload_dir
-from app.services.queue_manager import QueueItem, QueuePriority, queue_manager
-from app.services.settings import (
+from app.services.core.paths import upload_dir
+from app.services.separation.queue_manager import QueueItem, QueuePriority, queue_manager
+from app.services.config.settings import (
     find_song_directory,
     get_auto_fetch_missing_metadata,
     get_auto_reflow_midi_lyrics,
@@ -43,10 +42,8 @@ from app.services.settings import (
     get_midi_library_dir,
     get_output_dir,
 )
-from app.services.storage import ensure_output_root_available
-from app.services.tagging import AUDIO_SUFFIXES, read_display_names, read_duration
-
-__all__ = ["router", "songs_router", "search_router"]
+from app.services.core.storage import ensure_output_root_available
+from app.services.media.tagging import AUDIO_SUFFIXES, read_display_names, read_duration
 
 logger = logging.getLogger("uvicorn")
 router = APIRouter(prefix="/api/queue", tags=["Queue"])

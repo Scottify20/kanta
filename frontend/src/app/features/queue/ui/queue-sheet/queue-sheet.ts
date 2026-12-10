@@ -30,17 +30,17 @@ import {
   LucideTrash2,
 } from '@lucide/angular';
 
-import { Tooltip } from '../../../../shared/directives/tooltip';
-import { DragKind, LayoutService } from '../../../../shared/services/layout.service';
-import { LibraryService } from '../../../../shared/services/library.service';
-import { OverlayScrollbarService } from '../../../../shared/services/overlay-scrollbar.service';
-import { PartySessionService } from '../../../../shared/services/party-session.service';
-import { PlaybackActions } from '../../../../shared/services/playback-actions.service';
-import { ToastService } from '../../../../shared/services/toast.service';
+import { Tooltip } from '../../../../shared/directives/tooltip.directive';
+import { DragKind, LayoutService } from '../../../../core/shell/layout.service';
+import { CatalogService } from '../../../../core/catalog/catalog.service';
+import { OverlayScrollbarService } from '../../../../core/shell/overlay-scrollbar.service';
+import { PartySessionService } from '../../../../core/party/party-session.service';
+import { PlaybackActions } from '../../../../core/playback/playback-actions.service';
+import { ToastService } from '../../../../core/shell/toast.service';
 import { EdgeRevealDetector } from '../../../../shared/util/edge-reveal';
-import { QueueItem } from '../../interfaces/queue.models';
-import { QueueService } from '../../data-access/queue.service';
-import { QueueImportService, UPLOAD_TASK_PREFIX } from '../../data-access/queue-import.service';
+import { QueueItem } from '../../../../core/catalog/queue.models';
+import { QueueService } from '../../../../core/catalog/queue.service';
+import { QueueImportService, UPLOAD_TASK_PREFIX } from '../../../../core/catalog/queue-import.service';
 import { KaraokeQueueSection } from './karaoke-queue-section/karaoke-queue-section';
 import { ProcessingQueueSection } from './processing-queue-section/processing-queue-section';
 
@@ -96,7 +96,7 @@ export class QueueSheet implements OnInit, AfterViewInit {
   private browseTarget: 'karaoke' | 'processing' = 'karaoke';
   private readonly queueService = inject(QueueService);
   private readonly importer = inject(QueueImportService);
-  private readonly library = inject(LibraryService);
+  private readonly library = inject(CatalogService);
   private readonly toast = inject(ToastService);
   private readonly scrollbar = inject(OverlayScrollbarService);
   private readonly ngZone = inject(NgZone);
@@ -479,7 +479,7 @@ export class QueueSheet implements OnInit, AfterViewInit {
 
   private hasActiveModal(): boolean {
     return !!document.querySelector(
-      '[aria-modal="true"]:not(.leaving), app-metadata-editor:not(:has(.editor-sheet.leaving))',
+      '[aria-modal="true"]:not(.leaving)',
     );
   }
 

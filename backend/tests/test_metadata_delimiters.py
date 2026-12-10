@@ -1,4 +1,4 @@
-from app.services import settings
+from app.services.config import settings
 
 
 def test_metadata_delimiters_default_and_persist(monkeypatch, tmp_path):

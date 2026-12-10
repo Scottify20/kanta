@@ -79,7 +79,7 @@ def _ensure_streams() -> None:
                 except (OSError, ValueError, TypeError):
                     pass
         return
-    from app.services.paths import get_data_dir
+    from app.services.core.paths import get_data_dir
 
     log_dir = get_data_dir() / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -92,7 +92,7 @@ def _ensure_streams() -> None:
 
 def _configure_logging(*, verbose_access: bool = False) -> dict[str, Any]:
     """Configure readable console logs + rotating file log at <data dir>/logs/kanta.log."""
-    from app.services.paths import get_data_dir
+    from app.services.core.paths import get_data_dir
 
     log_dir = get_data_dir() / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -107,12 +107,12 @@ def _configure_logging(*, verbose_access: bool = False) -> dict[str, Any]:
         "disable_existing_loggers": False,
         "filters": {
             "quiet_access": {
-                "()": "app.services.log_buffer.QuietAccessFilter",
+                "()": "app.services.core.log_buffer.QuietAccessFilter",
             },
         },
         "formatters": {
             "console": {
-                "()": "app.services.log_buffer.ConsoleFormatter",
+                "()": "app.services.core.log_buffer.ConsoleFormatter",
             },
             "file": {
                 "format": "%(asctime)s %(levelname)s %(name)s: %(message)s",
@@ -214,7 +214,7 @@ def _preimport_frozen_torch() -> None:
     """Initialize PyTorch once on the main thread before onnxruntime or FastAPI worker threads."""
     if not getattr(sys, "frozen", False):
         return
-    from app.services.hardware import get_torch_import_error, import_torch_safe
+    from app.services.core.hardware import get_torch_import_error, import_torch_safe
 
     torch_mod = import_torch_safe()
     if torch_mod is not None:

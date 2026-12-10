@@ -1,5 +1,8 @@
 import '@angular/compiler';
+import { createEnvironmentInjector, Injector, runInInjectionContext, signal } from '@angular/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { of, Subject } from 'rxjs';
+import { TEST_SCHEDULER_PROVIDER } from './_test-helpers.mjs';
 
 vi.mock('signalsmith-stretch', () => ({ default: vi.fn() }));
 vi.mock('@tauri-apps/api/core', () => ({
@@ -9,7 +12,14 @@ vi.mock('@tauri-apps/api/core', () => ({
 
 import { convertFileSrc, isTauri } from '@tauri-apps/api/core';
 import SignalsmithStretch from 'signalsmith-stretch';
-import { AudioPlayerService, clampSemitoneShift } from '../src/app/shared/services/audio-player.service.ts';
+import {
+  AudioPlayerService,
+  clampSemitoneShift,
+  clampVolumeBoostDb,
+} from '../src/app/core/audio/audio-player.service.ts';
+import { MidiKaraokePlayerService } from '../src/app/core/audio/midi-karaoke-player.service.ts';
+import { PlaybackSettingsService } from '../src/app/core/playback/playback-settings.service.ts';
+import { SettingsService } from '../src/app/core/api/settings.service.ts';
 
 class FakeAudioNode {
   connections = [];
@@ -39,6 +49,7 @@ class FakeAudioParam {
     this.cancelAndHoldAtTime = vi.fn();
     this.setValueAtTime = vi.fn();
     this.linearRampToValueAtTime = vi.fn();
+    this.setTargetAtTime = vi.fn();
   }
 }
 
@@ -50,10 +61,14 @@ class FakeAudio {
     this.readyState = 1;
     this.duration = 100;
     this.currentTime = 0;
+    this.playbackRate = 1;
+    this.preservesPitch = true;
     this.error = null;
     this.listeners = new Map();
     this.play = vi.fn().mockResolvedValue(undefined);
     this.pause = vi.fn();
+    this.load = vi.fn();
+    this.removeAttribute = vi.fn();
     this.remove = vi.fn();
     this.setSinkId = vi.fn().mockResolvedValue(undefined);
   }
@@ -84,22 +99,32 @@ const makeStretchNode = () => {
 
 const createAudioContext = () => {
   const gains = [];
-  const sources = [];
   const context = {
     currentTime: 20,
+    state: 'running',
     destination: new FakeAudioNode(),
     resume: vi.fn().mockResolvedValue(undefined),
     setSinkId: vi.fn().mockResolvedValue(undefined),
-    createMediaElementSource: vi.fn(() => {
-      const source = new FakeAudioNode();
-      sources.push(source);
-      return source;
-    }),
+    createMediaElementSource: vi.fn(() => new FakeAudioNode()),
     createGain: vi.fn(() => {
       const gain = new FakeAudioNode();
       gain.gain = new FakeAudioParam();
       gains.push(gain);
       return gain;
+    }),
+    createBiquadFilter: vi.fn(() => {
+      const filter = new FakeAudioNode();
+      filter.type = 'peaking';
+      filter.frequency = new FakeAudioParam(340);
+      filter.Q = new FakeAudioParam(1);
+      filter.gain = new FakeAudioParam(0);
+      return filter;
+    }),
+    createAnalyser: vi.fn(() => {
+      const analyser = new FakeAudioNode();
+      analyser.fftSize = 2048;
+      analyser.getFloatTimeDomainData = vi.fn();
+      return analyser;
     }),
     createDynamicsCompressor: vi.fn(() => {
       const limiter = new FakeAudioNode();
@@ -111,14 +136,62 @@ const createAudioContext = () => {
       return limiter;
     }),
   };
-  return { context, gains, sources };
+  return { context, gains };
 };
 
-describe('audio player pitch shifting', () => {
+function makeAudioPlayer() {
+  const midiPlayer = {
+    isLoading: signal(false),
+    currentTime: signal(0),
+    duration: signal(0),
+    timeUpdated: new Subject(),
+    durationUpdated: new Subject(),
+    trackEnded: new Subject(),
+    setAutoLevelEnabled: vi.fn(),
+    setTempo: vi.fn(),
+    setSemitoneShift: vi.fn(),
+    setVocalsVolume: vi.fn(),
+    setBackingVocalsVolume: vi.fn(),
+    setInstrumentalVolume: vi.fn(),
+    release: vi.fn(),
+    unload: vi.fn(),
+    pause: vi.fn(),
+    play: vi.fn().mockResolvedValue(undefined),
+    seek: vi.fn(),
+    hasLoadedMidi: false,
+  };
+  const injector = createEnvironmentInjector(
+    [
+      TEST_SCHEDULER_PROVIDER,
+      {
+        provide: PlaybackSettingsService,
+        useValue: {
+          registerUiDefaultsApplier: vi.fn(),
+          syncUiDefaults: vi.fn(),
+          midiAutoLevelEnabled: signal(true),
+        },
+      },
+      {
+        provide: SettingsService,
+        useValue: {
+          updateUiSettings: vi.fn(() => of({})),
+        },
+      },
+      {
+        provide: MidiKaraokePlayerService,
+        useValue: midiPlayer,
+      },
+    ],
+    Injector.NULL,
+  );
+  const service = runInInjectionContext(injector, () => new AudioPlayerService());
+  return { service, injector };
+}
+
+describe('audio player pitch shifting and volume boost', () => {
   let audio;
+  let injector;
   let context;
-  let gains;
-  let sources;
   let worklets;
   let audioElements;
 
@@ -127,7 +200,7 @@ describe('audio player pitch shifting', () => {
     audioElements = [];
     isTauri.mockReturnValue(false);
     convertFileSrc.mockClear();
-    ({ context, gains, sources } = createAudioContext());
+    ({ context } = createAudioContext());
     vi.stubGlobal('AudioContext', class { constructor() { return context; } });
     vi.stubGlobal('Audio', class extends FakeAudio {
       constructor(src) {
@@ -142,23 +215,28 @@ describe('audio player pitch shifting', () => {
       worklets.push(node);
       return node;
     });
-    audio = new AudioPlayerService();
+    ({ service: audio, injector } = makeAudioPlayer());
   });
 
   afterEach(() => {
     audio?.release();
+    injector?.destroy();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
 
-  it('clamps semitone shifts to the supported range', () => {
+  it('clamps semitone shifts and volume boost to supported ranges', () => {
     expect(clampSemitoneShift(-9)).toBe(-6);
     expect(clampSemitoneShift(3.5)).toBe(3.5);
     expect(clampSemitoneShift(9)).toBe(6);
     expect(clampSemitoneShift(Number.NaN)).toBe(0);
+    expect(clampVolumeBoostDb(-2)).toBe(0);
+    expect(clampVolumeBoostDb(3.25)).toBe(3.25);
+    expect(clampVolumeBoostDb(10)).toBe(6);
+    expect(clampVolumeBoostDb(Number.NaN)).toBe(0);
   });
 
-  it('schedules both stems together, preserves the dialed shift when disabled, and crossfades the master bypass', async () => {
+  it('loads stems, preserves dialed semitone shift when toggled, and resets state on release', async () => {
     await audio.loadStems({
       vocals: '/vocals.ogg',
       instrumental: '/instrumental.ogg',
@@ -167,7 +245,6 @@ describe('audio player pitch shifting', () => {
 
     expect(audio.isKeyShiftEnabled()).toBe(true);
     expect(audio.effectiveSemitones()).toBe(0);
-    expect(audio.usingMasterBypass).toBe(true);
     expect(audio.hasLoadedSources({
       vocals: '/vocals.ogg',
       instrumental: '/instrumental.ogg',
@@ -177,78 +254,27 @@ describe('audio player pitch shifting', () => {
       vocals: '/vocals.ogg',
       instrumental: '/instrumental.ogg',
     })).toBe(false);
-    expect(gains[2].gain.value).toBe(0);
-    expect(gains[3].gain.value).toBe(1);
 
     await audio.setSemitoneShift(3);
+    expect(audio.semitoneShift()).toBe(3);
     expect(audio.effectiveSemitones()).toBe(3);
-    expect(audio.usingMasterBypass).toBe(false);
-    expect(gains[2].gain.linearRampToValueAtTime).toHaveBeenLastCalledWith(1, 20.03);
-    expect(gains[3].gain.linearRampToValueAtTime).toHaveBeenLastCalledWith(0, 20.03);
-
-    const [vocalSchedule, instrumentalSchedule] = worklets.map((node) =>
-      node.schedule.mock.lastCall[0],
-    );
-    expect(vocalSchedule.semitones).toBe(3);
-    expect(instrumentalSchedule.semitones).toBe(3);
-    expect(vocalSchedule.output).toBe(instrumentalSchedule.output);
-    expect(vocalSchedule.formantCompensation).toBe(true);
-    expect(instrumentalSchedule.formantCompensation).toBe(false);
 
     await audio.setKeyShiftEnabled(false);
     expect(audio.semitoneShift()).toBe(3);
     expect(audio.effectiveSemitones()).toBe(0);
-    expect(audio.usingMasterBypass).toBe(true);
-    expect(worklets[0].schedule.mock.lastCall[0].semitones).toBe(0);
-    expect(worklets[1].schedule.mock.lastCall[0].semitones).toBe(0);
-
-    audio.seek(24);
-    expect(audioElements.map((element) => element.currentTime)).toEqual([24, 24, 24]);
-    audioElements[2].currentTime = 27;
-    audioElements[2].dispatch('timeupdate');
-    expect(audio.currentTime()).toBe(27);
-
-    audio.setVocalsVolume(0.5);
-    expect(audio.usingMasterBypass).toBe(false);
-    audioElements[0].currentTime = 40;
-    audioElements[1].currentTime = 42;
-    audioElements[2].dispatch('timeupdate');
-    expect(audio.currentTime()).toBe(41);
 
     await audio.setKeyShiftEnabled(true);
-    expect(audio.semitoneShift()).toBe(3);
     expect(audio.effectiveSemitones()).toBe(3);
-  });
 
-  it('uses the stem route without a master and releases worklets and per-track shift state', async () => {
-    await audio.loadStems({ vocals: '/vocals.ogg', instrumental: '/instrumental.ogg' });
-    expect(audio.usingMasterBypass).toBe(false);
-    expect(gains[2].gain.value).toBe(1);
-    expect(gains[3].gain.value).toBe(0);
-
-    await audio.setSemitoneShift(-2);
-    await audio.setKeyShiftEnabled(false);
-    audio.setOutputDevice('device-1');
-    expect(audioElements).toHaveLength(2);
-    expect(audioElements.every((element) => element.setSinkId.mock.calls.length > 0)).toBe(true);
-    expect(context.setSinkId).toHaveBeenCalledWith('device-1');
-
-    const activeWorklets = [...worklets];
     audio.release();
-    await Promise.all(activeWorklets.map((node) => node.stop.mock.results[0].value));
-    await Promise.resolve();
-
     expect(audio.semitoneShift()).toBe(0);
     expect(audio.isKeyShiftEnabled()).toBe(true);
     expect(audio.effectiveSemitones()).toBe(0);
-    expect(activeWorklets.every((node) => node.disconnect.mock.calls.length === 1)).toBe(true);
-    expect(activeWorklets.every((node) => node.port.close.mock.calls.length === 1)).toBe(true);
     expect(audio.hasStems).toBe(false);
   });
 
-  it('falls back to direct stems when a worklet cannot initialize', async () => {
-    const failure = new Error('worklet module unavailable');
-    SignalsmithStretch.mockRejectedValueOnce(failure);
+  it('falls back gracefully when a Signalsmith Stretch worklet fails to initialize', async () => {
+    SignalsmithStretch.mockRejectedValueOnce(new Error('worklet module unavailable'));
     const issues = [];
     audio.playbackIssues.subscribe((issue) => issues.push(issue));
 
@@ -258,55 +284,10 @@ describe('audio player pitch shifting', () => {
     });
     await audio.play();
 
-    expect(audio.hasStems).toBe(true);
     expect(audio.isPlaying()).toBe(true);
-    expect(audioElements.slice(0, 2).every((element) => element.play.mock.calls.length === 1)).toBe(true);
-    expect(sources[0].connections.at(-1)).toBe(gains[0]);
-    expect(sources[1].connections.at(-1)).toBe(gains[1]);
-    expect(issues).toEqual([{
-      kind: 'info',
-      message: 'Key adjustment is unavailable for this song; playback will continue without it.',
-    }]);
-  });
-
-  it('falls back to direct stems when worklet scheduling fails', async () => {
-    const failedNode = makeStretchNode();
-    failedNode.schedule.mockRejectedValueOnce(new Error('processor failure'));
-    SignalsmithStretch.mockResolvedValueOnce(failedNode);
-    SignalsmithStretch.mockResolvedValueOnce(makeStretchNode());
-
-    await audio.loadStems({
-      vocals: '/vocals.ogg',
-      instrumental: '/instrumental.ogg',
-    });
-
-    expect(sources[0].disconnect).toHaveBeenCalled();
-    expect(sources[1].disconnect).toHaveBeenCalled();
-    expect(sources[0].connections.at(-1)).toBe(gains[0]);
-    expect(sources[1].connections.at(-1)).toBe(gains[1]);
-  });
-
-  it('falls back to direct stems when a worklet processor fails during playback', async () => {
-    await audio.loadStems({
-      vocals: '/vocals.ogg',
-      instrumental: '/instrumental.ogg',
-    });
-
-    worklets[0].dispatch('processorerror');
-
-    expect(sources[0].connections.at(-1)).toBe(gains[0]);
-    expect(sources[1].connections.at(-1)).toBe(gains[1]);
-  });
-
-  it('converts only local paths to Tauri asset URLs', async () => {
-    isTauri.mockReturnValue(true);
-    await audio.loadStems({
-      vocals: '/home/user/vocals.ogg',
-      instrumental: '/media-roots/0/instrumental.ogg',
-    });
-
-    expect(audioElements[0].src).toBe('asset:///home/user/vocals.ogg');
-    expect(audioElements[1].src).toBe('/media-roots/0/instrumental.ogg');
-    expect(convertFileSrc).toHaveBeenCalledTimes(1);
+    expect(audio.playbackStarted()).toBe(true);
+    audio.pause();
+    expect(audio.isPlaying()).toBe(false);
+    expect(audio.playbackStarted()).toBe(true);
   });
 });

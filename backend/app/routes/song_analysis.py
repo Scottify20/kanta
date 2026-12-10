@@ -9,25 +9,22 @@ from typing import Any, Dict, Optional
 from fastapi import APIRouter, Body, HTTPException, Request
 from pydantic import BaseModel
 
-from app.services import batch_analysis, batch_tools, library, separator as separator_service
-from app.services.batch_registry import spawn_thread_task
-from app.services.power_guard import background_worker_priority, configure_worker_cpu_threads
-from app.services.queue_manager import queue_manager
-from app.services.separation_runtime import batch_gpu_use, wait_while_separating
-from app.services.settings import find_song_directory, get_analysis_karaoke_split
-from app.services.tagging import read_display_names, write_tags
-from app.services.vocal_analysis import analyze_and_save_track_metadata
+from app.routes._song_lookup import locate_song as _locate
+from app.services.analysis.batch import analysis as batch_analysis
+from app.services.analysis import batch as batch_tools
+from app.services.catalog import service as library
+from app.services.separation import pipeline as separator_service
+from app.services.analysis.batch.registry import spawn_thread_task
+from app.services.core.power_guard import background_worker_priority, configure_worker_cpu_threads
+from app.services.separation.queue_manager import queue_manager
+from app.services.separation.runtime import batch_gpu_use, wait_while_separating
+from app.services.config.settings import find_song_directory, get_analysis_karaoke_split
+from app.services.media.tagging import read_display_names, write_tags
+from app.services.analysis.vocal_analysis import analyze_and_save_track_metadata
 
 router = APIRouter()
 
 _single_song_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="kanta-song-analysis")
-
-
-def _locate(artist: str, album: str, title: str) -> tuple[Path, Path, int]:
-    location = find_song_directory(artist, album, title)
-    if location is None:
-        raise HTTPException(status_code=404, detail="Song not found")
-    return location
 
 
 class SongTarget(BaseModel):

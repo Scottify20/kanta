@@ -10,9 +10,9 @@ import {
 } from '@angular/core';
 import { LucideArrowUp, LucideCheck, LucideFolder, LucideX } from '@lucide/angular';
 import { Subscription } from 'rxjs';
-import { ModalShell } from '../../../../shared/components/modal-shell/modal-shell';
-import { Tooltip } from '../../../../shared/directives/tooltip';
-import { BrowseFoldersResponse, SettingsService } from '../../../../shared/services/settings.service';
+import { ModalShell } from '../../../../shared/ui/modal-shell/modal-shell';
+import { Tooltip } from '../../../../shared/directives/tooltip.directive';
+import { BrowseFoldersResponse, SettingsService } from '../../../../core/api/settings.service';
 
 @Component({
   selector: 'app-settings-folder-picker',

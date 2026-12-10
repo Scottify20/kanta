@@ -1,0 +1,326 @@
+<div #libraryPage class="catalog-page" (pointerdown)="startMarquee($event)">
+  <!-- Content-Anchored Marquee Selection Box -->
+  @if (catalogSelection.marqueeActive() && catalogSelection.marqueeBox(); as box) {
+    <div
+      class="marquee-selection"
+      [style.left.px]="box.left"
+      [style.top.px]="box.top"
+      [style.width.px]="box.width"
+      [style.height.px]="box.height"
+    ></div>
+  }
+
+  <!-- Single-Pass Header + Multi-Row Toolbar Blur Layer -->
+  <div
+    class="header-progressive-blur"
+    [class.is-compact]="toolbarHidden() || !!detail()"
+    [style.--catalog-header-h]="headerHeight() !== null ? headerHeight() + 'px' : null"
+    [style.--catalog-toolbar-h]="toolbarHeight() !== null ? toolbarHeight() + 'px' : null"
+    aria-hidden="true"
+  >
+    <span class="blur-layer"></span>
+  </div>
+
+  <!-- Floating Header -->
+  <div #headerWrap class="catalog-header-wrap">
+    <header class="catalog-header">
+      <div class="header-left">
+        @if (detail()) {
+          <button
+            class="back-pill"
+            type="button"
+            aria-label="Back to catalog"
+            (click)="back()"
+          >
+            <svg lucideChevronLeft [size]="20"></svg>
+            <span>Catalog</span>
+          </button>
+        } @else {
+          <div class="title-block">
+            <h1>Catalog</h1>
+            @if (resultSummary(); as summary) {
+              <span class="title-meta">{{ summary }}</span>
+            }
+            @if (syncStatusLabel(); as syncLabel) {
+              <span class="header-sync-pill" role="status" aria-live="polite">
+                <span class="sync-dot" aria-hidden="true"></span>
+                <span>{{ syncLabel }}</span>
+              </span>
+            }
+          </div>
+        }
+      </div>
+
+      <div class="header-right">
+        <app-search-bar class="header-search" />
+      </div>
+    </header>
+  </div>
+
+  <!-- Widescreen Catalog Body -->
+  <div class="catalog-body">
+    @if (detailEntry(); as current) {
+      <app-catalog-detail-header
+        [entry]="current"
+        [artistInfo]="detailBio()"
+        (playAll)="detailAction('play', $event)"
+        (shuffle)="detailAction('shuffle', $event)"
+        (addToQueue)="detailAction('queue', $event)"
+        (playNext)="detailAction('next', $event)"
+        (editArtistPhoto)="editArtistPhoto()"
+      />
+    } @else {
+      <div
+        #toolbarSticky
+        class="catalog-toolbar-sticky"
+        [class.is-hidden]="toolbarHidden()"
+        [style.top]="headerHeight() !== null ? headerHeight() + 'px' : null"
+      >
+        <div class="catalog-toolbar-motion">
+          <app-catalog-toolbar
+            [(tab)]="tab"
+            [sort]="sort()"
+            (sortChange)="setSort($event)"
+            [(layout)]="layout"
+            [(lyricsFilter)]="lyricsFilter"
+            [(sourceFilter)]="sourceFilter"
+            [(languageFilter)]="languageFilter"
+            [languages]="library.catalogLanguages()"
+            [showNewPlaylist]="playlists().length > 0"
+            (tabDoubleClick)="scrollToTopSmooth()"
+            (createPlaylist)="playlistDraft.set({ id: null, name: '' })"
+          />
+        </div>
+      </div>
+    }
+
+    @if (playlistDraft(); as draft) {
+      <form class="playlist-form" (submit)="$event.preventDefault(); savePlaylist(nameField.value)">
+        <input
+          #nameField
+          autofocus
+          placeholder="Playlist name"
+          [value]="draft.name"
+          (keydown.escape)="playlistDraft.set(null)"
+        />
+        <button type="submit" class="primary">{{ draft.id ? 'Rename' : 'Create' }}</button>
+        <button type="button" (click)="playlistDraft.set(null)">Cancel</button>
+      </form>
+    }
+
+    @if (actionError()) {
+      <p class="error" role="alert">{{ actionError() }}</p>
+    }
+
+    <div class="catalog-view">
+      @if (detail()?.kind === 'artist') {
+        @if (artistGroups().length) {
+          <div class="entries list artist-albums-list">
+            @for (group of artistGroups(); track group.key) {
+              @let entry = group.entries[0];
+              @let collapsed = isAlbumCollapsed(entry);
+              <section class="artist-album-group" [class.is-collapsed]="collapsed">
+                <h2 class="album-heading">
+                  <button
+                    type="button"
+                    [attr.aria-expanded]="!collapsed"
+                    (click)="toggleAlbum(entry)"
+                  >
+                    <svg lucideChevronDown [size]="19" [class.collapsed]="collapsed"></svg>
+                    <span>{{ entry.album }}</span>
+                    <small>{{ group.entries.length }} {{ group.entries.length === 1 ? 'song' : 'songs' }}</small>
+                  </button>
+                </h2>
+
+                <div
+                  class="album-collapse"
+                  [attr.aria-hidden]="collapsed"
+                  [attr.inert]="collapsed ? '' : null"
+                >
+                  <div class="album-collapse-inner">
+                    <div
+                      class="album-songs"
+                      role="listbox"
+                      [attr.aria-label]="entry.album"
+                      aria-multiselectable="true"
+                    >
+                      @for (song of group.entries; track song.key) {
+                        <ng-container
+                          [ngTemplateOutlet]="entryTemplate"
+                          [ngTemplateOutletContext]="{ $implicit: song, index: null }"
+                        />
+                      }
+                    </div>
+                  </div>
+                </div>
+              </section>
+            }
+          </div>
+        } @else if (detailLoading()) {
+          <div class="entries list skeleton-entries" role="status" aria-label="Loading artist songs">
+            <div class="skeleton-heading-bar" aria-hidden="true"></div>
+            @for (slot of skeletonSlots(); track slot) {
+              <ng-container [ngTemplateOutlet]="listSkeletonRow" />
+            }
+          </div>
+        } @else if (!library.loading() && !library.scanning()) {
+          <div class="empty-state">
+            <p class="empty">No songs found for this artist.</p>
+          </div>
+        }
+      } @else if (totalEntryCount() > 0 || displayedEntries().length > 0) {
+        @let vr = virtualRange();
+        <div
+          #entriesEl
+          class="entries"
+          [class.grid]="effectiveLayout() === 'grid'"
+          [class.list]="effectiveLayout() === 'list'"
+          [class.is-revalidating]="isRevalidating()"
+          [style.padding-top.px]="totalEntryCount() > 0 ? vr.padTop : 0"
+          [style.padding-bottom.px]="totalEntryCount() > 0 ? vr.padBottom : 0"
+          role="listbox"
+          aria-multiselectable="true"
+          [attr.aria-busy]="isRevalidating() || showVirtualWindowSkeletons()"
+        >
+          @if (displayedEntries().length > 0) {
+            @for (entry of displayedEntries(); track entry.key; let i = $index) {
+              <ng-container
+                [ngTemplateOutlet]="entryTemplate"
+                [ngTemplateOutletContext]="{ $implicit: entry, index: vr.active ? vr.start + i : i }"
+              />
+            }
+          } @else if (showVirtualWindowSkeletons()) {
+            @for (slot of skeletonSlots(); track slot) {
+              @if (effectiveLayout() === 'grid') {
+                <ng-container [ngTemplateOutlet]="gridSkeletonCard" />
+              } @else {
+                <ng-container [ngTemplateOutlet]="listSkeletonRow" />
+              }
+            }
+          }
+        </div>
+      } @else if (showInitialSkeletons()) {
+        <div
+          class="entries skeleton-entries"
+          [class.grid]="effectiveLayout() === 'grid'"
+          [class.list]="effectiveLayout() === 'list'"
+          role="status"
+          [attr.aria-label]="library.scanning() ? 'Indexing library folders' : 'Loading catalog'"
+        >
+          @for (slot of skeletonSlots(); track slot) {
+            @if (effectiveLayout() === 'grid') {
+              <ng-container [ngTemplateOutlet]="gridSkeletonCard" />
+            } @else {
+              <ng-container [ngTemplateOutlet]="listSkeletonRow" />
+            }
+          }
+        </div>
+      } @else if (showEmptyState()) {
+        <div class="empty-state">
+          <p class="empty">
+            @if (!detail() && tab() === 'songs' && hasActiveSongFilters()) {
+              No songs match your active filters.
+            } @else if (!detail() && tab() === 'playlists') {
+              No playlists yet. Create one to group songs for your session.
+            } @else {
+              Your catalog is empty. Drop audio or MIDI/KAR files into the queue to add them here.
+            }
+          </p>
+          @if (!detail() && tab() === 'songs' && hasActiveSongFilters()) {
+            <button type="button" class="empty-reset" (click)="resetSongFilters()">
+              Show all songs
+            </button>
+          } @else if (!detail() && tab() === 'playlists' && !playlistDraft()) {
+            <button
+              type="button"
+              class="empty-reset"
+              (click)="playlistDraft.set({ id: null, name: '' })"
+            >
+              <svg lucidePlus [size]="17" aria-hidden="true"></svg>
+              <span>New playlist</span>
+            </button>
+          }
+        </div>
+      }
+    </div>
+
+    <ng-template #entryTemplate let-entry let-index="index">
+      <app-catalog-item
+        [entry]="entry"
+        [attr.data-entry-index]="index"
+        [layout]="effectiveLayout()"
+        [selected]="catalogSelection.isEntrySelected(entry, index)"
+        [current]="currentSongEntryKey() === entry.key"
+        [disabled]="isEntryDisabled(entry)"
+        [progress]="processing.progressOf(entry)"
+        [fitSinger]="fitSinger()"
+        [showAlbum]="showAlbumColumn()"
+        (activate)="activate(entry, $event, index)"
+        (selectOnly)="selectOnlyEntry(entry, index)"
+        (quickAction)="onQuickAction(entry, $event, index)"
+        (menuRequested)="openEntryMenu(entry, $event, index)"
+        (dragStarted)="startEntryDrag($event, entry, index)"
+        (dragEnded)="catalogSelection.endDrag()"
+      />
+    </ng-template>
+
+    <!-- Layout-Matched List Row Skeleton -->
+    <ng-template #listSkeletonRow>
+      <div class="skeleton-row" [class.has-album-col]="showAlbumColumn()" aria-hidden="true">
+        <span class="sk-box sk-art" [class.is-round]="skeletonRound()"></span>
+        <span class="sk-text">
+          <span class="sk-box sk-title"></span>
+          <span class="sk-box sk-subtitle"></span>
+        </span>
+        @if (showAlbumColumn()) {
+          <span class="sk-box sk-album"></span>
+        }
+        <span class="sk-chips">
+          <span class="sk-box sk-chip"></span>
+          <span class="sk-box sk-chip is-short"></span>
+        </span>
+        <span class="sk-box sk-duration"></span>
+      </div>
+    </ng-template>
+
+    <!-- Layout-Matched Grid Card Skeleton -->
+    <ng-template #gridSkeletonCard>
+      <div class="skeleton-card" aria-hidden="true">
+        <span class="sk-box sk-card-art" [class.is-round]="skeletonRound()"></span>
+        <span class="sk-card-text">
+          <span class="sk-box sk-title"></span>
+          <span class="sk-box sk-subtitle"></span>
+        </span>
+      </div>
+    </ng-template>
+  </div>
+
+  <!-- Single Shared Headless Entry Menu for the entire Catalog -->
+  <app-entry-menu
+    #sharedMenu
+    [headless]="true"
+    [kind]="menuTarget()?.entry?.kind ?? 'song'"
+    popupId="catalog-shared-entry-menu"
+    group="library"
+    [playlists]="playlists()"
+    [inPlaylist]="!!detail()?.playlistId"
+    [selectedCount]="menuSelectedCount()"
+    [playable]="menuPlayable()"
+    (action)="onSharedMenuAction($event)"
+  />
+
+  <!-- Floating Liquid-Glass Selection Pill -->
+  @if (catalogSelection.selection().size > 1) {
+    <div class="library-floating-pill" role="status" aria-live="polite">
+      <span class="pill-bold">{{ catalogSelection.selection().size.toLocaleString() }} selected</span>
+      <span class="pill-sep">·</span>
+      <span class="pill-text">drag to queue</span>
+      <span class="pill-sep">·</span>
+      <span class="pill-text">Enter to play</span>
+      <span class="pill-sep">·</span>
+      <button type="button" class="pill-clear-btn" (click)="catalogSelection.clear()">
+        Esc to clear
+      </button>
+    </div>
+  }
+</div>

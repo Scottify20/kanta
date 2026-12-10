@@ -29,7 +29,7 @@ import {
   LucideX,
 } from '@lucide/angular';
 
-import { API_URL } from '../../app.config';
+import { API_URL } from '../../core/api/api-config';
 
 export type LogLevel = 'DEBUG' | 'INFO' | 'WARNING' | 'ERROR' | 'CRITICAL' | 'MARKER';
 export type MinFilterLevel = 'DEBUG' | 'INFO' | 'WARNING' | 'ERROR';

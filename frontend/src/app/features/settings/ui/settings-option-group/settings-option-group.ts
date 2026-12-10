@@ -1,6 +1,6 @@
 import { ChangeDetectionStrategy, Component, input, output } from '@angular/core';
 import { LucideCheck } from '@lucide/angular';
-import { InfoTip } from '../../../../shared/components/info-tip/info-tip';
+import { InfoTip } from '../../../../shared/ui/info-tip/info-tip';
 
 export interface SettingsOption {
   value: string;

@@ -47,33 +47,33 @@ import {
   LucideVolume2,
 } from '@lucide/angular';
 import { EMPTY, Subject, catchError, debounceTime, retry, switchMap } from 'rxjs';
-import { InfoTip } from '../../shared/components/info-tip/info-tip';
-import { Select, SelectOption } from '../../shared/components/select/select';
-import { Tooltip } from '../../shared/directives/tooltip';
-import { AudioPlayerService, MAX_VOLUME_BOOST_DB } from '../../shared/services/audio-player.service';
+import { InfoTip } from '../../shared/ui/info-tip/info-tip';
+import { Dropdown, DropdownOption } from '../../shared/ui/dropdown/dropdown';
+import { Tooltip } from '../../shared/directives/tooltip.directive';
+import { AudioPlayerService, MAX_VOLUME_BOOST_DB } from '../../core/audio/audio-player.service';
 import {
   LayoutService,
   UI_SCALE_DEFAULT,
   UI_SCALE_MAX,
   UI_SCALE_MIN,
   UI_SCALE_STEP,
-} from '../../shared/services/layout.service';
-import { LibraryService } from '../../shared/services/library.service';
+} from '../../core/shell/layout.service';
+import { CatalogService } from '../../core/catalog/catalog.service';
 import {
   AlbumAccentCount,
   AlbumColorStrategy,
   LyricsColorMode,
   LyricsColorService,
-} from '../../shared/services/lyrics-color.service';
-import { LyricsDisplayService } from '../../shared/services/lyrics-display.service';
+} from '../../core/playback/lyrics-color.service';
+import { LyricsDisplayService } from '../../core/playback/lyrics-display.service';
 import {
   MIDI_GUIDE_PROGRAM_OPTIONS,
   MidiKaraokePlayerService,
-} from '../../shared/services/midi-karaoke-player.service';
-import { PartySessionService } from '../../shared/services/party-session.service';
-import { PlaybackSettingsService } from '../../shared/services/playback-settings.service';
-import { PlaylistsService } from '../../shared/services/playlists.service';
-import { SearchHistoryService } from '../../shared/services/search-history.service';
+} from '../../core/audio/midi-karaoke-player.service';
+import { PartySessionService } from '../../core/party/party-session.service';
+import { PlaybackSettingsService } from '../../core/playback/playback-settings.service';
+import { PlaylistsService } from '../../core/api/playlists.service';
+import { SearchHistoryService } from '../../core/catalog/search-history.service';
 import {
   AnnouncementIntroMode,
   AppSettings,
@@ -87,22 +87,22 @@ import {
   SeparationQualityOption,
   SettingsService,
   VocalModelInfo,
-} from '../../shared/services/settings.service';
-import { ShortcutsService } from '../../shared/services/shortcuts.service';
-import { SongsService } from '../../shared/services/songs.service';
-import { ToastService } from '../../shared/services/toast.service';
-import { VocalPocketService } from '../../shared/services/vocal-pocket.service';
-import { VocalTimbreService } from '../../shared/services/vocal-timbre.service';
+} from '../../core/api/settings.service';
+import { ShortcutsService } from '../../core/shell/shortcuts.service';
+import { SongsService } from '../../core/api/songs.service';
+import { ToastService } from '../../core/shell/toast.service';
+import { VocalPocketService } from '../../core/audio/vocal-pocket.service';
+import { VocalTimbreService } from '../../core/audio/vocal-timbre.service';
 import {
   DEFAULT_ARTIST_DELIMITER_LIST,
   DEFAULT_GENRE_DELIMITER_LIST,
 } from '../../shared/util/metadata-delimiters';
-import { LibraryToolsService } from './data-access/library-tools.service';
+import { CatalogToolsService } from '../../core/catalog/catalog-tools.service';
 import { AboutPanel } from './ui/about-panel/about-panel';
 import { AudioDeviceControls } from './ui/audio-device-controls/audio-device-controls';
 import { BackupSystemPanel } from './ui/backup-system-panel/backup-system-panel';
 import { DelimiterChips } from './ui/delimiter-chips/delimiter-chips';
-import { LibraryAnalysisPanel } from './ui/library-analysis-panel/library-analysis-panel';
+import { CatalogAnalysisPanel } from './ui/catalog-analysis-panel/catalog-analysis-panel';
 import { ModelManager } from './ui/model-manager/model-manager';
 import { SettingsFolderPicker } from './ui/settings-folder-picker/settings-folder-picker';
 import { SettingsFolders } from './ui/settings-folders/settings-folders';
@@ -186,13 +186,13 @@ let rememberedSettingsTab: SettingsTabId = 'audio';
   imports: [
     FormsModule,
     InfoTip,
-    Select,
+    Dropdown,
     Tooltip,
     AboutPanel,
     AudioDeviceControls,
     BackupSystemPanel,
     DelimiterChips,
-    LibraryAnalysisPanel,
+    CatalogAnalysisPanel,
     ModelManager,
     SettingsFolderPicker,
     SettingsFolders,
@@ -246,14 +246,14 @@ export class Settings {
   protected readonly playbackSettings = inject(PlaybackSettingsService);
   protected readonly lyricsColors = inject(LyricsColorService);
   protected readonly lyricsDisplay = inject(LyricsDisplayService);
-  protected readonly libraryTools = inject(LibraryToolsService);
+  protected readonly libraryTools = inject(CatalogToolsService);
   protected readonly searchHistory = inject(SearchHistoryService);
   protected readonly shortcuts = inject(ShortcutsService);
 
   private readonly settingsService = inject(SettingsService);
   private readonly songsService = inject(SongsService);
   private readonly partySession = inject(PartySessionService);
-  private readonly libraryService = inject(LibraryService);
+  private readonly libraryService = inject(CatalogService);
   private readonly playlistsService = inject(PlaylistsService);
   private readonly toast = inject(ToastService);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
@@ -345,7 +345,7 @@ export class Settings {
   readonly pickerTarget = signal<'output' | 'model' | 'midi_archive' | 'midi_library' | null>(null);
   readonly pickerStartPath = signal('');
 
-  readonly midiProgramOptions: SelectOption[] = MIDI_GUIDE_PROGRAM_OPTIONS.map((opt) => ({
+  readonly midiProgramOptions: DropdownOption[] = MIDI_GUIDE_PROGRAM_OPTIONS.map((opt) => ({
     value: opt.program === null ? 'auto' : String(opt.program),
     label: opt.label,
   }));
@@ -535,7 +535,7 @@ export class Settings {
     return this.vocalModels().find((m) => m.id === id) ?? null;
   });
 
-  readonly vocalModelOptions = computed<SelectOption[]>(() => {
+  readonly vocalModelOptions = computed<DropdownOption[]>(() => {
     const models = this.vocalModels();
     if (!models.length) {
       return [{ value: 'auto', label: 'Automatic (Recommended)' }];

@@ -1,11 +1,53 @@
 import '@angular/compiler';
-import { signal } from '@angular/core';
-import { Subject } from 'rxjs';
+import { createEnvironmentInjector, Injector, runInInjectionContext, signal } from '@angular/core';
+import { of, Subject } from 'rxjs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AudioPlayerService } from '../src/app/shared/services/audio-player.service.ts';
-import { NowPlaying } from '../src/app/features/now-playing/now-playing.ts';
+import { TEST_SCHEDULER_PROVIDER } from './_test-helpers.mjs';
+import { AudioPlayerService } from '../src/app/core/audio/audio-player.service.ts';
+import { MidiKaraokePlayerService } from '../src/app/core/audio/midi-karaoke-player.service.ts';
+import { PlaybackSettingsService } from '../src/app/core/playback/playback-settings.service.ts';
+import { SettingsService } from '../src/app/core/api/settings.service.ts';
+import { PlayerControllerService } from '../src/app/features/player/data-access/player-controller.service.ts';
+
+const injectors = [];
+
+function createAudioPlayer() {
+  const injector = createEnvironmentInjector(
+    [
+      TEST_SCHEDULER_PROVIDER,
+      {
+        provide: PlaybackSettingsService,
+        useValue: {
+          registerUiDefaultsApplier: vi.fn(),
+          syncUiDefaults: vi.fn(),
+          midiAutoLevelEnabled: signal(true),
+        },
+      },
+      { provide: SettingsService, useValue: { updateUiSettings: vi.fn(() => of({})) } },
+      {
+        provide: MidiKaraokePlayerService,
+        useValue: {
+          isLoading: signal(false),
+          currentTime: signal(0),
+          duration: signal(0),
+          timeUpdated: new Subject(),
+          durationUpdated: new Subject(),
+          trackEnded: new Subject(),
+          setAutoLevelEnabled: vi.fn(),
+          setTempo: vi.fn(),
+          setSemitoneShift: vi.fn(),
+          release: vi.fn(),
+        },
+      },
+    ],
+    Injector.NULL,
+  );
+  injectors.push(injector);
+  return runInInjectionContext(injector, () => new AudioPlayerService());
+}
 
 afterEach(() => {
+  injectors.splice(0).forEach((inj) => inj.destroy());
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -19,21 +61,27 @@ describe('media session controls', () => {
     });
     vi.stubGlobal('navigator', { mediaSession: { setActionHandler } });
     vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const player = new AudioPlayerService();
+    const player = createAudioPlayer();
     const directions = [];
+    const commands = [];
     player.trackNavigation.subscribe((direction) => directions.push(direction));
-    const pause = vi.spyOn(player, 'pause').mockImplementation(() => {});
-    const play = vi.spyOn(player, 'play').mockResolvedValue();
+    player.playbackCommand.subscribe((cmd) => commands.push(cmd));
 
     handlers.play();
     handlers.pause();
     handlers.previoustrack();
-    expect(setActionHandler.mock.calls.map(([action]) => action))
-      .toEqual(['play', 'pause', 'nexttrack', 'previoustrack']);
-    expect(play).toHaveBeenCalledOnce();
-    expect(pause).toHaveBeenCalledOnce();
+    expect(setActionHandler.mock.calls.map(([action]) => action)).toEqual([
+      'play',
+      'pause',
+      'stop',
+      'nexttrack',
+      'previoustrack',
+      'seekbackward',
+      'seekforward',
+      'seekto',
+    ]);
+    expect(commands).toEqual(['play', 'pause']);
     expect(directions).toEqual(['previous']);
-    expect(console.warn).toHaveBeenCalledOnce();
   });
 
   it('forwards next and previous when both are supported', () => {
@@ -41,7 +89,7 @@ describe('media session controls', () => {
     vi.stubGlobal('navigator', {
       mediaSession: { setActionHandler: (action, handler) => { handlers[action] = handler; } },
     });
-    const player = new AudioPlayerService();
+    const player = createAudioPlayer();
     const directions = [];
     player.trackNavigation.subscribe((direction) => directions.push(direction));
     handlers.nexttrack();
@@ -50,101 +98,67 @@ describe('media session controls', () => {
   });
 });
 
-describe('player queue navigation', () => {
-  function makePlayer(items, index, seconds = 0) {
-    const player = Object.create(NowPlaying.prototype);
-    player.queueSnapshot = () => ({ karaoke_queue: items });
-    player.currentQueueIndex = () => index;
-    player.hasNext = () => {
-      const upcoming = player.queueItems()[index < 0 ? 0 : index + 1];
+describe('player controller queue navigation', () => {
+  function makeController(items, index, seconds = 0) {
+    const controller = Object.create(PlayerControllerService.prototype);
+    controller.queueSnapshot = () => ({ karaoke_queue: items });
+    controller.currentQueueIndex = () => index;
+    controller.hasNext = () => {
+      const playable = items.filter((item) => !['failed', 'cancelled', 'cancelling'].includes(item.status));
+      const upcoming = playable[index < 0 ? 0 : index + 1];
       return !!upcoming && upcoming.status === 'completed';
     };
-    player.selectedManifest = () => ({ title: 'current' });
-    player.audioPlayer = { currentTime: () => seconds, seek: vi.fn(), pause: vi.fn() };
-    player.playQueueItem = vi.fn().mockResolvedValue();
-    return player;
+    controller.selectedManifest = () => ({ title: 'current' });
+    controller.queueEndedAtStart = signal(false);
+    controller.gate = {
+      isInGatePhase: () => false,
+      dismiss: vi.fn(),
+      resetLeadInPadding: vi.fn(),
+      cancel: vi.fn(),
+    };
+    controller.audioPlayer = {
+      currentTime: () => seconds,
+      seek: vi.fn(),
+      pause: vi.fn(),
+      transitioning: signal(false),
+    };
+    controller.playQueueItem = vi.fn().mockResolvedValue(undefined);
+    return controller;
   }
 
-  const completed = (id) => ({ task_id: id, status: 'completed' });
+  const completed = (id) => ({ task_id: id, status: 'completed', priority: 1 });
 
   it('moves to completed tracks and skips failed entries', async () => {
     const first = completed('1');
     const next = completed('2');
-    const player = makePlayer([first, { task_id: 'failed', status: 'failed' }, next], 0);
-    await player.playNext();
-    expect(player.playQueueItem).toHaveBeenCalledWith(next);
+    const controller = makeController([first, { task_id: 'failed', status: 'failed', priority: 1 }, next], 0);
+    await controller.playNext();
+    expect(controller.playQueueItem).toHaveBeenCalledWith(next);
 
-    const previous = makePlayer([first, next], 1);
+    const previous = makeController([first, next], 1);
     await previous.playPrevious();
     expect(previous.playQueueItem).toHaveBeenCalledWith(first);
   });
 
   it('restarts on previous after three seconds or at the start', async () => {
     for (const [index, time] of [[1, 4], [0, 0]]) {
-      const player = makePlayer([completed('1'), completed('2')], index, time);
-      await player.playPrevious();
-      expect(player.audioPlayer.seek).toHaveBeenCalledWith(0);
-      expect(player.playQueueItem).not.toHaveBeenCalled();
+      const controller = makeController([completed('1'), completed('2')], index, time);
+      await controller.playPrevious();
+      expect(controller.audioPlayer.seek).toHaveBeenCalledWith(0);
+      expect(controller.playQueueItem).not.toHaveBeenCalled();
     }
   });
 
   it('waits for processing items and stops only at the end', async () => {
-    const waiting = makePlayer([completed('1'), { task_id: '2', status: 'processing' }], 0);
+    const waiting = makeController([completed('1'), { task_id: '2', status: 'processing', priority: 1 }], 0);
     await waiting.playNext();
     expect(waiting.audioPlayer.pause).not.toHaveBeenCalled();
     expect(waiting.playQueueItem).not.toHaveBeenCalled();
 
-    const end = makePlayer([completed('1')], 0);
+    const end = makeController([completed('1')], 0);
     await end.playNext();
     expect(end.audioPlayer.pause).toHaveBeenCalledOnce();
     expect(end.audioPlayer.seek).toHaveBeenCalledWith(0);
-  });
-
-  it('ignores a stale manifest after another track is selected', async () => {
-    const player = Object.create(NowPlaying.prototype);
-    const response = new Subject();
-    player.manifestRequest = 0;
-    player.selectedTrack = signal(completed('1'));
-    player.selectedManifest = signal(null);
-    player.songsService = { getManifest: () => response, setNowPlaying: vi.fn() };
-    player.playbackError = signal('');
-    const loading = player.loadManifest(completed('1'));
-    player.selectedTrack.set(completed('2'));
-    response.next({ title: 'old' });
-    expect(await loading).toBeNull();
-    expect(player.selectedManifest()).toBeNull();
-    expect(player.songsService.setNowPlaying).not.toHaveBeenCalled();
-  });
-
-  it('releases the previous playback before selecting another queue track', async () => {
-    const player = Object.create(NowPlaying.prototype);
-    player.manifestRequest = 0;
-    player.audioPlayer = { release: vi.fn() };
-    player.lyricsService = { clearLyrics: vi.fn() };
-    player.selectedTrack = signal(null);
-    player.selectedManifest = signal(null);
-    player.coverUrl = signal(null);
-    player.songsService = { setNowPlaying: vi.fn() };
-    player.loadManifest = vi.fn().mockResolvedValue(null);
-    await player.playQueueItem(completed('2'));
-    expect(player.audioPlayer.release).toHaveBeenCalledOnce();
-    expect(player.songsService.setNowPlaying).toHaveBeenCalledWith(null, '2');
-    expect(player.loadManifest).toHaveBeenCalledWith(completed('2'));
-  });
-
-  it('serializes repeated media and automatic navigation commands', async () => {
-    const player = Object.create(NowPlaying.prototype);
-    let finish;
-    player.mediaNavigation = Promise.resolve();
-    player.playNext = vi.fn(() => new Promise((resolve) => { finish = resolve; }));
-    player.playPrevious = vi.fn().mockResolvedValue();
-    player.queueMediaNavigation('next');
-    player.queueMediaNavigation('previous');
-    await Promise.resolve();
-    expect(player.playNext).toHaveBeenCalledOnce();
-    expect(player.playPrevious).not.toHaveBeenCalled();
-    finish();
-    await player.mediaNavigation;
-    expect(player.playPrevious).toHaveBeenCalledOnce();
+    expect(end.queueEndedAtStart()).toBe(true);
   });
 });

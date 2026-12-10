@@ -5,7 +5,7 @@ from fastapi import APIRouter, Body, File, Form, HTTPException, Query, Request, 
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from app.services.artist_info import (
+from app.services.media.artist_info import (
     MAX_PHOTO_BYTES,
     apply_artist_photo_url,
     artist_photo_path,
@@ -14,7 +14,7 @@ from app.services.artist_info import (
     save_artist_photo_bytes,
     search_artist_photo_candidates,
 )
-from app.services.image_cache import get_optimized_image, is_optimizable_image
+from app.services.core.image_cache import get_optimized_image, is_optimizable_image
 
 router = APIRouter(prefix="/api/artists", tags=["Artists"])
 

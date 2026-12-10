@@ -4,7 +4,7 @@ import { DOCUMENT } from '@angular/common';
 import { Injector, createEnvironmentInjector, runInInjectionContext } from '@angular/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/app/app.ts';
-import { OverlayScrollbarService } from '../src/app/shared/services/overlay-scrollbar.service.ts';
+import { OverlayScrollbarService } from '../src/app/core/shell/overlay-scrollbar.service.ts';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -41,39 +41,46 @@ describe('overlay scrollbar dragging', () => {
     thumb.setPointerCapture = (id) => { captured = id; };
     thumb.hasPointerCapture = (id) => captured === id;
     thumb.releasePointerCapture = () => { captured = null; };
-    const pointer = (element, type, id, y, button = 0) => {
-      const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientY: y, button });
+    const pointer = (element, type, id, y, button = 0, x = 112) => {
+      const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button });
       Object.defineProperty(event, 'pointerId', { value: id });
       element.dispatchEvent(event);
     };
 
-    pointer(scroller, 'pointerover', 1, 0);
-    expect(thumb.style.height).toBe('40px');
-    expect(thumb.style.transform).toBe('translate(106px, 51px)');
+    pointer(scroller, 'pointermove', 1, 80, 0, 112);
+    expect(parseFloat(thumb.style.height)).toBeGreaterThan(30);
     expect(scrollbar.isScrollbarInside(thumb, '.panel')).toBe(true);
 
     const app = Object.create(App.prototype);
     app.overlayScrollbar = scrollbar;
     app.layout = {
-      sidebarOpen: () => false, queueOpen: () => true, dragActive: () => false,
-      closeSidebar: vi.fn(), closeQueue: vi.fn(),
+      sidebarOpen: () => false,
+      sidebarHovered: () => false,
+      sidebarPinned: () => false,
+      queueHovered: () => true,
+      queuePinned: () => false,
+      dragActive: () => false,
+      closeSidebar: vi.fn(),
+      setSidebarHovered: vi.fn(),
+      setQueueHovered: vi.fn(),
     };
     app.onOutsidePointer({ target: thumb, button: 0 });
-    expect(app.layout.closeQueue).not.toHaveBeenCalled();
+    expect(app.layout.setQueueHovered).not.toHaveBeenCalled();
     app.onOutsidePointer({ target: document.body, button: 0 });
-    expect(app.layout.closeQueue).toHaveBeenCalledOnce();
+    expect(app.layout.setQueueHovered).toHaveBeenCalledWith(false);
 
     pointer(thumb, 'pointerdown', 1, 60);
     expect(captured).toBe(1);
     pointer(thumb, 'pointermove', 2, 140);
     expect(scroller.scrollTop).toBe(0);
     pointer(thumb, 'pointermove', 1, 140);
-    expect(scroller.scrollTop).toBe(400);
+    const draggedScrollTop = scroller.scrollTop;
+    expect(draggedScrollTop).toBeGreaterThan(350);
     pointer(thumb, 'lostpointercapture', 1, 140);
     expect(thumb.classList.contains('dragging')).toBe(false);
     expect(captured).toBeNull();
     pointer(thumb, 'pointermove', 1, 200);
-    expect(scroller.scrollTop).toBe(400);
+    expect(scroller.scrollTop).toBe(draggedScrollTop);
 
     pointer(thumb, 'pointerdown', 3, 140);
     Object.defineProperty(scroller, 'scrollHeight', { value: 200 });

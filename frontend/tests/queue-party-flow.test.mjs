@@ -3,7 +3,7 @@ import { HttpClient } from '@angular/common/http';
 import { createEnvironmentInjector, Injector, runInInjectionContext } from '@angular/core';
 import { describe, expect, it, vi } from 'vitest';
 import { firstValueFrom, of } from 'rxjs';
-import { QueueService } from '../src/app/features/queue/data-access/queue.service.ts';
+import { QueueService } from '../src/app/core/catalog/queue.service.ts';
 
 describe('queue party assignment events', () => {
   it('emits newly added processed karaoke items for session-only assignment', async () => {

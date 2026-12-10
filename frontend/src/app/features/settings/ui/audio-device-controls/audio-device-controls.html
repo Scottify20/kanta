@@ -8,7 +8,7 @@
           Output
         </span>
       </div>
-      <app-select
+      <app-dropdown
         label="Audio output"
         [options]="outputOptions()"
         [value]="outputId()"
@@ -34,7 +34,7 @@
         <span>Refresh</span>
       </button>
     </div>
-    <app-select
+    <app-dropdown
       label="Microphone input"
       [options]="inputOptions()"
       [value]="micPitch.selectedDeviceId()"

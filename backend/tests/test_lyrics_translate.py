@@ -3,7 +3,7 @@ from fastapi import HTTPException
 
 from app.routes import lyrics
 from app.routes import settings as settings_routes
-from app.services import settings as settings_service
+from app.services.config import settings as settings_service
 
 
 def test_google_response_extracts_romanization_not_translation():

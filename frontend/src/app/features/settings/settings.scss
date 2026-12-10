@@ -1,4 +1,5 @@
 @use '../../../styles/glass';
+@use '../../../styles/range';
 
 :host {
   display: block;
@@ -635,42 +636,9 @@
 }
 
 .glass-slider {
-  -webkit-appearance: none;
-  appearance: none;
+  @include range.inline-range();
   flex: 1;
   min-width: 6.5rem;
-  height: 0.34rem;
-  border-radius: 99rem;
-  background: rgba(255, 255, 255, 0.15);
-  outline: none;
-  cursor: pointer;
-
-  &::-webkit-slider-thumb {
-    -webkit-appearance: none;
-    appearance: none;
-    width: 1rem;
-    height: 1rem;
-    border: 0;
-    border-radius: 50%;
-    background: color-mix(in srgb, var(--cat-accent, #ffffff) 88%, #ffffff);
-    box-shadow: 0 1px 6px rgba(0, 0, 0, 0.42);
-    cursor: pointer;
-    transition: transform 140ms var(--ease-spring-soft);
-  }
-
-  &::-webkit-slider-thumb:hover {
-    transform: scale(1.14);
-  }
-
-  &::-moz-range-thumb {
-    width: 1rem;
-    height: 1rem;
-    border: 0;
-    border-radius: 50%;
-    background: color-mix(in srgb, var(--cat-accent, #ffffff) 88%, #ffffff);
-    box-shadow: 0 1px 6px rgba(0, 0, 0, 0.42);
-    cursor: pointer;
-  }
 }
 
 /* Compact Inputs, Selects & Buttons */

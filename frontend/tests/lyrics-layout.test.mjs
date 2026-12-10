@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { stabilizeLyricsLayout } from '../src/app/features/now-playing/ui/lyrics-stage/lyrics-layout.ts';
+import { stabilizeLyricsLayout } from '../src/app/features/player/ui/lyrics-stage/lyrics-layout.ts';
 
 describe('lyrics layout stabilization', () => {
   afterEach(() => {

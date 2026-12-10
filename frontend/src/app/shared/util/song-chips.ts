@@ -1,6 +1,6 @@
-import type { UserProfile } from '../services/party-session.service';
-import type { LyricsLevel, SongManifest } from '../services/songs.service';
-import { recommendSoloKey } from '../services/vocal-fit';
+import type { UserProfile } from '../../core/party/party-session.service';
+import type { LyricsLevel, SongManifest } from '../../core/api/songs.service';
+import { recommendSoloKey } from '../../core/party/vocal-fit';
 
 export type SongChipTone =
   | 'midi'

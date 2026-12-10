@@ -18,23 +18,27 @@ from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
+from app.routes._song_lookup import locate_song as _locate
 from app.routes.song_analysis import router as song_analysis_router
 from app.routes.song_assets import router as song_assets_router
-from app.services import batch_tools, cover_art, library, playlists
-from app.services.batch_metadata import search_metadata_candidates
-from app.services.fsutil import atomic_write_json
-from app.services.library_record import midi_bucket_name
-from app.services.metadata import sanitize_filename
-from app.services.midi_karaoke import (
+from app.services.analysis import batch as batch_tools
+from app.services.media import cover_art
+from app.services.catalog import service as library
+from app.services.config import playlists
+from app.services.analysis.batch.metadata import search_metadata_candidates
+from app.services.core.fsutil import atomic_write_json
+from app.services.catalog.record import midi_bucket_name
+from app.services.media.metadata import sanitize_filename
+from app.services.midi.karaoke import (
     find_song_midi_file,
     find_studio_match_for_midi,
     promote_all_matching_standalone_midi,
     promote_specific_standalone_midi,
 )
-from app.services.midi_metadata import read_sidecar
-from app.services.queue_manager import queue_manager
-from app.services.settings import MIDI_ROOT_INDEX, find_song_directory
-from app.services.tagging import (
+from app.services.midi.metadata import read_sidecar
+from app.services.separation.queue_manager import queue_manager
+from app.services.config.settings import MIDI_ROOT_INDEX, find_song_directory
+from app.services.media.tagging import (
     EXTENDED_FIELDS,
     audio_files,
     embed_cover,
@@ -48,13 +52,6 @@ logger = logging.getLogger("uvicorn")
 
 songs_router = APIRouter(prefix="/api", tags=["Songs"])
 search_router = APIRouter(prefix="/api", tags=["Search"])
-
-
-def _locate(artist: str, album: str, title: str) -> tuple[Path, Path, int]:
-    location = find_song_directory(artist, album, title)
-    if location is None:
-        raise HTTPException(status_code=404, detail="Song not found")
-    return location
 
 
 def _resolve_existing_display_names(

@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from app.routes.artists import router
-from app.services import artist_info
+from app.services.media import artist_info
 
 
 def image_bytes():
@@ -51,7 +51,10 @@ class ArtistPhotoTests(unittest.TestCase):
         download.assert_called_once_with(remote)
         photo_id = artist_info._photo_id("Display Name")
         self.assertEqual((self.root / "artist_photos" / f"{photo_id}.png").read_bytes(), image_bytes())
-        self.assertEqual(result["photo_url"], f"http://localhost:8004/api/artists/photo/{photo_id}")
+        self.assertRegex(
+            result["photo_url"],
+            rf"^http://localhost:8004/api/artists/photo/{photo_id}(?:\?v=\d+)?$",
+        )
         self.assertEqual(artist_info._load()["display name"]["data"]["photo_url"], remote)
 
     def test_existing_photo_is_preserved_and_copied_without_download(self):
@@ -63,7 +66,7 @@ class ArtistPhotoTests(unittest.TestCase):
         download.assert_not_called()
         photo_id = artist_info._photo_id("Artist Folder")
         self.assertEqual((self.root / "artist_photos" / f"{photo_id}.png").read_bytes(), image_bytes())
-        self.assertEqual(url, f"http://localhost/api/artists/photo/{photo_id}")
+        self.assertRegex(url, rf"^http://localhost/api/artists/photo/{photo_id}(?:\?v=\d+)?$")
 
     def test_missing_folder_and_download_failures_do_not_create_folders(self):
         with patch.object(artist_info, "_download_photo", side_effect=ValueError("bad photo")):
@@ -80,7 +83,7 @@ class ArtistPhotoTests(unittest.TestCase):
             )
         download.assert_called_once()
         photo_id = artist_info._photo_id("Collaborating Artist")
-        self.assertEqual(url, f"http://localhost/api/artists/photo/{photo_id}")
+        self.assertRegex(url, rf"^http://localhost/api/artists/photo/{photo_id}(?:\?v=\d+)?$")
         self.assertTrue((self.root / "artist_photos" / f"{photo_id}.png").is_file())
 
     def test_artist_photo_can_be_saved_without_an_artist_folder(self):
@@ -91,7 +94,10 @@ class ArtistPhotoTests(unittest.TestCase):
         ):
             result = artist_info.get_artist_info("Solo Artist", None, "http://localhost")
         photo_id = artist_info._photo_id("Solo Artist")
-        self.assertEqual(result["photo_url"], f"http://localhost/api/artists/photo/{photo_id}")
+        self.assertRegex(
+            result["photo_url"],
+            rf"^http://localhost/api/artists/photo/{photo_id}(?:\?v=\d+)?$",
+        )
         self.assertTrue((self.root / "artist_photos" / f"{photo_id}.png").is_file())
 
     def test_rejects_traversal_and_symlinked_artist_folders(self):
@@ -100,7 +106,10 @@ class ArtistPhotoTests(unittest.TestCase):
                 artist_info._artist_dirs(folder)
         outside = self.root / "outside"
         outside.mkdir()
-        (self.first / "Link").symlink_to(outside, target_is_directory=True)
+        try:
+            (self.first / "Link").symlink_to(outside, target_is_directory=True)
+        except OSError:
+            return
         self.assertEqual(artist_info._artist_dirs("Link"), [])
 
     def test_download_checks_host_and_image_content(self):

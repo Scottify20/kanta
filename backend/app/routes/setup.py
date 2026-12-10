@@ -6,9 +6,9 @@ from typing import Any, Literal, Optional
 from fastapi import APIRouter, Query
 from pydantic import BaseModel
 
-from app.services import assets
-from app.services.hardware import INFERENCE_DEVICES, device_capabilities, system_resources
-from app.services.settings import (
+from app.services.config import assets
+from app.services.core.hardware import INFERENCE_DEVICES, device_capabilities, system_resources
+from app.services.config.settings import (
     DEFAULT_MIDI_LIBRARY_DIR,
     OUTPUT_MODES,
     SEPARATION_QUALITIES,

@@ -14,18 +14,18 @@ import {
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { LucideFolderPlus } from '@lucide/angular';
 
-import { QueueItem } from '../../../interfaces/queue.models';
+import { QueueItem } from '../../../../../core/catalog/queue.models';
 import { QueueTrackSummary } from '../../queue-track-summary/queue-track-summary';
 import { QueueItemActions } from '../../queue-item-actions/queue-item-actions';
-import { LayoutService } from '../../../../../shared/services/layout.service';
+import { LayoutService } from '../../../../../core/shell/layout.service';
 import {
   MarqueeBox,
   MarqueeController,
   applyExplorerClick,
 } from '../../../../../shared/util/explorer-selection';
 import { VerticalQueueDragController } from '../../../../../shared/util/queue-reorder';
-import { extractDroppedFiles } from '../../../data-access/import-files';
-import { UPLOAD_TASK_PREFIX } from '../../../data-access/queue-import.service';
+import { extractDroppedFiles } from '../../../../../core/catalog/import-files';
+import { UPLOAD_TASK_PREFIX } from '../../../../../core/catalog/queue-import.service';
 
 @Component({
   selector: 'app-processing-queue-section',

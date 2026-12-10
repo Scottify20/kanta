@@ -25,19 +25,19 @@ import {
   LucideX,
 } from '@lucide/angular';
 
-import { InfoTip } from '../../../../shared/components/info-tip/info-tip';
-import { MicCalibrationModalService } from '../../../../shared/components/mic-calibration-modal/mic-calibration-modal';
-import { Select } from '../../../../shared/components/select/select';
-import { Tooltip } from '../../../../shared/directives/tooltip';
-import { AudioPlayerService } from '../../../../shared/services/audio-player.service';
-import { MelodyGuideSynthService } from '../../../../shared/services/melody-guide-synth.service';
+import { InfoTip } from '../../../../shared/ui/info-tip/info-tip';
+import { MicCalibrationModalService } from '../../../../shared/modals/mic-calibration-modal/mic-calibration-modal.service';
+import { Dropdown } from '../../../../shared/ui/dropdown/dropdown';
+import { Tooltip } from '../../../../shared/directives/tooltip.directive';
+import { AudioPlayerService } from '../../../../core/audio/audio-player.service';
+import { MelodyGuideSynthService } from '../../../../core/audio/melody-guide-synth.service';
 import {
   MicCaptureMode,
   MicInputChannelMode,
   MicPitchService,
   MicSensitivity,
-} from '../../../../shared/services/mic-pitch.service';
-import { NativeAudioDeviceList } from '../../../../shared/services/native-mic-monitor.service';
+} from '../../../../core/audio/mic-pitch.service';
+import { NativeAudioDeviceList } from '../../../../core/audio/native-mic-monitor.service';
 
 interface DeviceChoice {
   id: string;
@@ -98,7 +98,7 @@ function getTauriInternals(): TauriInternals | null {
   selector: 'app-settings-audio-device-controls',
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
-    Select,
+    Dropdown,
     InfoTip,
     Tooltip,
     LucideChevronDown,

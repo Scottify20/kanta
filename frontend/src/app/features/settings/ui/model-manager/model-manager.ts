@@ -20,16 +20,16 @@ import {
   LucideX,
 } from '@lucide/angular';
 import { EMPTY, catchError, exhaustMap, interval, switchMap, takeWhile } from 'rxjs';
-import { ModalShell } from '../../../../shared/components/modal-shell/modal-shell';
-import { Tooltip } from '../../../../shared/directives/tooltip';
+import { ModalShell } from '../../../../shared/ui/modal-shell/modal-shell';
+import { Tooltip } from '../../../../shared/directives/tooltip.directive';
 import {
   DeviceId,
   ManagedModelInfo,
   ModelsInventoryResponse,
   SeparationQuality,
   SettingsService,
-} from '../../../../shared/services/settings.service';
-import { ToastService } from '../../../../shared/services/toast.service';
+} from '../../../../core/api/settings.service';
+import { ToastService } from '../../../../core/shell/toast.service';
 
 const ROLE_ORDER: readonly { key: ManagedModelInfo['role']; label: string }[] = [
   { key: 'primary_vocal', label: 'Primary Vocal / Instrumental' },

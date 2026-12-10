@@ -27,22 +27,22 @@ import {
   LucideX,
 } from '@lucide/angular';
 
-import { ColorPicker } from '../../../../shared/components/color-picker/color-picker';
-import { Dropdown, DropdownOption } from '../../../../shared/components/dropdown/dropdown';
-import { InfoTip } from '../../../../shared/components/info-tip/info-tip';
-import { Tooltip } from '../../../../shared/directives/tooltip';
-import type { VocalCharacter } from '../../../../shared/services/party-session.models';
+import { ColorPicker } from '../../../../shared/ui/color-picker/color-picker';
+import { Dropdown, DropdownOption } from '../../../../shared/ui/dropdown/dropdown';
+import { InfoTip } from '../../../../shared/ui/info-tip/info-tip';
+import { Tooltip } from '../../../../shared/directives/tooltip.directive';
+import type { VocalCharacter } from '../../../../core/party/party-session.models';
 import {
   PROFILE_COLOR_PRESETS,
   PartySessionService,
   VOCAL_PROFILE_PRESETS,
-} from '../../../../shared/services/party-session.service';
+} from '../../../../core/party/party-session.service';
 import type {
   ProfileVoiceType,
   UserProfile,
-} from '../../../../shared/services/party-session.service';
-import { ToastService } from '../../../../shared/services/toast.service';
-import { VocalRangeModal } from '../vocal-range-modal/vocal-range-modal';
+} from '../../../../core/party/party-session.service';
+import { ToastService } from '../../../../core/shell/toast.service';
+import { VocalRangeModal } from '../../../../shared/modals/vocal-range-modal/vocal-range-modal';
 
 interface SingerRangeData {
   minHz: number | null;
