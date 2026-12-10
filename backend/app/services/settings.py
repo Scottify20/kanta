@@ -58,6 +58,7 @@ MIDI_ROOT_INDEX = -1
 OUTPUT_MODES = ("basic", "karaoke", "full")
 OUTPUT_QUALITIES = ("high", "opus_high", "opus_compact", "standard", "low")
 SEPARATION_QUALITIES = ("fast", "balanced", "studio")
+VOCAL_TIMBRE_MODES = ("match", "original", "deeper", "brighter", "custom")
 
 _FALLBACK_DEFAULTS: dict[str, Any] = {
     "output_dir": None,
@@ -76,12 +77,18 @@ _FALLBACK_DEFAULTS: dict[str, Any] = {
     "keep_original": True,
     "artist_delimiters": ["&", ",", ";", "/", "+", "feat.", "ft."],
     "genre_delimiters": [",", ";", "/", "|"],
-    "lyrics_auto_fetch": True,
+    "protected_names": [],
+    "lyrics_auto_fetch": False,
     "lyrics_providers": {},
     "lyrics_provider_order": [],
     "ui": {
+        "ui_scale": 1.0,
+        "reduced_glass": False,
+        "shortcuts": {},
         "lyrics_color_mode": "white",
         "lyrics_custom_colors": ["#ff89a8", "#83baff"],
+        "lyrics_color_strategy": "prominent",
+        "lyrics_accent_count": 2,
         "lyrics_scale": 1.0,
         "mini_lyrics_scale": 1.0,
         "lyrics_display_mode": "transliteration",
@@ -91,6 +98,16 @@ _FALLBACK_DEFAULTS: dict[str, Any] = {
         "replaygain_enabled": True,
         "replaygain_mode": "track",
         "volume_boost_db": 0,
+        "vocal_pocket_depth": 0,
+        "vocal_pocket_dynamic": True,
+        "vocal_timbre_mode": "match",
+        "vocal_formant_semitones": 0,
+        "midi_auto_level_enabled": True,
+        "midi_gain_trim_db": 0,
+        "midi_reverb_gain": 1.0,
+        "midi_chorus_gain": 1.0,
+        "auto_reflow_midi_lyrics": True,
+        "auto_fetch_missing_metadata": True,
         "announcement_enabled": True,
         "announcement_duration_ms": 5000,
         "announcement_intro_mode": "smart",
@@ -109,10 +126,12 @@ def _default_settings_file() -> Path:
     candidates = [
         Path(__file__).resolve().parents[1] / "default_settings.json",
         BACKEND_DIR / "app" / "default_settings.json",
+        BACKEND_DIR / "default_settings.json",
     ]
     bundle = getattr(sys, "_MEIPASS", None)
     if bundle:
         candidates.append(Path(bundle) / "app" / "default_settings.json")
+        candidates.append(Path(bundle) / "default_settings.json")
     for candidate in candidates:
         if candidate.is_file():
             return candidate
@@ -159,6 +178,7 @@ def get_default_settings() -> dict[str, Any]:
 
 DEFAULT_ARTIST_DELIMITERS: list[str] = list(get_default_settings()["artist_delimiters"])
 DEFAULT_GENRE_DELIMITERS: list[str] = list(get_default_settings()["genre_delimiters"])
+DEFAULT_PROTECTED_NAMES: list[str] = list(get_default_settings().get("protected_names") or [])
 
 
 def get_ui_defaults() -> dict[str, Any]:
@@ -171,8 +191,30 @@ def get_ui_settings() -> dict[str, Any]:
     return copy.deepcopy(ui) if isinstance(ui, dict) else get_ui_defaults()
 
 
+def get_auto_reflow_midi_lyrics() -> bool:
+    return get_ui_settings().get("auto_reflow_midi_lyrics") is not False
+
+
+def get_auto_fetch_missing_metadata() -> bool:
+    return get_ui_settings().get("auto_fetch_missing_metadata") is not False
+
+
 def sanitize_ui_patch(patch: dict[str, Any]) -> dict[str, Any]:
     cleaned: dict[str, Any] = {}
+    if "ui_scale" in patch and isinstance(patch["ui_scale"], (int, float)):
+        clamped_scale = max(0.8, min(2.0, float(patch["ui_scale"])))
+        cleaned["ui_scale"] = round(clamped_scale * 20.0) / 20.0
+    if "shortcuts" in patch and isinstance(patch["shortcuts"], dict):
+        safe_shortcuts: dict[str, str] = {}
+        for k, v in list(patch["shortcuts"].items())[:64]:
+            if (
+                isinstance(k, str)
+                and 1 <= len(k.strip()) <= 64
+                and isinstance(v, str)
+                and len(v.strip()) <= 64
+            ):
+                safe_shortcuts[k.strip()] = v.strip()
+        cleaned["shortcuts"] = safe_shortcuts
     if "lyrics_color_mode" in patch and patch["lyrics_color_mode"] in ("white", "automatic", "custom", "singer"):
         cleaned["lyrics_color_mode"] = patch["lyrics_color_mode"]
     if (
@@ -182,6 +224,12 @@ def sanitize_ui_patch(patch: dict[str, Any]) -> dict[str, Any]:
         and all(isinstance(c, str) and len(c) == 7 and c.startswith("#") for c in patch["lyrics_custom_colors"])
     ):
         cleaned["lyrics_custom_colors"] = list(patch["lyrics_custom_colors"])
+    if "lyrics_color_strategy" in patch and patch["lyrics_color_strategy"] in ("prominent", "focal", "vibrant"):
+        cleaned["lyrics_color_strategy"] = patch["lyrics_color_strategy"]
+    if "lyrics_accent_count" in patch and isinstance(patch["lyrics_accent_count"], (int, float)):
+        count = int(round(float(patch["lyrics_accent_count"])))
+        if count in (2, 3, 4):
+            cleaned["lyrics_accent_count"] = count
     if "lyrics_scale" in patch and isinstance(patch["lyrics_scale"], (int, float)):
         cleaned["lyrics_scale"] = round(max(0.6, min(2.0, float(patch["lyrics_scale"]))), 2)
     if "mini_lyrics_scale" in patch and isinstance(patch["mini_lyrics_scale"], (int, float)):
@@ -189,10 +237,15 @@ def sanitize_ui_patch(patch: dict[str, Any]) -> dict[str, Any]:
     if "lyrics_display_mode" in patch and patch["lyrics_display_mode"] in ("original", "transliteration"):
         cleaned["lyrics_display_mode"] = patch["lyrics_display_mode"]
     for bool_key in (
+        "reduced_glass",
         "google_transliteration_enabled",
         "auto_adjust_key",
         "round_robin_enabled",
         "replaygain_enabled",
+        "vocal_pocket_dynamic",
+        "midi_auto_level_enabled",
+        "auto_reflow_midi_lyrics",
+        "auto_fetch_missing_metadata",
         "announcement_enabled",
         "announcement_show_singers",
     ):
@@ -202,6 +255,20 @@ def sanitize_ui_patch(patch: dict[str, Any]) -> dict[str, Any]:
         cleaned["replaygain_mode"] = patch["replaygain_mode"]
     if "volume_boost_db" in patch and isinstance(patch["volume_boost_db"], (int, float)):
         cleaned["volume_boost_db"] = round(max(0.0, min(6.0, float(patch["volume_boost_db"]))), 1)
+    if "vocal_pocket_depth" in patch and isinstance(patch["vocal_pocket_depth"], (int, float)):
+        cleaned["vocal_pocket_depth"] = round(max(0.0, min(1.0, float(patch["vocal_pocket_depth"]))), 2)
+    if "vocal_timbre_mode" in patch and patch["vocal_timbre_mode"] in VOCAL_TIMBRE_MODES:
+        cleaned["vocal_timbre_mode"] = patch["vocal_timbre_mode"]
+    if "vocal_formant_semitones" in patch and isinstance(patch["vocal_formant_semitones"], (int, float)):
+        clamped_formant = max(-4.0, min(4.0, float(patch["vocal_formant_semitones"])))
+        cleaned["vocal_formant_semitones"] = round(clamped_formant * 2.0) / 2.0
+    if "midi_gain_trim_db" in patch and isinstance(patch["midi_gain_trim_db"], (int, float)):
+        clamped_trim = max(-6.0, min(6.0, float(patch["midi_gain_trim_db"])))
+        cleaned["midi_gain_trim_db"] = round(clamped_trim * 2.0) / 2.0
+    if "midi_reverb_gain" in patch and isinstance(patch["midi_reverb_gain"], (int, float)):
+        cleaned["midi_reverb_gain"] = round(max(0.0, min(2.0, float(patch["midi_reverb_gain"]))), 2)
+    if "midi_chorus_gain" in patch and isinstance(patch["midi_chorus_gain"], (int, float)):
+        cleaned["midi_chorus_gain"] = round(max(0.0, min(2.0, float(patch["midi_chorus_gain"]))), 2)
     if "announcement_duration_ms" in patch and isinstance(patch["announcement_duration_ms"], (int, float)):
         cleaned["announcement_duration_ms"] = int(max(1500, min(12000, round(float(patch["announcement_duration_ms"])))))
     if "announcement_intro_mode" in patch and patch["announcement_intro_mode"] in ("smart", "immediate", "wait"):
@@ -440,6 +507,21 @@ def _metadata_delimiters(key: str, default: list[str]) -> list[str]:
     return default.copy()
 
 
+def _dedupe_ci_strings(values: list[str]) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in values:
+        cleaned = item.strip()
+        if not cleaned:
+            continue
+        k = cleaned.casefold()
+        if k in seen:
+            continue
+        seen.add(k)
+        out.append(cleaned)
+    return out
+
+
 def get_artist_delimiters() -> list[str]:
     default = get_default_settings().get("artist_delimiters", DEFAULT_ARTIST_DELIMITERS)
     return _metadata_delimiters("artist_delimiters", list(default))
@@ -448,6 +530,13 @@ def get_artist_delimiters() -> list[str]:
 def get_genre_delimiters() -> list[str]:
     default = get_default_settings().get("genre_delimiters", DEFAULT_GENRE_DELIMITERS)
     return _metadata_delimiters("genre_delimiters", list(default))
+
+
+def get_protected_names() -> list[str]:
+    value = _read_settings().get("protected_names")
+    if isinstance(value, list):
+        return _dedupe_ci_strings([item for item in value if isinstance(item, str)])
+    return list(DEFAULT_PROTECTED_NAMES)
 
 
 def audio_extension(quality: str | None = None) -> str:
@@ -577,7 +666,6 @@ def find_song_directory(artist: str, album: str, title: str) -> tuple[Path, Path
             resolved_root = output_root.resolve()
             active_by_str[str(resolved_root)] = (index, resolved_root)
 
-    # 1. Fast O(1) SQLite index lookup (handles bucketed & legacy MIDI folders instantly).
     try:
         from app.services import library_db
 
@@ -592,7 +680,6 @@ def find_song_directory(artist: str, album: str, title: str) -> tuple[Path, Path
 
     from app.services.library_record import midi_bucket_name
 
-    # 2. Exact filesystem lookup (studio roots + bucketed & flat standalone MIDI root).
     for index, output_root in search_roots:
         if not storage.is_available(output_root):
             continue
@@ -609,7 +696,6 @@ def find_song_directory(artist: str, album: str, title: str) -> tuple[Path, Path
             if song_dir.is_relative_to(output_root) and song_dir.is_dir():
                 return song_dir, output_root, index
 
-    # 3. Case-insensitive fallback.
     for index, output_root in search_roots:
         if not storage.is_available(output_root):
             continue
@@ -675,6 +761,7 @@ def update_settings(
     keep_original: bool | None = None,
     artist_delimiters: list[str] | None = None,
     genre_delimiters: list[str] | None = None,
+    protected_names: list[str] | None = None,
     midi_library_dir: str | None = None,
     ui: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -707,6 +794,14 @@ def update_settings(
             or any(not isinstance(item, str) or not item.strip() or len(item) > 128 for item in delimiters)
         ):
             raise ValueError(f"{label} must contain at most 32 non-empty separators of at most 128 characters")
+    cleaned_protected: list[str] | None = None
+    if protected_names is not None:
+        if len(protected_names) > 128 or any(
+            not isinstance(item, str) or not item.strip() or len(item.strip()) > 128
+            for item in protected_names
+        ):
+            raise ValueError("protected_names must contain at most 128 non-empty names of at most 128 characters")
+        cleaned_protected = _dedupe_ci_strings(protected_names)
 
     known = {str(p) for p in get_output_dirs()}
     normalized_dirs = []
@@ -777,6 +872,7 @@ def update_settings(
         ("keep_original", keep_original),
         ("artist_delimiters", artist_delimiters),
         ("genre_delimiters", genre_delimiters),
+        ("protected_names", cleaned_protected),
     ):
         if value is not None:
             settings[key] = value
@@ -812,13 +908,13 @@ def _read_settings() -> dict[str, Any]:
     defaults_path = _default_settings_file()
     try:
         d_stat = defaults_path.stat()
-        d_sig = (d_stat.st_mtime_ns, d_stat.st_size)
+        d_sig = (str(defaults_path), d_stat.st_mtime_ns, d_stat.st_size)
     except OSError:
         d_sig = None
 
     try:
         u_stat = SETTINGS_FILE.stat()
-        u_sig = (u_stat.st_mtime_ns, u_stat.st_size)
+        u_sig = (str(SETTINGS_FILE), u_stat.st_mtime_ns, u_stat.st_size)
     except OSError:
         u_sig = None
 

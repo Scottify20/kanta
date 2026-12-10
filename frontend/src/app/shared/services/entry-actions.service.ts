@@ -1,4 +1,4 @@
-import { Injectable, inject, signal } from '@angular/core';
+import { Injectable, computed, inject, signal } from '@angular/core';
 import { Router } from '@angular/router';
 import { Overlay } from '@angular/cdk/overlay';
 import { ComponentPortal } from '@angular/cdk/portal';
@@ -8,19 +8,20 @@ import { EntryAction, EntryKind } from '../components/entry-menu/entry-menu';
 import { ConfirmDialog } from '../components/confirm-dialog/confirm-dialog';
 import { genreKey } from '../../features/library/data/library-entries';
 import { LibraryToolsService } from '../../features/settings/data-access/library-tools.service';
-import { LibraryService } from './library.service';
+import { LibraryService, canonicalAlbumKey, songCover, songKey } from './library.service';
 import { PlaybackActions, isPlayable } from './playback-actions.service';
 import { PlaylistsService } from './playlists.service';
 import { ToastService } from './toast.service';
 import { SettingsService } from './settings.service';
 import {
   SongManifest,
+  SongTarget,
   SongsService,
   hasVocalStem,
   songArtist,
   songTitle,
 } from './songs.service';
-import { metadataValueKey, splitMetadataValues } from '../util/metadata-delimiters';
+import { canonicalArtistKey, splitMetadataValues } from '../util/metadata-delimiters';
 
 export interface ActionTarget {
   kind: EntryKind;
@@ -28,6 +29,17 @@ export interface ActionTarget {
   songs: SongManifest[];
   playlistId?: string;
 }
+
+const TARGETED_METADATA_FIELDS: readonly string[] = [
+  'cover',
+  'artist',
+  'album',
+  'album_artist',
+  'genre',
+  'year',
+  'track_number',
+  'disc_number',
+];
 
 @Injectable({ providedIn: 'root' })
 export class EntryActionsService {
@@ -41,11 +53,28 @@ export class EntryActionsService {
   private readonly toast = inject(ToastService);
   private readonly overlay = inject(Overlay);
 
-  readonly editingSong = signal<SongManifest | null>(null);
+  readonly editingSongs = signal<SongManifest[]>([]);
+  readonly editingSong = computed(() => this.editingSongs()[0] ?? null);
   private activeAnchor: HTMLElement | MouseEvent | null = null;
 
   setAnchor(anchor: HTMLElement | MouseEvent | null): void {
     this.activeAnchor = anchor;
+  }
+
+  openEditor(songs: readonly SongManifest[]): void {
+    const seen = new Set<string>();
+    const unique: SongManifest[] = [];
+    for (const song of songs) {
+      const key = songKey(song);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      unique.push(song);
+    }
+    this.editingSongs.set(unique);
+  }
+
+  closeEditor(): void {
+    this.editingSongs.set([]);
   }
 
   async perform(
@@ -66,16 +95,30 @@ export class EntryActionsService {
       this.startTargetedAnalysis(target, false);
     } else if (action === 'upgrade-stems') {
       this.startTargetedAnalysis(target, true);
-    } else if (action === 'edit') this.editingSong.set(target.songs[0] ?? null);
-    else if (action === 'open') this.open(this.keyOf(target));
-    else if (action === 'go-album' && target.songs[0]) {
-      this.open(`album:${target.songs[0].artist}\u0000${target.songs[0].album}`);
+    } else if (action === 'fetch-lyrics') {
+      this.startTargetedLyricsFetch(target);
+    } else if (action === 'fetch-metadata') {
+      this.startTargetedMetadataFetch(target);
+    } else if (action === 'fetch-covers') {
+      this.startTargetedCoversFetch(target);
+    } else if (action === 'edit') {
+      if (target.songs.length) this.openEditor(target.songs);
+    } else if (action === 'open') {
+      this.open(this.keyOf(target));
+    } else if (action === 'go-album' && target.songs[0]) {
+      const key = canonicalAlbumKey(target.songs[0], this.settings.artistDelimiters());
+      this.open(`album:${key}`);
     } else if (action === 'go-artist' && target.songs[0]) {
-      const artists = splitMetadataValues(songArtist(target.songs[0]), this.settings.artistDelimiters());
+      const artists = splitMetadataValues(
+        songArtist(target.songs[0]),
+        this.settings.artistDelimiters(),
+        'artist',
+      );
       const artist = artists[0] ?? songArtist(target.songs[0]);
-      this.open(`artist:${metadataValueKey(artist)}`);
-    } else if (action === 'delete') await this.deleteSongs(target);
-    else if (action === 'delete-playlist' && target.playlistId) {
+      this.open(`artist:${canonicalArtistKey(artist)}`);
+    } else if (action === 'delete') {
+      await this.deleteSongs(target);
+    } else if (action === 'delete-playlist' && target.playlistId) {
       const ok = await this.confirmAction({
         title: 'Delete playlist?',
         message: `Remove “${target.title}” from your playlists?`,
@@ -84,19 +127,43 @@ export class EntryActionsService {
       });
       if (!ok) return true;
       await firstValueFrom(this.playlists.delete(target.playlistId));
-      this.toast.success(`Deleted playlist “${target.title}”.`);
+      this.toast.notify({
+        kind: 'info',
+        icon: 'trash',
+        message: `Deleted playlist “${target.title}”`,
+      });
     } else if (action.startsWith('playlist:')) {
       await this.addToPlaylist(action.slice('playlist:'.length), target.songs);
     } else if (action.startsWith('new-playlist:')) {
       await this.addToNewPlaylist(action.slice('new-playlist:'.length), target.songs);
-    } else return false;
+    } else {
+      return false;
+    }
     return true;
   }
 
   async addToPlaylist(id: string, songs: SongManifest[]): Promise<void> {
     try {
       const playlist = await firstValueFrom(this.playlists.addSongs(id, songs));
-      this.toast.success(`Added to “${playlist.name}”`);
+      const covers: string[] = [];
+      for (const song of songs) {
+        const url = songCover(song);
+        if (url && !covers.includes(url)) {
+          covers.push(url);
+          if (covers.length >= 3) break;
+        }
+      }
+      this.toast.notify({
+        slotKey: 'playlist-add',
+        kind: 'success',
+        eyebrow: 'Added to playlist',
+        message: playlist.name,
+        detail:
+          songs.length === 1 ? songTitle(songs[0]) : `${songs.length} songs added`,
+        covers,
+        coverCount: songs.length > 1 ? songs.length : undefined,
+        icon: 'playlist',
+      });
     } catch {
       this.toast.error('Could not add to the playlist');
     }
@@ -114,6 +181,60 @@ export class EntryActionsService {
   open(entryKey: string): void {
     this.library.pendingOpen.set(entryKey);
     void this.router.navigateByUrl('/library');
+  }
+
+  private uniqueSongTargets(songs: readonly SongManifest[]): {
+    refs: SongTarget[];
+    label: string;
+  } {
+    const seen = new Set<string>();
+    const unique: SongManifest[] = [];
+    for (const song of songs) {
+      const key = `${song.artist}\u0000${song.album}\u0000${song.title}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      unique.push(song);
+    }
+    const label =
+      unique.length === 1
+        ? `“${songTitle(unique[0])}”`
+        : `${unique.length} songs`;
+    return {
+      refs: unique.map(({ artist, album, title }) => ({ artist, album, title })),
+      label,
+    };
+  }
+
+  private startTargetedLyricsFetch(target: ActionTarget): void {
+    const { refs, label } = this.uniqueSongTargets(target.songs);
+    if (!refs.length) return;
+    this.libraryTools.startBatchLyrics('upgrade', false, {
+      songs: refs,
+      feedback: { toast: true, label },
+    });
+  }
+
+  private startTargetedMetadataFetch(target: ActionTarget): void {
+    const { refs, label } = this.uniqueSongTargets(target.songs);
+    if (!refs.length) return;
+    this.libraryTools.startBatchMetadata(
+      {
+        fields: [...TARGETED_METADATA_FIELDS],
+        conflict_policy: 'missing_only',
+        dry_run: false,
+        songs: refs,
+      },
+      { toast: true, label },
+    );
+  }
+
+  private startTargetedCoversFetch(target: ActionTarget): void {
+    const { refs, label } = this.uniqueSongTargets(target.songs);
+    if (!refs.length) return;
+    this.libraryTools.startBatchCovers(false, false, {
+      songs: refs,
+      feedback: { toast: true, label },
+    });
   }
 
   private startTargetedAnalysis(target: ActionTarget, saveKaraokeStems: boolean): void {
@@ -137,9 +258,10 @@ export class EntryActionsService {
         ? `“${songTitle(eligible[0])}”`
         : `${eligible.length} songs`;
 
+    // 3-stem queue upgrades already run post-split vocal analysis on the new (Lead Vocals) stem.
     this.libraryTools.startAnalysis(
       {
-        vocal_range: true,
+        vocal_range: !saveKaraokeStems,
         musical_key: false,
         bpm: false,
         replaygain: false,
@@ -154,9 +276,10 @@ export class EntryActionsService {
   private keyOf(target: ActionTarget): string {
     const first = target.songs[0];
     if (target.kind === 'playlist') return `playlist:${target.playlistId}`;
-    if (target.kind === 'artist') return `artist:${metadataValueKey(target.title)}`;
+    if (target.kind === 'artist') return `artist:${canonicalArtistKey(target.title)}`;
     if (target.kind === 'genre') return `genre:${genreKey(target.title)}`;
-    return `album:${first?.artist}\u0000${first?.album}`;
+    if (first) return `album:${canonicalAlbumKey(first, this.settings.artistDelimiters())}`;
+    return `album:${target.title}`;
   }
 
   private confirmAction(opts: {
@@ -220,9 +343,12 @@ export class EntryActionsService {
     if (deleted.length) {
       this.library.removeSongs(deleted);
       this.playlists.refresh();
-      this.toast.success(
-        deleted.length === 1 ? `Deleted “${target.title}”.` : `Deleted ${deleted.length} songs.`,
-      );
+      this.toast.notify({
+        kind: 'info',
+        icon: 'trash',
+        message:
+          deleted.length === 1 ? `Deleted “${target.title}”` : `Deleted ${deleted.length} songs`,
+      });
     }
     if (failed) {
       this.toast.error(`Could not delete ${failed} ${failed === 1 ? 'song' : 'songs'}.`);

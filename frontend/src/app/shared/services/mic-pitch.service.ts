@@ -1,4 +1,14 @@
-import { DestroyRef, Injectable, computed, effect, inject, signal, untracked } from '@angular/core';
+import {
+  DestroyRef,
+  Injectable,
+  NgZone,
+  computed,
+  effect,
+  inject,
+  signal,
+  untracked,
+} from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
 import { AudioPlayerService } from './audio-player.service';
 import { MicCalibrationEngine } from './mic-calibration.engine';
@@ -19,16 +29,20 @@ import {
   MIC_FEEDBACK_GUARD_KEY,
   MIC_GATE_ENABLED_KEY,
   MIC_GATE_THRESHOLD_KEY,
+  MIC_INPUT_CHANNEL_MODE_KEY,
   MIC_INPUT_TRIM_DB_KEY,
   MIC_MATCH_MIX_ENABLED_KEY,
   MIC_MONITOR_ENABLED_KEY,
   MIC_MONITOR_VOLUME_KEY,
   MIC_SENSITIVITY_KEY,
+  MicCalibrationHint,
+  MicCalibrationLiveTelemetry,
   MicCalibrationResult,
   MicCalibrationStage,
   MicCaptureMode,
   MicDeviceOption,
   MicFeedbackAlert,
+  MicInputChannelMode,
   MicMonitorInsertBus,
   MicPermissionState,
   MicSensitivity,
@@ -39,13 +53,16 @@ import {
   buildProfileKey,
   clamp,
   dbToLinear,
+  emptyCalibrationTelemetry,
   estimateVocalRegister,
   formatFreqShort,
   hzToFractionalMidi,
+  inputChannelModeToNative,
   midiToNoteName,
   readFullBandStats,
   readStorage,
   readStoredCaptureMode,
+  readStoredInputChannelMode,
   readStoredNumber,
   readStoredProfiles,
   readStoredSensitivity,
@@ -62,11 +79,14 @@ import { ToastService } from './toast.service';
 export type {
   LivePitchSnapshot,
   LiveRegisterSnapshot,
+  MicCalibrationHint,
+  MicCalibrationLiveTelemetry,
   MicCalibrationResult,
   MicCalibrationStage,
   MicCaptureMode,
   MicDeviceOption,
   MicFeedbackAlert,
+  MicInputChannelMode,
   MicMonitorInsertBus,
   MicPermissionState,
   MicSensitivity,
@@ -74,10 +94,9 @@ export type {
 };
 export { hzToFractionalMidi, midiToNoteName };
 
-/**
- * Zero-latency soft-clipper transfer curve: transparent 1:1 up to 0.85 (-1.4 dBFS),
- * then smoothly saturates toward 0.98 (-0.17 dBFS) without a 6 ms compressor lookahead buffer.
- */
+const UI_TELEMETRY_INTERVAL_MS = 50;
+const LN10_OVER_20 = Math.LN10 / 20;
+
 function makeZeroLatencySoftClipperCurve(): Float32Array<ArrayBuffer> {
   const samples = 2048;
   const curve = new Float32Array(samples);
@@ -107,11 +126,75 @@ function cleanEndpointHint(label: string | null | undefined): string | null {
   return cleaned;
 }
 
+/** Two-pass edge-clamped boxcar smoother matching Python `_smooth_envelope`. */
+function smoothLogEnvelope(src: Float64Array, win: number): Float64Array {
+  const n = src.length;
+  if (win <= 1 || n < 3) return src;
+  const half = win >> 1;
+  const pass1 = new Float64Array(n);
+  const pass2 = new Float64Array(n);
+
+  for (let i = 0; i < n; i++) {
+    let sum = 0;
+    for (let k = -half; k <= half; k++) {
+      const idx = i + k < 0 ? 0 : i + k >= n ? n - 1 : i + k;
+      sum += src[idx];
+    }
+    pass1[i] = sum / win;
+  }
+  for (let i = 0; i < n; i++) {
+    let sum = 0;
+    for (let k = -half; k <= half; k++) {
+      const idx = i + k < 0 ? 0 : i + k >= n ? n - 1 : i + k;
+      sum += pass1[idx];
+    }
+    pass2[i] = sum / win;
+  }
+  return pass2;
+}
+
+/** Sub-bin parabolic formant peak finder matching Python `_find_band_peak_hz`. */
+function findBandFormantPeakHz(
+  envFlat: Float64Array,
+  freqs: Float64Array,
+  fLo: number,
+  fHi: number,
+  minFreqHz = 0,
+): number | null {
+  const lo = Math.max(fLo, minFreqHz);
+  const n = envFlat.length;
+  if (lo >= fHi || n < 3) return null;
+
+  let bestIdx = -1;
+  let bestVal = 0;
+  for (let i = 1; i < n - 1; i++) {
+    const f = freqs[i];
+    if (f < lo) continue;
+    if (f > fHi) break;
+    const v = envFlat[i];
+    if (v > bestVal && v >= envFlat[i - 1] && v >= envFlat[i + 1]) {
+      bestVal = v;
+      bestIdx = i;
+    }
+  }
+  if (bestIdx < 0) return null;
+
+  const y0 = envFlat[bestIdx - 1];
+  const y1 = envFlat[bestIdx];
+  const y2 = envFlat[bestIdx + 1];
+  const denom = y0 - 2 * y1 + y2;
+  let offset = Math.abs(denom) > 1e-9 ? (0.5 * (y0 - y2)) / denom : 0;
+  offset = Math.max(-0.5, Math.min(0.5, offset));
+  const df = freqs.length > 1 ? freqs[1] - freqs[0] : 0;
+  return freqs[bestIdx] + offset * df;
+}
+
 @Injectable({ providedIn: 'root' })
 export class MicPitchService {
   private readonly audioPlayer = inject(AudioPlayerService);
   private readonly toast = inject(ToastService);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly ngZone = inject(NgZone);
   readonly nativeMonitor = inject(NativeMicMonitorService);
 
   readonly supported = signal(
@@ -123,6 +206,7 @@ export class MicPitchService {
 
   readonly active = signal(false);
   readonly starting = signal(false);
+  readonly muted = signal(false);
   readonly permissionState = signal<MicPermissionState>('unknown');
   readonly error = signal('');
 
@@ -130,13 +214,14 @@ export class MicPitchService {
   readonly selectedDeviceId = signal(readStorage(MIC_DEVICE_KEY) ?? '');
   readonly sensitivity = signal<MicSensitivity>(readStoredSensitivity());
   readonly captureMode = signal<MicCaptureMode>(readStoredCaptureMode());
+  readonly inputChannelMode = signal<MicInputChannelMode>(readStoredInputChannelMode());
   readonly echoCancellation = signal(readStorage(MIC_AEC_KEY) === 'true');
 
   readonly activeTrackLabel = signal('');
   readonly activeCaptureMeta = signal('');
+  readonly trackChannelCount = signal(1);
   readonly estimatedWebAudioLatencyMs = signal<number | null>(null);
 
-  // Live Vocal Monitoring, Gain Calibration, Mix-Level Tracking, Feedback Guard & Optional Noise Gate
   readonly monitorEnabled = signal(readStorage(MIC_MONITOR_ENABLED_KEY) === 'true');
   readonly monitorVolume = signal(readStoredNumber(MIC_MONITOR_VOLUME_KEY, 1.0, 0, 1.5));
   readonly inputTrimDb = signal(readStoredNumber(MIC_INPUT_TRIM_DB_KEY, -8, -24, 12));
@@ -147,6 +232,10 @@ export class MicPitchService {
   readonly gateThresholdDb = signal(readStoredNumber(MIC_GATE_THRESHOLD_KEY, -54, -68, -20));
   readonly gateOpen = signal(true);
 
+  readonly detectedInputChannels = computed(() =>
+    Math.max(this.trackChannelCount(), this.nativeMonitor.inputChannels()),
+  );
+
   readonly appliedMixMatchDb = computed(() =>
     this.matchMixLoudness() ? this.audioPlayer.playbackMixMatchDb() : 0,
   );
@@ -156,12 +245,12 @@ export class MicPitchService {
   );
 
   readonly activeMonitorEngine = computed<'native' | 'webaudio' | 'off'>(() => {
-    if (!this.active() || !this.monitorEnabled()) return 'off';
+    if (!this.active() || !this.monitorEnabled() || this.muted()) return 'off';
     return this.nativeMonitor.running() ? 'native' : 'webaudio';
   });
 
   readonly activeLatencyBadge = computed(() => {
-    if (!this.active() || !this.monitorEnabled()) return '';
+    if (!this.active() || !this.monitorEnabled() || this.muted()) return '';
     if (this.nativeMonitor.running()) {
       return this.nativeMonitor.latencyBadgeText();
     }
@@ -177,6 +266,9 @@ export class MicPitchService {
   readonly calibrationStage = signal<MicCalibrationStage>('idle');
   readonly calibrationProgress = signal(0);
   readonly calibrationMessage = signal('');
+  readonly calibrationTelemetry = signal<MicCalibrationLiveTelemetry>(emptyCalibrationTelemetry());
+  /** When true (during modal Review A/B test), bypasses calibrated EQ & leveler cleanly. */
+  readonly calibrationCompareDry = signal(false);
   readonly lastCalibration = signal<MicCalibrationResult | null>(null);
   readonly calibrationEqEnabled = signal(readStorage(MIC_CAL_EQ_ENABLED_KEY) !== 'false');
   readonly calibrationLevelerEnabled = signal(readStorage(MIC_CAL_LEVELER_ENABLED_KEY) !== 'false');
@@ -221,40 +313,50 @@ export class MicPitchService {
   private readonly feedbackGuard = new MicFeedbackGuard();
   private readonly calibration = new MicCalibrationEngine({
     onStageChange: (stage, message) => {
-      this.calibrating.set(stage !== 'idle');
-      this.calibrationStage.set(stage);
-      this.calibrationMessage.set(message);
+      this.ngZone.run(() => {
+        this.calibrating.set(stage !== 'idle');
+        this.calibrationStage.set(stage);
+        this.calibrationMessage.set(message);
+      });
     },
     onProgress: (progress) => {
-      this.calibrationProgress.set(progress);
+      if (Math.abs(progress - this.calibrationProgress()) < 0.01 && progress < 1) return;
+      this.ngZone.run(() => this.calibrationProgress.set(progress));
+    },
+    onLiveTelemetry: (telemetry) => {
+      this.ngZone.run(() => this.calibrationTelemetry.set(telemetry));
     },
     onComplete: (result, message) => {
-      this.calibrating.set(false);
-      this.calibrationStage.set('idle');
-      this.savedProfiles.update((cur) => {
-        const next = { ...cur, [result.profileKey]: result };
-        writeStoredProfiles(next);
-        return next;
+      this.ngZone.run(() => {
+        this.calibrating.set(false);
+        this.calibrationStage.set('idle');
+        this.calibrationCompareDry.set(false);
+        this.savedProfiles.update((cur) => {
+          const next = { ...cur, [result.profileKey]: result };
+          writeStoredProfiles(next);
+          return next;
+        });
+        this.lastCalibration.set(result);
+        this.setInputTrimDb(result.appliedTrimDb);
+        this.setMonitorVolume(1.0);
+        this.setGateThresholdDb(result.recommendedGateDb);
+        this.setCalibrationEqEnabled(true);
+        this.setCalibrationLevelerEnabled(true);
+        this.applyCalibrationChain();
+        this.calibrationMessage.set(message);
       });
-      this.lastCalibration.set(result);
-      this.setInputTrimDb(result.appliedTrimDb);
-      this.setMonitorVolume(1.0);
-      this.setGateThresholdDb(result.recommendedGateDb);
-      this.setCalibrationEqEnabled(true);
-      this.setCalibrationLevelerEnabled(true);
-      this.applyCalibrationChain();
-      this.resumePlaybackIfPausedForCal();
-      this.calibrationMessage.set(message);
     },
     onAbort: (message) => {
-      const wasCalibrating = this.calibrating();
-      this.calibrating.set(false);
-      this.calibrationStage.set('idle');
-      this.calibrationMessage.set(message);
-      if (wasCalibrating) {
-        this.applyCalibrationChain();
-        this.resumePlaybackIfPausedForCal();
-      }
+      this.ngZone.run(() => {
+        const wasCalibrating = this.calibrating();
+        this.calibrating.set(false);
+        this.calibrationStage.set('idle');
+        this.calibrationCompareDry.set(false);
+        this.calibrationMessage.set(message);
+        if (wasCalibrating) {
+          this.applyCalibrationChain();
+        }
+      });
     },
   });
 
@@ -268,8 +370,11 @@ export class MicPitchService {
   private calAnalyser: AnalyserNode | null = null;
   private calFreqBins: Float32Array<ArrayBuffer> | null = null;
   private calTimeBins: Float32Array<ArrayBuffer> | null = null;
+  private fbAnalyser: AnalyserNode | null = null;
+  private fbFreqBins: Float32Array<ArrayBuffer> | null = null;
 
   private inputTrimGain: GainNode | null = null;
+  private webMonitorBranchConnected = false;
   private calHpf: BiquadFilterNode | null = null;
   private calLowEq: BiquadFilterNode | null = null;
   private calPresenceEq: BiquadFilterNode | null = null;
@@ -290,7 +395,6 @@ export class MicPitchService {
   private clipHoldTimer: ReturnType<typeof setTimeout> | null = null;
   private pausedPlaybackForCal = false;
 
-  // Hysteresis, noise-floor & optional gate state
   private noiseFloorDb = -62;
   private voicedStartPerfMs: number | null = null;
   private lastVoicedPerfMs = 0;
@@ -298,6 +402,7 @@ export class MicPitchService {
   private gateIsCurrentlyOpen = true;
   private smoothedLevel = 0;
   private pitchHistory: number[] = [];
+  private lastUiTelemetryPerfMs = 0;
   private latestSnapshot: LivePitchSnapshot = {
     perfMs: 0,
     rmsDb: -96,
@@ -315,7 +420,27 @@ export class MicPitchService {
   constructor() {
     this.syncProfileForCurrentSetup(false);
 
-    // Smoothly track Output Boost, ReplayGain, MIDI Trim, and untagged song loudness post-FX.
+    this.nativeMonitor.disconnected
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((st) => {
+        if (!this.active()) return;
+        this.feedbackGuard.reset();
+        this.monitorEnabled.set(false);
+        writeStorage(MIC_MONITOR_ENABLED_KEY, 'false');
+        this.syncWebMonitorBranch();
+        this.applyMonitorGain();
+        this.toast.notify({
+          slotKey: 'mic-device-lost',
+          kind: 'error',
+          icon: 'mic-off',
+          eyebrow: 'Audio device',
+          message: st.error || 'Audio device disconnected',
+          detail: 'Live monitor turned off automatically.',
+          durationMs: 7000,
+        });
+        void this.refreshDevices();
+      });
+
     effect(() => {
       const matchDb = this.appliedMixMatchDb();
       const isMicOn = this.active();
@@ -326,7 +451,6 @@ export class MicPitchService {
       });
     });
 
-    // Keep Web Audio Live Monitor sink synced with AudioPlayerService.
     effect(() => {
       const sinkId = this.audioPlayer.outputDeviceId();
       untracked(() => {
@@ -334,7 +458,6 @@ export class MicPitchService {
       });
     });
 
-    // Coordinate native Windows WASAPI low-latency monitor lifecycle & prevent double audio.
     effect(() => {
       const isMicOn = this.active();
       const monOn = this.monitorEnabled();
@@ -342,22 +465,27 @@ export class MicPitchService {
       const inLabel = this.activeTrackLabel();
       const inId = this.selectedDeviceId();
       const outId = this.audioPlayer.outputDeviceId();
+      const mode = this.captureMode();
 
       untracked(() => {
-        void this.syncNativeMonitorLifecycle(isMicOn, monOn, canNative, inLabel, inId, outId);
+        void this.syncNativeMonitorLifecycle(isMicOn, monOn, canNative, inLabel, inId, outId, mode);
       });
     });
 
-    // Whenever native monitor starts or stops, immediately update Web Audio monitorGain to avoid echo.
     effect(() => {
       this.nativeMonitor.running();
+      this.monitorEnabled();
+      this.muted();
       untracked(() => {
+        this.syncWebMonitorBranch();
         this.applyMonitorGain();
       });
     });
 
     if (typeof navigator !== 'undefined' && navigator.mediaDevices?.addEventListener) {
-      navigator.mediaDevices.addEventListener('devicechange', this.onDeviceChange);
+      this.ngZone.runOutsideAngular(() => {
+        navigator.mediaDevices.addEventListener('devicechange', this.onDeviceChange);
+      });
     }
     this.destroyRef.onDestroy(() => {
       if (typeof navigator !== 'undefined' && navigator.mediaDevices?.removeEventListener) {
@@ -367,6 +495,90 @@ export class MicPitchService {
       this.cancelCalibration();
       this.stop();
     });
+  }
+
+  setCalibrationCompareDry(dry: boolean): void {
+    this.calibrationCompareDry.set(dry);
+    this.applyCalibrationChain();
+  }
+
+  /** Called when the Calibration Modal closes to resume music if calibration paused it. */
+  finishCalibrationSession(): void {
+    this.calibrationCompareDry.set(false);
+    if (this.calibrating()) {
+      this.cancelCalibration();
+    }
+    this.applyCalibrationChain();
+    this.resumePlaybackIfPausedForCal();
+  }
+
+  setMuted(muted: boolean): void {
+    if (this.muted() === muted) return;
+    if (muted) {
+      if (this.nativeMonitor.running()) {
+        this.nativeMonitor.hardMuteImmediate();
+      }
+      if (this.monitorGain && this.context) {
+        const now = this.context.currentTime;
+        this.monitorGain.gain.cancelScheduledValues(now);
+        this.monitorGain.gain.setTargetAtTime(0, now, 0.008);
+      }
+      this.muted.set(true);
+      this.isSinging.set(false);
+      this.inputLevel.set(0);
+      this.rmsDb.set(-96);
+      this.detectedHz.set(null);
+      this.detectedMidi.set(null);
+      this.detectedNote.set(null);
+      this.clarity.set(0);
+      this.latestSnapshot = {
+        perfMs: performance.now(),
+        rmsDb: -96,
+        level: 0,
+        hz: null,
+        midi: null,
+        clarity: 0,
+        isSinging: false,
+      };
+    } else {
+      this.muted.set(false);
+      this.feedbackGuard.reset();
+      this.syncWebMonitorBranch();
+      this.applyMonitorGain();
+    }
+  }
+
+  toggleMute(announce = true): void {
+    if (!this.supported()) {
+      if (announce) this.toast.error('Microphone input is not supported.');
+      return;
+    }
+    if (!this.active()) {
+      if (this.starting()) return;
+      this.muted.set(false);
+      void this.start().then((ok) => {
+        if (ok && announce) {
+          this.toast.toggle(
+            'mic-mute',
+            this.monitorEnabled() ? 'Mic on · Live monitor' : 'Microphone on',
+            {
+              icon: 'mic',
+              accentColor: '#71cfa9',
+            },
+          );
+        }
+      });
+      return;
+    }
+
+    const nextMuted = !this.muted();
+    this.setMuted(nextMuted);
+    if (announce) {
+      this.toast.toggle('mic-mute', nextMuted ? 'Microphone muted' : 'Microphone unmuted', {
+        icon: nextMuted ? 'mic-off' : 'mic',
+        accentColor: nextMuted ? '#f27272' : '#71cfa9',
+      });
+    }
   }
 
   getLiveSnapshot(): LivePitchSnapshot {
@@ -383,6 +595,100 @@ export class MicPitchService {
       hz,
       comfortMidMidi,
     );
+  }
+
+  /**
+   * Measures the singer's real F1–F3 vocal-tract formant equivalent in Hz (900–2400 Hz)
+   * using pitch-adaptive log-spectrum liftering + linear spectral tilt subtraction (eliminating
+   * microphone tonal tilt and closed-mouth humming). Matches Python `estimate_vocal_formant_hz()` 1:1.
+   */
+  getLiveFormantHz(): number | null {
+    const f0 = this.latestSnapshot.hz;
+    if (!f0 || !this.context || !this.calAnalyser || !this.calFreqBins) return null;
+    if (f0 < 55 || f0 > 1100) return null;
+
+    this.calAnalyser.getFloatFrequencyData(this.calFreqBins);
+    const nyquist = this.context.sampleRate / 2;
+    const binCount = this.calFreqBins.length;
+    if (binCount < 32 || nyquist <= 3800) return null;
+
+    const df = nyquist / binCount;
+    const iStart = Math.max(1, Math.floor(200 / df));
+    const iEnd = Math.min(binCount - 1, Math.ceil(3800 / df));
+    const n = iEnd - iStart + 1;
+    if (n < 16) return null;
+
+    const freqs = new Float64Array(n);
+    const logBand = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+      const bin = iStart + i;
+      freqs[i] = bin * df;
+      const rawDb = this.calFreqBins[bin];
+      const clampedDb = Number.isFinite(rawDb) ? Math.max(-110, rawDb) : -110;
+      logBand[i] = clampedDb * LN10_OVER_20;
+    }
+
+    // Pitch-adaptive moving-average smoothing erases harmonic comb peaks at F0, 2*F0, 3*F0...
+    const smoothHz = Math.max(1.35 * f0, 210);
+    const winBins = Math.max(3, Math.round(smoothHz / df) | 1);
+    const env = smoothLogEnvelope(logBand, winBins);
+
+    // Reject closed-mouth hums / heavily muffled frames lacking upper formant energy
+    let lowMax = -Infinity;
+    let hiMax = -Infinity;
+    let tiltCount = 0;
+    let tiltXSum = 0;
+    let tiltYSum = 0;
+
+    for (let i = 0; i < n; i++) {
+      const f = freqs[i];
+      const v = env[i];
+      if (f >= 200 && f <= 800 && v > lowMax) lowMax = v;
+      if (f >= 900 && f <= 3400 && v > hiMax) hiMax = v;
+      if (f >= 300 && f <= 3600) {
+        tiltCount++;
+        tiltXSum += f;
+        tiltYSum += v;
+      }
+    }
+
+    if (tiltCount < 6 || hiMax < lowMax - 2.6) return null;
+
+    // Subtract linear spectral tilt across 300-3600 Hz to remove mic brightness / proximity bias
+    const xMean = tiltXSum / tiltCount;
+    const yMean = tiltYSum / tiltCount;
+    let cov = 0;
+    let varX = 0;
+    for (let i = 0; i < n; i++) {
+      const f = freqs[i];
+      if (f < 300 || f > 3600) continue;
+      const dx = f - xMean;
+      cov += dx * (env[i] - yMean);
+      varX += dx * dx;
+    }
+    const slope = cov / (varX + 1e-9);
+    const intercept = yMean - slope * xMean;
+
+    const envFlat = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+      envFlat[i] = env[i] - (slope * freqs[i] + intercept);
+    }
+
+    const f1 = findBandFormantPeakHz(envFlat, freqs, Math.max(280, 1.15 * f0), 950);
+    const f2 = findBandFormantPeakHz(envFlat, freqs, 900, 2450, f1 !== null ? f1 + 300 : 900);
+    const f3 = findBandFormantPeakHz(envFlat, freqs, 2150, 3600, f2 !== null ? f2 + 450 : 2150);
+
+    let vtlHz: number | null = null;
+    if (f1 !== null && f2 !== null && f3 !== null) {
+      vtlHz = (f1 * 2.85) ** 0.15 * f2 ** 0.45 * (f3 * 0.58) ** 0.4;
+    } else if (f2 !== null && f3 !== null) {
+      vtlHz = f2 ** 0.53 * (f3 * 0.58) ** 0.47;
+    } else if (f1 !== null && f2 !== null) {
+      vtlHz = (f1 * 2.85) ** 0.25 * f2 ** 0.75;
+    }
+
+    if (vtlHz === null || !Number.isFinite(vtlHz) || vtlHz < 900 || vtlHz > 2400) return null;
+    return Math.round(vtlHz * 10) / 10;
   }
 
   getMonitorInsertBus(): MicMonitorInsertBus | null {
@@ -420,7 +726,7 @@ export class MicPitchService {
 
   async refreshDevices(): Promise<MicDeviceOption[]> {
     if (!this.supported() || !navigator.mediaDevices?.enumerateDevices) {
-      this.devices.set([]);
+      this.ngZone.run(() => this.devices.set([]));
       return [];
     }
     try {
@@ -433,7 +739,7 @@ export class MicPitchService {
             d.label?.trim() ||
             (d.deviceId === 'default' ? 'Default microphone' : `Microphone ${idx + 1}`),
         }));
-      this.devices.set(inputs);
+      this.ngZone.run(() => this.devices.set(inputs));
       return inputs;
     } catch {
       return this.devices();
@@ -456,6 +762,11 @@ export class MicPitchService {
     writeStorage(MIC_SENSITIVITY_KEY, mode);
   }
 
+  setInputChannelMode(mode: MicInputChannelMode): void {
+    this.inputChannelMode.set(mode);
+    writeStorage(MIC_INPUT_CHANNEL_MODE_KEY, mode);
+  }
+
   async setCaptureMode(mode: MicCaptureMode): Promise<void> {
     this.cancelCalibration();
     this.captureMode.set(mode);
@@ -467,6 +778,7 @@ export class MicPitchService {
   }
 
   async setEchoCancellation(enabled: boolean): Promise<void> {
+    if (this.monitorEnabled()) return;
     this.echoCancellation.set(enabled);
     writeStorage(MIC_AEC_KEY, String(enabled));
     if (this.active()) {
@@ -476,7 +788,9 @@ export class MicPitchService {
 
   async setMonitorEnabled(enabled: boolean): Promise<void> {
     if (enabled) {
+      this.muted.set(false);
       this.feedbackAlert.set(null);
+      this.toast.dismissSlot('mic-feedback');
       this.feedbackGuard.reset();
     }
     this.monitorEnabled.set(enabled);
@@ -497,6 +811,7 @@ export class MicPitchService {
         return;
       }
     }
+    this.syncWebMonitorBranch();
     this.applyMonitorGain();
   }
 
@@ -526,11 +841,13 @@ export class MicPitchService {
     this.feedbackGuard.reset();
     if (!enabled) {
       this.feedbackAlert.set(null);
+      this.toast.dismissSlot('mic-feedback');
     }
   }
 
   dismissFeedbackAlert(): void {
     this.feedbackAlert.set(null);
+    this.toast.dismissSlot('mic-feedback');
   }
 
   async resumeAfterFeedback(attenuateVolume = true): Promise<void> {
@@ -539,6 +856,7 @@ export class MicPitchService {
       this.setMonitorVolume(lowered);
     }
     this.feedbackAlert.set(null);
+    this.toast.dismissSlot('mic-feedback');
     this.feedbackGuard.reset();
     await this.setMonitorEnabled(true);
   }
@@ -573,22 +891,22 @@ export class MicPitchService {
     writeStorage(MIC_GATE_THRESHOLD_KEY, String(clamped));
   }
 
-  async startCalibration(): Promise<void> {
+  async startCalibration(): Promise<boolean> {
     if (this.calibrating()) {
       this.cancelCalibration();
-      return;
+      return false;
     }
 
+    this.muted.set(false);
+    this.calibrationCompareDry.set(false);
     if (!this.active()) {
       const ok = await this.start();
-      if (!ok) return;
+      if (!ok) return false;
     }
 
     if (this.audioPlayer.isPlaying()) {
       this.pausedPlaybackForCal = true;
       this.audioPlayer.pause();
-    } else {
-      this.pausedPlaybackForCal = false;
     }
 
     this.feedbackGuard.reset();
@@ -604,6 +922,7 @@ export class MicPitchService {
       this.gateOpen.set(true);
       this.noiseGateGain.gain.setTargetAtTime(1, this.context.currentTime, 0.015);
     }
+    return true;
   }
 
   cancelCalibration(message = ''): void {
@@ -612,6 +931,7 @@ export class MicPitchService {
 
   resetCalibration(): void {
     this.cancelCalibration();
+    this.calibrationCompareDry.set(false);
     const key = this.activeProfileKey();
     this.savedProfiles.update((cur) => {
       if (!(key in cur)) return cur;
@@ -639,13 +959,14 @@ export class MicPitchService {
     const seq = ++this.startSeq;
     this.teardownGraph();
     this.starting.set(true);
+    this.muted.set(false);
     this.error.set('');
 
     try {
       const deviceId = this.selectedDeviceId();
       const mode = this.captureMode();
       const audioConstraints: ExtendedAudioTrackConstraints = {
-        echoCancellation: this.echoCancellation(),
+        echoCancellation: this.echoCancellation() && !this.monitorEnabled(),
         autoGainControl: false,
         noiseSuppression: mode === 'denoise',
         voiceIsolation: mode === 'os-voice' || mode === 'denoise',
@@ -723,7 +1044,7 @@ export class MicPitchService {
         'ended',
         () => {
           if (seq === this.startSeq && this.active()) {
-            this.stop();
+            this.ngZone.run(() => this.stop());
           }
         },
         { once: true },
@@ -731,11 +1052,13 @@ export class MicPitchService {
 
       const resolvedSr = Math.round((settings?.sampleRate ?? context.sampleRate) / 100) / 10;
       const chCount = settings?.channelCount ?? 1;
+      this.trackChannelCount.set(chCount);
       this.activeTrackLabel.set(audioTrack?.label?.trim() || '');
       this.activeCaptureMeta.set(`${resolvedSr} kHz · ${chCount} ch`);
 
       this.resetTelemetry();
       this.applyCalibrationChain();
+      this.syncWebMonitorBranch();
       this.updateReportedLatency();
       this.permissionState.set('granted');
       this.active.set(true);
@@ -766,6 +1089,7 @@ export class MicPitchService {
 
   stop(): void {
     this.pausedPlaybackForCal = false;
+    this.calibrationCompareDry.set(false);
     this.cancelCalibration();
     this.feedbackGuard.reset();
     this.startSeq++;
@@ -774,6 +1098,8 @@ export class MicPitchService {
     this.teardownGraph();
     this.starting.set(false);
     this.active.set(false);
+    this.muted.set(false);
+    this.trackChannelCount.set(1);
     this.activeTrackLabel.set('');
     this.activeCaptureMeta.set('');
     this.estimatedWebAudioLatencyMs.set(null);
@@ -788,12 +1114,14 @@ export class MicPitchService {
     inLabel: string,
     inId: string,
     outId: string,
+    mode: MicCaptureMode,
   ): Promise<void> {
     const seq = ++this.nativeSyncSeq;
     if (!isMicOn || !monOn || !canNative) {
       if (this.nativeMonitor.running()) {
         await this.nativeMonitor.stop();
       }
+      this.syncWebMonitorBranch();
       this.applyMonitorGain();
       return;
     }
@@ -805,13 +1133,14 @@ export class MicPitchService {
     if (seq !== this.nativeSyncSeq) return;
 
     const cal = this.lastCalibration();
-    const bypass = this.calibrating();
-    const started = await this.nativeMonitor.start(inputHint, outputHint, {
+    const bypass = this.calibrating() || this.calibrationCompareDry();
+    const started = await this.nativeMonitor.start(inputHint, outputHint, mode, {
       ...defaultNativeMonitorParams(),
-      monitorEnabled: true,
+      monitorEnabled: !this.muted(),
       monitorVolume: this.monitorVolume(),
       inputTrimDb: this.inputTrimDb(),
       mixMatchDb: this.appliedMixMatchDb(),
+      inputChannelMode: inputChannelModeToNative(this.inputChannelMode()),
       calEqEnabled: !bypass && Boolean(cal && this.calibrationEqEnabled()),
       calLowEqDb: cal?.lowEqDb ?? 0,
       calPresenceEqDb: cal?.presenceEqDb ?? 0,
@@ -827,6 +1156,7 @@ export class MicPitchService {
       if (started) void this.nativeMonitor.stop();
       return;
     }
+    this.syncWebMonitorBranch();
     this.applyMonitorGain();
   }
 
@@ -848,6 +1178,11 @@ export class MicPitchService {
     calAnalyser.fftSize = 2048;
     calAnalyser.smoothingTimeConstant = 0.45;
     source.connect(calAnalyser);
+
+    const fbAnalyser = context.createAnalyser();
+    fbAnalyser.fftSize = 4096;
+    fbAnalyser.smoothingTimeConstant = 0.15;
+    source.connect(fbAnalyser);
 
     const analysisHp = context.createBiquadFilter();
     analysisHp.type = 'highpass';
@@ -924,19 +1259,14 @@ export class MicPitchService {
     const mixMatchGain = context.createGain();
     mixMatchGain.gain.value = dbToLinear(this.appliedMixMatchDb());
 
-    // Keep Web Audio monitor muted while native WASAPI owns audible monitoring.
     const monitorGain = context.createGain();
-    monitorGain.gain.value =
-      this.monitorEnabled() && !this.nativeMonitor.running() && !this.nativeMonitor.canUseNative()
-        ? this.monitorVolume()
-        : 0;
+    monitorGain.gain.value = 0;
 
     const monitorSoftClipper = context.createWaveShaper();
     monitorSoftClipper.curve = SOFT_CLIPPER_CURVE;
     monitorSoftClipper.oversample = 'none';
 
-    source
-      .connect(inputTrimGain)
+    inputTrimGain
       .connect(calHpf)
       .connect(calLowEq)
       .connect(calPresenceEq)
@@ -952,10 +1282,14 @@ export class MicPitchService {
       .connect(monitorSoftClipper)
       .connect(context.destination);
 
-    worklet.port.onmessage = (event: MessageEvent<WorkletPitchMessage>) => {
-      if (seq !== this.startSeq) return;
-      this.handleWorkletFrame(event.data);
-    };
+    this.webMonitorBranchConnected = false;
+
+    this.ngZone.runOutsideAngular(() => {
+      worklet.port.onmessage = (event: MessageEvent<WorkletPitchMessage>) => {
+        if (seq !== this.startSeq) return;
+        this.handleWorkletFrame(event.data);
+      };
+    });
 
     this.stream = stream;
     this.context = context;
@@ -963,6 +1297,8 @@ export class MicPitchService {
     this.calAnalyser = calAnalyser;
     this.calFreqBins = new Float32Array(calAnalyser.frequencyBinCount);
     this.calTimeBins = new Float32Array(calAnalyser.fftSize);
+    this.fbAnalyser = fbAnalyser;
+    this.fbFreqBins = new Float32Array(fbAnalyser.frequencyBinCount);
     this.analysisHpFilter = analysisHp;
     this.analysisLpFilter = analysisLp;
     this.workletNode = worklet;
@@ -980,6 +1316,28 @@ export class MicPitchService {
     this.mixMatchGain = mixMatchGain;
     this.monitorGain = monitorGain;
     this.monitorSoftClipper = monitorSoftClipper;
+  }
+
+  private syncWebMonitorBranch(): void {
+    if (!this.sourceNode || !this.inputTrimGain) return;
+    const needWebBranch =
+      this.monitorEnabled() &&
+      !this.muted() &&
+      !this.nativeMonitor.running() &&
+      !this.nativeMonitor.canUseNative();
+    if (needWebBranch === this.webMonitorBranchConnected) return;
+
+    if (needWebBranch) {
+      this.sourceNode.connect(this.inputTrimGain);
+      this.webMonitorBranchConnected = true;
+    } else {
+      try {
+        this.sourceNode.disconnect(this.inputTrimGain);
+      } catch {
+        // ignore
+      }
+      this.webMonitorBranchConnected = false;
+    }
   }
 
   private syncLevelerRouting(shouldRoute: boolean): void {
@@ -1060,7 +1418,7 @@ export class MicPitchService {
   private applyCalibrationChain(): void {
     if (!this.context) return;
     const now = this.context.currentTime;
-    const bypass = this.calibrating();
+    const bypass = this.calibrating() || this.calibrationCompareDry();
     const cal = this.lastCalibration();
     const eqActive = !bypass && Boolean(cal && this.calibrationEqEnabled());
     const levActive = !bypass && Boolean(cal && this.calibrationLevelerEnabled());
@@ -1087,10 +1445,14 @@ export class MicPitchService {
 
   private applyMonitorGain(): void {
     if (!this.monitorGain || !this.context) return;
-    // Silence Web Audio monitor whenever Rust WASAPI is actively rendering to prevent double-monitoring.
     const target =
-      this.monitorEnabled() && !this.nativeMonitor.running() ? this.monitorVolume() : 0;
-    this.monitorGain.gain.setTargetAtTime(target, this.context.currentTime, 0.015);
+      this.monitorEnabled() &&
+      !this.muted() &&
+      !this.nativeMonitor.running() &&
+      !this.nativeMonitor.canUseNative()
+        ? this.monitorVolume()
+        : 0;
+    this.monitorGain.gain.setTargetAtTime(target, this.context.currentTime, 0.012);
   }
 
   private teardownGraph(): void {
@@ -1110,6 +1472,7 @@ export class MicPitchService {
     const nodes: Array<AudioNode | null> = [
       this.sourceNode,
       this.calAnalyser,
+      this.fbAnalyser,
       this.analysisHpFilter,
       this.analysisLpFilter,
       this.silentSink,
@@ -1139,10 +1502,13 @@ export class MicPitchService {
     this.calAnalyser = null;
     this.calFreqBins = null;
     this.calTimeBins = null;
+    this.fbAnalyser = null;
+    this.fbFreqBins = null;
     this.analysisHpFilter = null;
     this.analysisLpFilter = null;
     this.silentSink = null;
     this.inputTrimGain = null;
+    this.webMonitorBranchConnected = false;
     this.calHpf = null;
     this.calLowEq = null;
     this.calPresenceEq = null;
@@ -1180,6 +1546,7 @@ export class MicPitchService {
     this.gateIsCurrentlyOpen = startGateOpen;
     this.smoothedLevel = 0;
     this.pitchHistory = [];
+    this.lastUiTelemetryPerfMs = 0;
     this.gateOpen.set(startGateOpen);
     this.isClipping.set(false);
     this.inputLevel.set(0);
@@ -1204,10 +1571,10 @@ export class MicPitchService {
     if (this.calibrating() || !this.noiseGateEnabled()) {
       if (!this.gateIsCurrentlyOpen) {
         this.gateIsCurrentlyOpen = true;
-        this.gateOpen.set(true);
         if (this.noiseGateGain && this.context) {
           this.noiseGateGain.gain.setTargetAtTime(1, this.context.currentTime, 0.015);
         }
+        this.ngZone.run(() => this.gateOpen.set(true));
       }
       return;
     }
@@ -1225,16 +1592,15 @@ export class MicPitchService {
 
     if (nextOpen !== this.gateIsCurrentlyOpen) {
       this.gateIsCurrentlyOpen = nextOpen;
-      this.gateOpen.set(nextOpen);
       if (this.noiseGateGain && this.context) {
         const tc = nextOpen ? GATE_ATTACK_TC_S : GATE_RELEASE_TC_S;
         this.noiseGateGain.gain.setTargetAtTime(nextOpen ? 1 : 0, this.context.currentTime, tc);
       }
+      this.ngZone.run(() => this.gateOpen.set(nextOpen));
     }
   }
 
   private tripFeedbackMute(frequencyHz: number, now: number): void {
-    // Hard-mute both native Rust WASAPI and Web Audio simultaneously.
     this.nativeMonitor.hardMuteImmediate();
     if (this.monitorGain && this.context) {
       const audioNow = this.context.currentTime;
@@ -1243,19 +1609,39 @@ export class MicPitchService {
     }
 
     this.feedbackGuard.reset();
-    this.monitorEnabled.set(false);
-    writeStorage(MIC_MONITOR_ENABLED_KEY, 'false');
-    this.feedbackAlert.set({ frequencyHz, triggeredAtMs: now });
-    this.toast.error(
-      `Feedback detected (${formatFreqShort(frequencyHz)}) — Live monitor muted to protect your ears.`,
-    );
+    this.ngZone.run(() => {
+      this.monitorEnabled.set(false);
+      writeStorage(MIC_MONITOR_ENABLED_KEY, 'false');
+      this.feedbackAlert.set({ frequencyHz, triggeredAtMs: now });
+      this.toast.notify({
+        slotKey: 'mic-feedback',
+        kind: 'error',
+        icon: 'volume-x',
+        eyebrow: 'Feedback guard',
+        message: `Live monitor muted (${formatFreqShort(frequencyHz)})`,
+        detail: 'Move mic away from speakers or switch to headphones.',
+        durationMs: 9000,
+        actions: [
+          {
+            label: 'Resume −22%',
+            variant: 'primary',
+            dismissOnClick: true,
+            onClick: () => void this.resumeAfterFeedback(true),
+          },
+        ],
+      });
+    });
   }
 
   private handleWorkletFrame(frame: WorkletPitchMessage): void {
+    if (this.muted()) return;
+
     const now = performance.now();
     const preset = SENSITIVITY_PRESETS[this.sensitivity()];
     const workletDb = Number.isFinite(frame.rmsDb) ? clamp(frame.rmsDb, -96, 0) : -96;
-    const fullBand = readFullBandStats(this.calAnalyser, this.calTimeBins);
+    const monitorOn = this.monitorEnabled();
+    const needsFullBand = this.calibration.isRunning || monitorOn;
+    const fullBand = needsFullBand ? readFullBandStats(this.calAnalyser, this.calTimeBins) : null;
     const rawDb = fullBand ? fullBand.rmsDb : workletDb;
     const rawPeak = Math.max(
       Number.isFinite(frame.peak) ? frame.peak : 0,
@@ -1263,30 +1649,37 @@ export class MicPitchService {
     );
 
     if (rawPeak >= 0.96) {
-      this.isClipping.set(true);
+      if (!this.isClipping()) {
+        this.ngZone.run(() => this.isClipping.set(true));
+      }
       if (this.clipHoldTimer !== null) clearTimeout(this.clipHoldTimer);
       this.clipHoldTimer = setTimeout(() => {
         this.clipHoldTimer = null;
-        this.isClipping.set(false);
+        if (this.isClipping()) {
+          this.ngZone.run(() => this.isClipping.set(false));
+        }
       }, 900);
     }
 
     const postTrimDb = clamp(rawDb + this.inputTrimDb(), -96, 0);
 
     if (
-      this.monitorEnabled() &&
+      monitorOn &&
       this.feedbackGuardEnabled() &&
       !this.calibrating() &&
-      this.calAnalyser &&
-      this.calFreqBins &&
+      this.fbAnalyser &&
+      this.fbFreqBins &&
       this.context
     ) {
       const ringingHz = this.feedbackGuard.inspect({
-        analyser: this.calAnalyser,
-        freqBins: this.calFreqBins,
+        analyser: this.fbAnalyser,
+        freqBins: this.fbFreqBins,
         sampleRate: this.context.sampleRate,
         rawDb,
+        rawPeak,
         postTrimDb,
+        detectedHz: frame.voiced && frame.hz > 0 ? frame.hz : null,
+        pitchClarity: frame.clarity,
         now,
       });
       if (ringingHz !== null) {
@@ -1373,21 +1766,42 @@ export class MicPitchService {
       isSinging: singingNow,
     };
 
+    const singingChanged = singingNow !== this.isSinging();
+    const uiDue = singingChanged || now - this.lastUiTelemetryPerfMs >= UI_TELEMETRY_INTERVAL_MS;
+    if (!uiDue) return;
+
+    this.lastUiTelemetryPerfMs = now;
+    const nextLevel = this.smoothedLevel < 0.01 ? 0 : this.smoothedLevel;
+    const levelChanged =
+      Math.abs(nextLevel - this.inputLevel()) >= 0.015 ||
+      (nextLevel === 0 && this.inputLevel() !== 0);
+    const nextRmsDb = Math.round(postTrimDb);
+    const rmsChanged = nextRmsDb !== this.rmsDb();
+    const noteChanged = finalNote !== this.detectedNote();
+    const hzChanged = finalHz !== this.detectedHz();
+    const midiChanged = finalMidi !== this.detectedMidi();
+    const clarityChanged = Math.abs(frame.clarity - this.clarity()) >= 0.02;
+
     if (
-      Math.abs(this.smoothedLevel - this.inputLevel()) >= 0.015 ||
-      (this.smoothedLevel < 0.01 && this.inputLevel() !== 0)
+      !singingChanged &&
+      !levelChanged &&
+      !rmsChanged &&
+      !noteChanged &&
+      !hzChanged &&
+      !midiChanged &&
+      !clarityChanged
     ) {
-      this.inputLevel.set(this.smoothedLevel < 0.01 ? 0 : this.smoothedLevel);
+      return;
     }
-    this.rmsDb.set(Math.round(postTrimDb));
-    this.clarity.set(frame.clarity);
-    if (singingNow !== this.isSinging()) {
-      this.isSinging.set(singingNow);
-    }
-    if (finalNote !== this.detectedNote()) {
-      this.detectedNote.set(finalNote);
-    }
-    this.detectedHz.set(finalHz);
-    this.detectedMidi.set(finalMidi);
+
+    this.ngZone.run(() => {
+      if (singingChanged) this.isSinging.set(singingNow);
+      if (levelChanged) this.inputLevel.set(nextLevel);
+      if (rmsChanged) this.rmsDb.set(nextRmsDb);
+      if (clarityChanged) this.clarity.set(frame.clarity);
+      if (noteChanged) this.detectedNote.set(finalNote);
+      if (hzChanged) this.detectedHz.set(finalHz);
+      if (midiChanged) this.detectedMidi.set(finalMidi);
+    });
   }
 }

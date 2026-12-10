@@ -1,4 +1,4 @@
-"""Orchestrator for vocal pitch, 44.1 kHz section-level FX v3 analysis, lyrics auto-sync, and Key/BPM."""
+"""Orchestrator for vocal pitch, acoustic F1-F3 formants, 44.1 kHz section-level FX v3, lyrics sync, and Key/BPM."""
 from __future__ import annotations
 
 import json
@@ -16,6 +16,7 @@ from app.services.vocal_pitch import (
     center_focus_vocal,
     compute_duet_part_ranges,
     decode_pcm,
+    estimate_vocal_formant_hz,
     extract_ttml_melody_spans,
     extract_ttml_vocal_spans,
     fuse_lead_with_fallback_gaps,
@@ -72,12 +73,15 @@ def _read_sidecar(song_dir: Path) -> dict[str, Any]:
 
 
 def profile_needs_upgrade(song_dir: Path) -> bool:
-    """Return True when a song is missing vocal_range or latest vocal_profile schema."""
+    """Return True when a song is missing vocal_range, vocal_formant_hz, or latest vocal_profile schema."""
     try:
         data = _read_sidecar(song_dir)
     except ValueError:
         return True
     if "vocal_range" not in data or "vocal_profile" not in data:
+        return True
+    vr = data.get("vocal_range")
+    if isinstance(vr, dict) and vr.get("vocal_formant_hz") is None:
         return True
     profile = data.get("vocal_profile")
     if profile is None:
@@ -93,8 +97,13 @@ def profile_needs_upgrade(song_dir: Path) -> bool:
 def analyze_vocal_range(audio_path: Path) -> Optional[dict[str, Any]]:
     mid, side, _, _ = load_stereo_channels(audio_path, PITCH_SR)
     focused = center_focus_vocal(mid, side, PITCH_SR)
-    pitches_arr, voiced_mask, _, _, _, _ = run_pitch_tracker(focused, PITCH_SR)
-    return summarize_pitches(pitches_arr[voiced_mask], MIN_VOICED_FRAMES)
+    pitches_arr, voiced_mask, times, _, _, _ = run_pitch_tracker(focused, PITCH_SR)
+    vocal_formant_hz = estimate_vocal_formant_hz(focused, PITCH_SR, voiced_mask, times, pitches_arr)
+    return summarize_pitches(
+        pitches_arr[voiced_mask],
+        MIN_VOICED_FRAMES,
+        vocal_formant_hz=vocal_formant_hz,
+    )
 
 
 def analyze_track_metadata(
@@ -239,6 +248,7 @@ def analyze_and_save_vocal_range(
         if np.any(fb_mask):
             pitches_arr, voiced_mask, times, loudness_db = fb_pitches, fb_mask, fb_times, fb_db
             fx_mid, fx_side, fx_left, fx_right = fb_mid, fb_side, fb_left, fb_right
+            pitch_input = fb_focus
             active_audio_path = fallback_audio_path
             fused_with_fallback = True
             has_distinct_fallback = False
@@ -290,8 +300,26 @@ def analyze_and_save_vocal_range(
             lead_word_spans=lead_words or None,
         )
 
-    vocal_range = summarize_pitches(pitches_arr[voiced_mask], MIN_VOICED_FRAMES)
-    duet_ranges = compute_duet_part_ranges(duet_intervals, pitches_arr, voiced_mask, times)
+    vocal_formant_hz = estimate_vocal_formant_hz(
+        pitch_input,
+        PITCH_SR,
+        voiced_mask,
+        times,
+        pitches_arr,
+    )
+    vocal_range = summarize_pitches(
+        pitches_arr[voiced_mask],
+        MIN_VOICED_FRAMES,
+        vocal_formant_hz=vocal_formant_hz,
+    )
+    duet_ranges = compute_duet_part_ranges(
+        duet_intervals,
+        pitches_arr,
+        voiced_mask,
+        times,
+        audio=pitch_input,
+        sr=PITCH_SR,
+    )
 
     existing_sidecar = _read_sidecar(song_dir)
     resolved_bpm = bpm

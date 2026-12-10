@@ -2,6 +2,7 @@
 
 <form class="playlist-picker-new" data-keep-open (submit)="submit($event)">
   <input
+    #nameInput
     type="text"
     placeholder="Create new playlist…"
     aria-label="New playlist name"
@@ -10,7 +11,7 @@
     data-keep-open
     [value]="name()"
     (input)="name.set($any($event.target).value)"
-    (keydown)="$event.stopPropagation()"
+    (keydown)="onInputKeydown($event)"
   />
   <button
     type="submit"

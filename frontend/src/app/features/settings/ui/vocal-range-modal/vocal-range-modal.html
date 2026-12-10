@@ -1,7 +1,9 @@
 <div class="backdrop" role="presentation" (click)="skip()">
   <section
+    #dialogShell
     class="dialog-shell"
     role="dialog"
+    tabindex="-1"
     aria-modal="true"
     aria-labelledby="range-title"
     (click)="$event.stopPropagation()"
@@ -10,42 +12,62 @@
       <!-- Sticky Progressive-Blur Header -->
       <header class="dialog-header" [class.is-stuck]="headerStuck()">
         <div class="header-copy">
-          <span class="eyebrow">
-            <svg lucideSparkles [size]="12" aria-hidden="true"></svg>
-            <span>Vocal studio</span>
-          </span>
           <h2 id="range-title">{{ modalTitle() }}</h2>
+          @if (analysis(); as info) {
+            <p class="header-sub">
+              <strong>{{ info.voiceType }}</strong>
+              <span>· {{ midiLabel(info.lowMidi) }}–{{ midiLabel(info.highMidi) }}</span>
+              <span>· {{ info.octaveSpanLabel }}</span>
+              @if (vocalToneLabel(); as tone) {
+                <span class="tone-tag">{{ tone }} tone</span>
+              }
+            </p>
+          } @else {
+            <p class="header-sub">Calibrate once so Kanta auto-matches keys &amp; vocal tone to your voice.</p>
+          }
         </div>
 
         <div class="header-actions">
+          @if (analysis()) {
+            <button
+              type="button"
+              class="pill-action"
+              [disabled]="!soundEnabled()"
+              appTooltip="Hear your Low → Sweet Spot → High notes"
+              (click)="playRangePreview()"
+            >
+              <svg lucidePlay [size]="14" aria-hidden="true"></svg>
+              <span>Preview</span>
+            </button>
+          }
+
           <button
             type="button"
             class="icon-pill-btn"
             [class.is-muted]="!soundEnabled()"
-            [appTooltip]="soundEnabled() ? 'Mute piano guide tones & chimes' : 'Unmute piano guide tones & chimes'"
+            [appTooltip]="soundEnabled() ? 'Mute guide tones' : 'Unmute guide tones'"
             [attr.aria-label]="soundEnabled() ? 'Mute guide audio' : 'Unmute guide audio'"
             (click)="toggleSound()"
           >
             @if (soundEnabled()) {
-              <svg lucideVolume2 [size]="16" aria-hidden="true"></svg>
+              <svg lucideVolume2 [size]="17" aria-hidden="true"></svg>
             } @else {
-              <svg lucideVolumeX [size]="16" aria-hidden="true"></svg>
+              <svg lucideVolumeX [size]="17" aria-hidden="true"></svg>
             }
           </button>
 
           <button
             class="icon-pill-btn"
             type="button"
-            aria-label="Close vocal studio"
+            aria-label="Close"
             (click)="skip()"
           >
-            <svg lucideX [size]="17" aria-hidden="true"></svg>
+            <svg lucideX [size]="18" aria-hidden="true"></svg>
           </button>
         </div>
       </header>
 
       <div class="dialog-body">
-        <!-- Optional Singer Name Input when creating a brand-new profile from Settings -->
         @if (isCreatingNew()) {
           <label class="new-singer-name-row">
             <span>Singer name</span>
@@ -59,66 +81,78 @@
           </label>
         }
 
-        <!-- Sliding 3-Mode Segmented Control -->
-        <div
-          class="mode-segment"
-          [style.--mode-index]="activeModeIndex()"
-          role="tablist"
-          aria-label="Calibration input mode"
-        >
-          <span class="mode-indicator" aria-hidden="true"></span>
-          <button
-            type="button"
-            role="tab"
-            [class.active]="mode() === 'mic'"
-            [attr.aria-selected]="mode() === 'mic'"
-            (click)="setMode('mic')"
-          >
-            <svg lucideMic [size]="14" aria-hidden="true"></svg>
-            <span>Live Microphone</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            [class.active]="mode() === 'manual'"
-            [attr.aria-selected]="mode() === 'manual'"
-            (click)="setMode('manual')"
-          >
-            <svg lucideSlidersHorizontal [size]="14" aria-hidden="true"></svg>
-            <span>Manual Notes</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            [class.active]="mode() === 'presets'"
-            [attr.aria-selected]="mode() === 'presets'"
-            (click)="setMode('presets')"
-          >
-            <svg lucideMusic [size]="14" aria-hidden="true"></svg>
-            <span>Voice Presets</span>
-          </button>
+        <!-- Catalog-Style Sliding Pill Tabs + Reset -->
+        <div class="tabs-row">
+          <div #tabsEl class="tabs" role="tablist" aria-label="Calibration method">
+            @if (indicatorWidth() > 0) {
+              <span
+                class="tab-indicator"
+                [class.animate]="indicatorReady()"
+                [style.width.px]="indicatorWidth()"
+                [style.transform]="'translate3d(' + indicatorLeft() + 'px, 0, 0)'"
+                aria-hidden="true"
+              ></span>
+            }
+
+            @for (tab of modeTabs; track tab.id) {
+              <button
+                #tabBtn
+                type="button"
+                role="tab"
+                [class.active]="mode() === tab.id"
+                [attr.aria-selected]="mode() === tab.id"
+                (click)="setMode(tab.id)"
+              >
+                @switch (tab.id) {
+                  @case ('mic') { <svg lucideMic [size]="15" aria-hidden="true"></svg> }
+                  @case ('manual') { <svg lucideSlidersHorizontal [size]="15" aria-hidden="true"></svg> }
+                  @case ('presets') { <svg lucideMusic [size]="15" aria-hidden="true"></svg> }
+                }
+                <span>{{ tab.label }}</span>
+              </button>
+            }
+          </div>
+
+          @if (stepCompletionCount() > 0) {
+            <button
+              type="button"
+              class="pill-action is-subtle"
+              appTooltip="Clear all recorded notes and tone"
+              (click)="resetAllMeasurements()"
+            >
+              <svg lucideRotateCcw [size]="14" aria-hidden="true"></svg>
+              <span>Reset</span>
+            </button>
+          }
         </div>
 
-        <!-- Always-Visible 60 fps Pitch & Register Stage + Interactive Piano Strip -->
+        <!-- Pitch Visualizer Stage + Interactive Piano Strip -->
         <div class="visualizer-stage">
           <div class="stage-top-meta">
-            <div class="register-legend" aria-label="Vocal register legend">
-              <span class="legend-chip is-chest"><i></i>Chest</span>
-              <span class="legend-chip is-mixed"><i></i>Mixed / Sweet spot</span>
-              <span class="legend-chip is-head"><i></i>Head</span>
-            </div>
-
-            <div class="stage-live-readout">
-              @if (mode() === 'mic' && liveNote(); as note) {
-                <span class="live-register-pill" [attr.data-register]="liveRegister()">
-                  {{ liveRegisterLabel() }}
-                </span>
-                <strong class="live-note-val">{{ note }}</strong>
-                <span class="live-hz-val">{{ liveHz() }} Hz</span>
-              } @else if (guideMutedBanner()) {
-                <span class="stage-hint is-playing">Playing guide tone…</span>
+            <span class="stage-caption">
+              @if (guideMutedBanner()) {
+                {{ micPitch.calibrating() ? 'Calibrating microphone…' : 'Playing reference pitch…' }}
+              } @else if (comfortLowMidi() !== null && comfortHighMidi() !== null) {
+                Sweet spot <strong>{{ midiLabel(comfortLowMidi()) }}–{{ midiLabel(comfortHighMidi()) }}</strong>
               } @else {
-                <span class="stage-hint">Tap any piano key to hear a pitch</span>
+                Tap any piano key to hear a reference pitch
+              }
+            </span>
+
+            <div class="stage-right-meta">
+              @if (mode() === 'mic') {
+                <div class="register-pills" aria-hidden="true">
+                  <span class="reg-dot is-chest" [class.is-lit]="liveNote() && liveRegister() === 'chest'">Chest</span>
+                  <span class="reg-dot is-mixed" [class.is-lit]="liveNote() && liveRegister() === 'mixed'">Mix</span>
+                  <span class="reg-dot is-head" [class.is-lit]="liveNote() && liveRegister() === 'head'">Head</span>
+                </div>
+              }
+
+              @if (mode() === 'mic' && liveNote(); as note) {
+                <span class="live-readout">
+                  <strong>{{ note }}</strong>
+                  <span>{{ liveHz() }} Hz</span>
+                </span>
               }
             </div>
           </div>
@@ -126,22 +160,25 @@
           <canvas
             #stageCanvas
             class="stage-canvas"
-            aria-label="Live vocal range and register visualizer"
+            aria-label="Live vocal range visualizer"
           ></canvas>
 
-          <!-- Interactive Mini-Piano Guide Strip (C2 - C6) -->
-          <div class="piano-strip" role="group" aria-label="Interactive piano pitch guide">
+          <div class="piano-strip" role="group" aria-label="Interactive piano guide (use Left and Right arrows)">
             <div class="piano-whites">
               @for (key of whitePianoKeys; track key.midi) {
                 <button
                   type="button"
                   class="piano-key is-white"
+                  [attr.data-midi]="key.midi"
+                  [attr.tabindex]="rovingPianoMidi() === key.midi ? 0 : -1"
                   [class.in-range]="isKeyInFullRange(key.midi)"
                   [class.in-comfort]="isKeyInComfortZone(key.midi)"
                   [class.is-live]="liveRoundedMidi() === key.midi"
                   [class.is-guide]="activeGuideMidi() === key.midi"
                   [attr.aria-label]="'Play ' + key.note"
                   [appTooltip]="key.note"
+                  (focus)="rovingPianoMidi.set(key.midi)"
+                  (keydown)="onPianoKeydown(key.midi, $event)"
                   (click)="playPianoKey(key.midi)"
                 >
                   @if (key.label) {
@@ -155,6 +192,8 @@
                 <button
                   type="button"
                   class="piano-key is-black"
+                  [attr.data-midi]="key.midi"
+                  [attr.tabindex]="rovingPianoMidi() === key.midi ? 0 : -1"
                   [style.left.%]="key.leftPct"
                   [style.width.%]="key.widthPct"
                   [class.in-range]="isKeyInFullRange(key.midi)"
@@ -163,6 +202,8 @@
                   [class.is-guide]="activeGuideMidi() === key.midi"
                   [attr.aria-label]="'Play ' + key.note"
                   [appTooltip]="key.note"
+                  (focus)="rovingPianoMidi.set(key.midi)"
+                  (keydown)="onPianoKeydown(key.midi, $event)"
                   (click)="playPianoKey(key.midi)"
                 ></button>
               }
@@ -170,12 +211,72 @@
           </div>
         </div>
 
-        <!-- TAB 1: LIVE MICROPHONE 3-STEP GAMIFIED FLOW -->
+        <!-- TAB 1: LIVE MICROPHONE -->
         @if (mode() === 'mic') {
+          <!-- Compact Single-Row Live Mic Telemetry Bar -->
+          <div
+            class="mic-setup-bar"
+            [class.is-uncalibrated]="micNeedsCalibration() && !micPitch.calibrating()"
+            [class.is-calibrating]="micPitch.calibrating()"
+          >
+            <div class="mic-setup-row">
+              <div class="mic-select-wrap">
+                <svg lucideMic [size]="15" class="mic-lead-icon" aria-hidden="true"></svg>
+                <app-dropdown
+                  class="mic-inline-dropdown"
+                  [options]="micDeviceOptions()"
+                  [value]="micPitch.selectedDeviceId()"
+                  [disabled]="micPitch.calibrating()"
+                  placeholder="System default"
+                  (valueChange)="onMicDeviceChange($event)"
+                />
+              </div>
+
+              <div class="mic-level-meter" aria-hidden="true" appTooltip="Live mic input level">
+                <span class="mic-level-fill" [style.transform]="micInputLevelScale()"></span>
+              </div>
+
+              @if (micPitch.calibrating()) {
+                <span class="mic-status-pill is-calibrating">Calibrating…</span>
+              } @else if (micNeedsCalibration()) {
+                <span class="mic-status-pill is-warn">Uncalibrated</span>
+              } @else if (micPitch.lastCalibration(); as cal) {
+                <span class="mic-status-pill is-ok">{{ cal.snrDb.toFixed(0) }} dB SNR</span>
+              }
+
+              <button
+                type="button"
+                class="pill-action is-compact"
+                [class.is-warn]="micNeedsCalibration() && !micPitch.calibrating()"
+                [disabled]="micPitch.starting()"
+                (click)="toggleMicCalibration()"
+              >
+                <span>{{ micCalibrationButtonLabel() }}</span>
+              </button>
+            </div>
+
+            @if (micPitch.calibrating()) {
+              <div class="mic-cal-status">
+                <span>{{ micPitch.calibrationMessage() }}</span>
+                <div class="mic-cal-track" aria-hidden="true">
+                  <span
+                    class="mic-cal-fill"
+                    [style.transform]="'scaleX(' + micPitch.calibrationProgress() + ')'"
+                  ></span>
+                </div>
+              </div>
+            } @else if (micNeedsCalibration()) {
+              <p class="mic-warn-hint">
+                Run a quick 5-second room &amp; voice check for cleaner pitch detection.
+              </p>
+            }
+          </div>
+
+          <!-- 3-Step Studio Calibration Cards -->
           <div class="quest-cards" role="group" aria-label="Calibration steps">
             <button
               type="button"
-              class="quest-card"
+              class="quest-card is-comfort"
               [class.is-active]="step() === 'comfort'"
               [class.is-complete]="comfortMeasured()"
               [class.is-just-locked]="justLockedStep() === 'comfort'"
@@ -184,7 +285,7 @@
               <div class="quest-head">
                 <span class="quest-num">
                   @if (comfortMeasured()) {
-                    <svg lucideCheck [size]="12" aria-hidden="true"></svg>
+                    <svg lucideCheck [size]="13" aria-hidden="true"></svg>
                   } @else {
                     1
                   }
@@ -192,18 +293,23 @@
                 <span class="quest-name">Sweet spot</span>
               </div>
               <strong class="quest-val">
-                @if (comfortLowMidi() !== null && comfortHighMidi() !== null) {
+                @if (comfortMeasured() && comfortLowMidi() !== null && comfortHighMidi() !== null) {
                   {{ midiLabel(comfortLowMidi()) }}–{{ midiLabel(comfortHighMidi()) }}
                 } @else {
-                  Sing relaxed
+                  Not set
                 }
               </strong>
-              <small class="quest-sub">Comfort zone</small>
+              <small class="quest-sub">{{ vocalToneSummary() ?? 'Middle range & tone' }}</small>
+              @if (step() === 'comfort' && isCapturingCurrentStep()) {
+                <span class="quest-edge-progress" aria-hidden="true">
+                  <span [style.transform]="'scaleX(' + stepProgress() + ')'"></span>
+                </span>
+              }
             </button>
 
             <button
               type="button"
-              class="quest-card"
+              class="quest-card is-lowest"
               [class.is-active]="step() === 'lowest'"
               [class.is-complete]="lowMidi() !== null"
               [class.is-just-locked]="justLockedStep() === 'lowest'"
@@ -212,7 +318,7 @@
               <div class="quest-head">
                 <span class="quest-num">
                   @if (lowMidi() !== null) {
-                    <svg lucideCheck [size]="12" aria-hidden="true"></svg>
+                    <svg lucideCheck [size]="13" aria-hidden="true"></svg>
                   } @else {
                     2
                   }
@@ -221,11 +327,16 @@
               </div>
               <strong class="quest-val">{{ midiLabel(lowMidi()) }}</strong>
               <small class="quest-sub">Lowest clear note</small>
+              @if (step() === 'lowest' && isCapturingCurrentStep()) {
+                <span class="quest-edge-progress" aria-hidden="true">
+                  <span [style.transform]="'scaleX(' + stepProgress() + ')'"></span>
+                </span>
+              }
             </button>
 
             <button
               type="button"
-              class="quest-card"
+              class="quest-card is-highest"
               [class.is-active]="step() === 'highest'"
               [class.is-complete]="highMidi() !== null"
               [class.is-just-locked]="justLockedStep() === 'highest'"
@@ -234,7 +345,7 @@
               <div class="quest-head">
                 <span class="quest-num">
                   @if (highMidi() !== null) {
-                    <svg lucideCheck [size]="12" aria-hidden="true"></svg>
+                    <svg lucideCheck [size]="13" aria-hidden="true"></svg>
                   } @else {
                     3
                   }
@@ -242,133 +353,203 @@
                 <span class="quest-name">High peak</span>
               </div>
               <strong class="quest-val">{{ midiLabel(highMidi()) }}</strong>
-              <small class="quest-sub">
-                @if (highPeakRegister(); as reg) {
-                  {{ reg === 'head' ? 'Head / falsetto' : reg === 'chest' ? 'Full chest' : 'Mixed voice' }}
-                } @else {
-                  Highest comfortable
-                }
-              </small>
+              <small class="quest-sub">Highest comfortable note</small>
+              @if (step() === 'highest' && isCapturingCurrentStep()) {
+                <span class="quest-edge-progress" aria-hidden="true">
+                  <span [style.transform]="'scaleX(' + stepProgress() + ')'"></span>
+                </span>
+              }
             </button>
           </div>
 
-          <!-- Active Step Coaching Bar + Quick Reference Tone Button -->
-          <div class="coach-bar">
-            <div class="coach-copy">
-              <p class="coach-instruction">
-                @switch (step()) {
-                  @case ('comfort') {
-                    Hum or sing a relaxed middle phrase for <strong>2 seconds</strong> where your voice feels warm and effortless.
-                  }
-                  @case ('lowest') {
-                    Glide down and hold your <strong>lowest clear, resonant note</strong> steady (avoid raspy vocal fry).
-                  }
-                  @case ('highest') {
-                    Glide up and hold your <strong>highest comfortable note</strong> steady — mixed or head voice both count.
-                  }
-                }
-              </p>
+          <!-- Completion Summary Card (when all 3 steps are locked & not retrying) -->
+          @if (allStepsComplete() && analysis(); as summary) {
+            <div class="complete-card">
+              <div class="complete-top">
+                <div class="complete-title-group">
+                  <span class="complete-badge">
+                    <svg lucideSparkles [size]="14" aria-hidden="true"></svg>
+                    <span>Voice profile ready</span>
+                  </span>
+                  <strong>
+                    {{ summary.voiceType }} · {{ midiLabel(summary.lowMidi) }}–{{ midiLabel(summary.highMidi) }}
+                  </strong>
+                  <small>
+                    Sweet spot {{ midiLabel(summary.comfortLowMidi) }}–{{ midiLabel(summary.comfortHighMidi) }} ({{ summary.octaveSpanLabel }})
+                  </small>
+                </div>
 
-              <div class="coach-progress-track" aria-hidden="true">
-                <span
-                  class="coach-progress-fill"
-                  [attr.data-step]="step()"
-                  [style.transform]="'scaleX(' + stepProgress() + ')'"
-                ></span>
+                <div class="complete-actions">
+                  <button
+                    type="button"
+                    class="pill-action"
+                    (click)="retryCurrentStep()"
+                  >
+                    <svg lucideRotateCcw [size]="13" aria-hidden="true"></svg>
+                    <span>Redo step {{ currentStepNumber() }}</span>
+                  </button>
+                </div>
               </div>
-            </div>
 
-            <div class="coach-actions">
-              <button
-                type="button"
-                class="guide-tone-btn"
-                [disabled]="!soundEnabled()"
-                appTooltip="Play a warm E-Piano reference pitch (mic pauses briefly so speakers won't interfere)"
-                (click)="playSuggestedGuide()"
-              >
-                <svg lucidePlay [size]="13" aria-hidden="true"></svg>
-                <span>Hear {{ suggestedGuideLabel() }}</span>
-              </button>
-
-              @if (stepCompletionCount() > 0) {
-                <button
-                  type="button"
-                  class="reset-icon-btn"
-                  appTooltip="Clear and restart calibration"
-                  aria-label="Reset calibration"
-                  (click)="resetAllMeasurements()"
-                >
-                  <svg lucideRotateCcw [size]="14" aria-hidden="true"></svg>
-                </button>
+              @if (measuredFormantHz() !== null) {
+                <div class="tone-meter-block">
+                  <div class="tone-meter-head">
+                    <span>Measured vocal tone</span>
+                    <strong>{{ vocalToneSummary() }}</strong>
+                  </div>
+                  <div class="tone-meter-rail" aria-hidden="true">
+                    <span class="tone-meter-dot" [style.left.%]="vocalTonePercent()"></span>
+                  </div>
+                  <div class="tone-meter-ends" aria-hidden="true">
+                    <span>Warm</span>
+                    <span>Balanced</span>
+                    <span>Bright</span>
+                  </div>
+                </div>
               }
             </div>
-          </div>
+          } @else {
+            <!-- Live Coaching & Reference Pitch Stepper Card -->
+            <div
+              class="coach-card"
+              [attr.data-step]="step()"
+              [class.is-locked]="!isCapturingCurrentStep()"
+            >
+              <div class="coach-top">
+                <div class="coach-copy">
+                  <div class="coach-status-row">
+                    <span class="step-badge">Step {{ currentStepNumber() }} of 3</span>
+                    @if (!isCapturingCurrentStep() && !micPitch.calibrating()) {
+                      <span class="locked-pill">
+                        <svg lucideCheck [size]="13" aria-hidden="true"></svg>
+                        <span>Recorded · {{ currentStepLockedValue() }}</span>
+                      </span>
+                    } @else {
+                      <span
+                        class="listening-pill"
+                        [class.is-warn]="liveCoachHint() === 'quiet' || liveCoachHint() === 'vowel'"
+                      >
+                        <span class="pulse-dot" aria-hidden="true"></span>
+                        <span>{{ liveCoachMessage() }}</span>
+                      </span>
+                    }
+                  </div>
 
-          <!-- Live Spectral Resonance Meter (Chest <-> Mixed <-> Head) -->
-          <div class="resonance-row">
-            <span class="resonance-label">
-              <span>Live resonance</span>
-              <app-info-tip
-                text="Estimates vocal register balance in real time from harmonic brightness (H1–H2 tilt & overtones) and pitch position."
-              />
-            </span>
-            <div class="resonance-track" aria-hidden="true">
-              <span class="res-tag">Head</span>
-              <div class="res-bar">
-                <span
-                  class="res-thumb"
-                  [class.is-active]="liveMidi() !== null"
-                  [style.left.%]="(1 - liveChestWeight()) * 100"
-                ></span>
+                  @if (!isCapturingCurrentStep() && !micPitch.calibrating()) {
+                    <p class="coach-instruction">
+                      This step is locked. Pick another step above or click <strong>Try again</strong> to re-record it.
+                    </p>
+                  } @else {
+                    <p class="coach-instruction">
+                      @switch (step()) {
+                        @case ('comfort') {
+                          Sing an easy middle phrase or open <strong>“ahh”</strong> for <strong>2 seconds</strong> to capture your sweet spot &amp; vocal tone.
+                        }
+                        @case ('lowest') {
+                          Walk down and hold your <strong>lowest clear note</strong> steady (avoid raspy vocal fry).
+                        }
+                        @case ('highest') {
+                          Walk up and hold your <strong>highest comfortable note</strong> steady — mixed or head voice both count.
+                        }
+                      }
+                    </p>
+                  }
+                </div>
+
+                <div class="coach-actions">
+                  @if (!isCapturingCurrentStep() && !micPitch.calibrating()) {
+                    <button type="button" class="pill-action" (click)="retryCurrentStep()">
+                      <svg lucideRotateCcw [size]="14" aria-hidden="true"></svg>
+                      <span>Try again</span>
+                    </button>
+                  } @else if (!micPitch.calibrating()) {
+                    <div class="guide-stepper" role="group" aria-label="Reference pitch guide">
+                      <button
+                        type="button"
+                        class="stepper-nudge"
+                        [disabled]="!soundEnabled()"
+                        appTooltip="Play 1 semitone lower"
+                        aria-label="Play reference pitch one semitone lower"
+                        (click)="nudgeGuideNote(-1)"
+                      >
+                        <svg lucideMinus [size]="13" aria-hidden="true"></svg>
+                      </button>
+                      <button
+                        type="button"
+                        class="stepper-play"
+                        [disabled]="!soundEnabled()"
+                        appTooltip="Play reference note"
+                        (click)="playSuggestedGuide()"
+                      >
+                        <svg lucidePlay [size]="13" aria-hidden="true"></svg>
+                        <span>{{ suggestedGuideLabel() }}</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="stepper-nudge"
+                        [disabled]="!soundEnabled()"
+                        appTooltip="Play 1 semitone higher"
+                        aria-label="Play reference pitch one semitone higher"
+                        (click)="nudgeGuideNote(1)"
+                      >
+                        <svg lucidePlus [size]="13" aria-hidden="true"></svg>
+                      </button>
+                    </div>
+
+                    @if (retryingStep() === step()) {
+                      <button type="button" class="pill-action is-subtle" (click)="cancelRetry()">
+                        Keep {{ currentStepLockedValue() }}
+                      </button>
+                    }
+                  }
+                </div>
               </div>
-              <span class="res-tag">Chest</span>
+
+              @if (isCapturingCurrentStep()) {
+                <div class="coach-progress-track" aria-hidden="true">
+                  <span
+                    class="coach-progress-fill"
+                    [attr.data-step]="step()"
+                    [style.transform]="'scaleX(' + stepProgress() + ')'"
+                  ></span>
+                </div>
+              }
             </div>
-          </div>
+          }
         }
 
-        <!-- TAB 2: MANUAL NOTES & COMFORT ZONE FINE-TUNING -->
+        <!-- TAB 2: MANUAL NOTES -->
         @if (mode() === 'manual') {
           <div class="manual-panel">
-            <div class="manual-section">
-              <span class="section-eyebrow">Full vocal range</span>
-              <div class="manual-grid">
-                <app-note-selector
-                  label="Lowest comfortable note"
-                  [midi]="lowMidi()"
-                  (midiChange)="setManualNote('low', $event)"
-                />
-                <app-note-selector
-                  label="Highest comfortable note"
-                  [midi]="highMidi()"
-                  (midiChange)="setManualNote('high', $event)"
-                />
-              </div>
+            <div class="manual-grid">
+              <app-note-selector
+                label="Lowest note"
+                [midi]="lowMidi()"
+                (midiChange)="setManualNote('low', $event)"
+              />
+              <app-note-selector
+                label="Highest note"
+                [midi]="highMidi()"
+                (midiChange)="setManualNote('high', $event)"
+              />
             </div>
 
-            <div class="manual-section">
-              <div class="section-eyebrow-row">
-                <span class="section-eyebrow">Comfort zone (tessitura)</span>
-                <app-info-tip
-                  text="Kanta's Auto-Key recommendation centers songs inside your Comfort Zone so you never strain on repeated choruses."
-                />
-              </div>
-              <div class="manual-grid">
-                <app-note-selector
-                  label="Sweet spot low"
-                  [midi]="comfortLowMidi() ?? analysis()?.comfortLowMidi ?? null"
-                  (midiChange)="setManualNote('comfortLow', $event)"
-                />
-                <app-note-selector
-                  label="Sweet spot high"
-                  [midi]="comfortHighMidi() ?? analysis()?.comfortHighMidi ?? null"
-                  (midiChange)="setManualNote('comfortHigh', $event)"
-                />
-              </div>
+            <div class="manual-grid">
+              <app-note-selector
+                label="Sweet spot low"
+                [midi]="comfortLowMidi() ?? analysis()?.comfortLowMidi ?? null"
+                (midiChange)="setManualNote('comfortLow', $event)"
+              />
+              <app-note-selector
+                label="Sweet spot high"
+                [midi]="comfortHighMidi() ?? analysis()?.comfortHighMidi ?? null"
+                (midiChange)="setManualNote('comfortHigh', $event)"
+              />
             </div>
           </div>
         }
 
-        <!-- TAB 3: INTERACTIVE VOICE PRESET CARDS -->
+        <!-- TAB 3: VOICE PRESETS -->
         @if (mode() === 'presets') {
           <div class="presets-grid" role="radiogroup" aria-label="Voice type presets">
             @for (preset of presets; track preset.voiceType) {
@@ -376,7 +557,6 @@
                 type="button"
                 class="preset-card"
                 role="radio"
-                [style.--preset-accent]="preset.accentColor"
                 [class.is-selected]="detectedVoiceType() === preset.voiceType"
                 [attr.aria-checked]="detectedVoiceType() === preset.voiceType"
                 (click)="choosePreset(preset.voiceType)"
@@ -403,68 +583,9 @@
           </div>
         }
 
-        <!-- Vocal Profile Summary & Register Breakdown Card -->
-        @if (analysis(); as info) {
-          <div class="result-card">
-            <div class="result-top">
-              <div class="result-identity">
-                <div class="result-badges">
-                  <span class="voice-pill">{{ info.voiceType }}</span>
-                  @if (info.subtype !== info.voiceType) {
-                    <span class="subtype-pill">{{ info.subtype }}</span>
-                  }
-                  <span class="span-pill">{{ info.octaveSpanLabel }} · {{ info.semitoneSpan }} st</span>
-                </div>
-                <p class="result-desc">{{ info.summary }}</p>
-              </div>
-
-              <button
-                type="button"
-                class="preview-btn"
-                [disabled]="!soundEnabled()"
-                appTooltip="Hear your Low → Sweet Spot → High notes"
-                (click)="playRangePreview()"
-              >
-                <svg lucidePlay [size]="13" aria-hidden="true"></svg>
-                <span>Preview</span>
-              </button>
-            </div>
-
-            <div class="result-metrics">
-              <div class="metric-item">
-                <span>Full range</span>
-                <strong>{{ midiLabel(info.lowMidi) }} – {{ midiLabel(info.highMidi) }}</strong>
-              </div>
-              <div class="metric-item">
-                <span>Comfort zone</span>
-                <strong>{{ midiLabel(info.comfortLowMidi) }} – {{ midiLabel(info.comfortHighMidi) }}</strong>
-              </div>
-              <div class="metric-item">
-                <span>Key fit accuracy</span>
-                <strong>{{ info.confidence === 'high' ? 'Measured' : 'Estimated' }}</strong>
-              </div>
-            </div>
-
-            @if (registerBarSegments(); as regBar) {
-              <div class="register-breakdown">
-                <div class="reg-stack-bar" aria-hidden="true">
-                  <span class="seg-chest" [style.width.%]="regBar.chestPct"></span>
-                  <span class="seg-mixed" [style.width.%]="regBar.mixedPct"></span>
-                  <span class="seg-head" [style.width.%]="regBar.headPct"></span>
-                </div>
-                <div class="reg-labels">
-                  <span><i class="dot-chest"></i>Chest {{ regBar.chestRange }}</span>
-                  <span><i class="dot-mixed"></i>Mixed {{ regBar.mixedRange }}</span>
-                  <span><i class="dot-head"></i>Head {{ regBar.headRange }}</span>
-                </div>
-              </div>
-            }
-          </div>
-        }
-
         @if (error()) {
           <p class="error-banner" role="alert">
-            <svg lucideCircleAlert [size]="14" aria-hidden="true"></svg>
+            <svg lucideCircleAlert [size]="16" aria-hidden="true"></svg>
             <span>{{ error() }}</span>
           </p>
         }
@@ -474,11 +595,11 @@
       <footer class="dialog-footer" [class.is-stuck]="footerStuck()">
         <span class="footer-status">
           @if (mode() === 'mic') {
-            {{ stepCompletionCount() }} / 3 steps calibrated
+            {{ stepCompletionCount() }} of 3 steps recorded
           } @else if (analysis(); as info) {
             {{ info.voiceType }} · {{ midiLabel(info.lowMidi) }}–{{ midiLabel(info.highMidi) }}
           } @else {
-            Select notes or a preset
+            Choose your range to continue
           }
         </span>
 
@@ -490,8 +611,8 @@
             [disabled]="!canSave()"
             (click)="applyAndSave()"
           >
-            <svg lucideCheck [size]="15" aria-hidden="true"></svg>
-            <span>Save Range</span>
+            <svg lucideCheck [size]="16" aria-hidden="true"></svg>
+            <span>Save range</span>
           </button>
         </div>
       </footer>

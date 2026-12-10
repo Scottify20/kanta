@@ -28,6 +28,9 @@ export interface MidiImportSummary {
   display_artist: string;
   display_album: string;
   display_title: string;
+  karaoke_code?: string | null;
+  karaoke_source?: string | null;
+  language?: string | null;
   is_standalone: boolean;
   midi_file: string;
   verdict: string;
@@ -37,11 +40,23 @@ export interface MidiImportSummary {
   filled_lyrics: boolean;
 }
 
+export interface ArchiveImportSummary {
+  archive_name: string;
+  queued_audio: number;
+  midi_imported: number;
+  midi_attached: number;
+  upgraded_lyrics: number;
+  skipped_library: number;
+  skipped_queued: number;
+  failed: number;
+}
+
 export interface AddTrackResponse {
   item: QueueItem | null;
   skipped?: 'already_in_library' | 'already_queued' | null;
   message?: string;
   midi_import?: MidiImportSummary;
+  archive_import?: ArchiveImportSummary;
   existing?: {
     artist: string;
     album: string;

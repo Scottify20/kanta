@@ -9,7 +9,17 @@
       <i></i><i></i><i></i>
     </span>
   }
-  @if (item().status === 'pending' || item().status === 'processing') {
+  @if (isUpload()) {
+    <button
+      type="button"
+      class="action-icon-btn"
+      appTooltip="Cancel upload"
+      (click)="remove.emit()"
+      [attr.aria-label]="'Cancel upload for ' + item().raw_title"
+    >
+      <svg lucideX [size]="16"></svg>
+    </button>
+  } @else if (item().status === 'pending' || item().status === 'processing') {
     <button
       type="button"
       class="action-icon-btn"
@@ -19,8 +29,7 @@
     >
       <svg lucidePause [size]="16"></svg>
     </button>
-  }
-  @if (item().status === 'paused') {
+  } @else if (item().status === 'paused') {
     <button
       type="button"
       class="action-icon-btn"
@@ -68,6 +77,17 @@
             <svg class="submenu-chevron" lucideChevronRight [size]="15"></svg>
           </button>
 
+          <button
+            type="button"
+            role="menuitem"
+            [disabled]="!canAddToPlaylist()"
+            (pointerenter)="onSiblingItemEnter()"
+            (click)="editMetadata()"
+          >
+            <svg lucidePencil [size]="16"></svg>
+            <span>Edit {{ selectedCount() }} songs</span>
+          </button>
+
           <hr />
           <button
             type="button"
@@ -101,25 +121,27 @@
             <span>Remove {{ selectedCount() }} songs</span>
           </button>
         } @else {
-          <button
-            type="button"
-            role="menuitem"
-            [disabled]="!canBatchMoveUp()"
-            (click)="batchMoveUp.emit()"
-          >
-            <svg lucideArrowUp [size]="16"></svg>
-            <span>Move up</span>
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            [disabled]="!canBatchMoveDown()"
-            (click)="batchMoveDown.emit()"
-          >
-            <svg lucideArrowDown [size]="16"></svg>
-            <span>Move down</span>
-          </button>
-          <hr />
+          @if (!allSelectedUploads()) {
+            <button
+              type="button"
+              role="menuitem"
+              [disabled]="!canBatchMoveUp()"
+              (click)="batchMoveUp.emit()"
+            >
+              <svg lucideArrowUp [size]="16"></svg>
+              <span>Move up</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              [disabled]="!canBatchMoveDown()"
+              (click)="batchMoveDown.emit()"
+            >
+              <svg lucideArrowDown [size]="16"></svg>
+              <span>Move down</span>
+            </button>
+            <hr />
+          }
           @if (canBatchPause()) {
             <button type="button" role="menuitem" (click)="batchPause.emit()">
               <svg lucidePause [size]="16"></svg>
@@ -134,11 +156,18 @@
           }
           <button type="button" role="menuitem" class="danger" (click)="batchRemove.emit()">
             <svg lucideX [size]="16"></svg>
-            <span>Cancel {{ selectedCount() }} tasks</span>
+            <span>
+              {{ allSelectedUploads() ? 'Cancel ' + selectedCount() + ' uploads' : 'Cancel ' + selectedCount() + ' tasks' }}
+            </span>
           </button>
         }
       } @else {
-        @if (queue() === 'karaoke_queue') {
+        @if (isUpload()) {
+          <button type="button" role="menuitem" class="danger" (click)="remove.emit()">
+            <svg lucideX [size]="16"></svg>
+            <span>Cancel upload</span>
+          </button>
+        } @else if (queue() === 'karaoke_queue') {
           @if (item().status !== 'failed' && item().status !== 'cancelled' && item().status !== 'cancelling') {
             <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="select.emit()">
               <svg lucidePlay [size]="16"></svg>
@@ -171,6 +200,18 @@
             <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="editMetadata()">
               <svg lucidePencil [size]="16"></svg>
               <span>Edit song info</span>
+            </button>
+
+            <hr />
+
+            <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="navigateTo('go-artist')">
+              <svg lucideUser [size]="16"></svg>
+              <span>Go to artist</span>
+            </button>
+
+            <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="navigateTo('go-album')">
+              <svg lucideDisc3 [size]="16"></svg>
+              <span>Go to album</span>
             </button>
           }
           <hr />

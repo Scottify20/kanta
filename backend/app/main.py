@@ -1,6 +1,8 @@
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import mimetypes
 import shutil
+import sqlite3
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -51,6 +53,9 @@ from app.services.settings import (
 )
 from app.services.storage import ensure_output_root_available
 
+# Configure CPU thread env caps and FFmpeg PATH as early as possible.
+configure_environment()
+
 # Ensure audio, MIDI/KAR, and SoundFont MIME types resolve cleanly on Windows and Linux.
 mimetypes.add_type("audio/ogg", ".opus")
 mimetypes.add_type("audio/midi", ".mid")
@@ -58,6 +63,34 @@ mimetypes.add_type("audio/midi", ".midi")
 mimetypes.add_type("audio/midi", ".kar")
 mimetypes.add_type("application/octet-stream", ".sf2")
 mimetypes.add_type("application/octet-stream", ".sf3")
+
+# Isolate Pillow cover resizing so fast grid scrolling never starves audio streaming or search.
+_image_executor = ThreadPoolExecutor(max_workers=3, thread_name_prefix="kanta-img")
+
+
+def _checkpoint_library_db() -> None:
+    """Flush SQLite WAL frames cleanly on shutdown so kanta.db-wal stays compact."""
+    try:
+        from app.services import library_db
+
+        checkpoint_fn = getattr(library_db, "checkpoint_wal", None)
+        if callable(checkpoint_fn):
+            checkpoint_fn()
+            return
+
+        conn_getter = getattr(library_db, "get_conn", None) or getattr(library_db, "_get_conn", None)
+        if callable(conn_getter):
+            conn = conn_getter()
+            if isinstance(conn, sqlite3.Connection):
+                conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
+                return
+
+        db_path = getattr(library_db, "DB_PATH", None)
+        if isinstance(db_path, (str, Path)) and Path(db_path).is_file():
+            with sqlite3.connect(str(db_path), timeout=2.0) as conn:
+                conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
+    except Exception:
+        pass
 
 
 @asynccontextmanager
@@ -70,6 +103,8 @@ async def lifespan(_app: FastAPI):
         yield
     finally:
         await queue_manager.stop()
+        _image_executor.shutdown(wait=False)
+        await asyncio.to_thread(_checkpoint_library_db)
 
 
 class StreamSafeGZipMiddleware:
@@ -100,8 +135,6 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.add_middleware(StreamSafeGZipMiddleware, minimum_size=1024)
-
-configure_environment()
 
 
 def _public_media_path(root: Path, relative: str) -> Optional[Path]:
@@ -167,8 +200,13 @@ async def _serve_media_file(
 
     if width is not None and is_optimizable_image(candidate):
         prefer_webp = "image/webp" in request.headers.get("accept", "").lower()
-        target, media_type = await asyncio.to_thread(
-            get_optimized_image, candidate, width, prefer_webp
+        loop = asyncio.get_running_loop()
+        target, media_type = await loop.run_in_executor(
+            _image_executor,
+            get_optimized_image,
+            candidate,
+            width,
+            prefer_webp,
         )
         headers["Vary"] = "Accept"
         headers["Cache-Control"] = (
@@ -184,6 +222,9 @@ async def _serve_media_file(
             if has_version
             else "public, max-age=86400, stale-while-revalidate=604800"
         )
+    elif has_version:
+        # Versioned audio stems, MIDI/KAR, lyrics, and melody files can safely cache immutably.
+        headers["Cache-Control"] = "public, max-age=31536000, immutable"
     return FileResponse(candidate, headers=headers)
 
 
@@ -250,8 +291,7 @@ async def process_audio_input(file: Optional[UploadFile], url: Optional[str]) ->
             async with httpx.AsyncClient(follow_redirects=True, timeout=60.0) as client:
                 resp = await client.get(url)
                 resp.raise_for_status()
-                with open(input_path, "wb") as f:
-                    f.write(resp.content)
+                await asyncio.to_thread(input_path.write_bytes, resp.content)
             return input_path
         except (httpx.HTTPError, OSError, ValueError) as exc:
             input_path.unlink(missing_ok=True)
@@ -274,6 +314,34 @@ def health_check():
     return {"status": "ok", "app": "Kanta Backend"}
 
 
+def _inspect_local_lyrics(artist: str, album: str, title: str):
+    song_location = find_song_directory(artist, album, title)
+    song_dir = song_location[0] if song_location else None
+    local_lyrics_dir = song_dir / "lyrics" if song_dir else None
+    local_files = saved_lyrics_files(local_lyrics_dir) if local_lyrics_dir else []
+    word_ttml = next(
+        (
+            path
+            for path in local_files
+            if path.suffix.lower() == ".ttml" and classify_lyrics_file(path) == "word"
+        ),
+        None,
+    )
+    if word_ttml:
+        return ("hit", {"ttml": word_ttml.read_text(encoding="utf-8"), "lrc": None}, song_dir, None)
+    if local_lyrics_dir is not None and lyrics_locked(local_lyrics_dir):
+        local_line = next(iter(local_files), None)
+        if local_line is None:
+            return ("locked_empty", None, song_dir, None)
+        payload: dict[str, Optional[str]] = {"ttml": None, "lrc": None}
+        payload["ttml" if local_line.suffix.lower() == ".ttml" else "lrc"] = (
+            local_line.read_text(encoding="utf-8")
+        )
+        return ("hit", payload, song_dir, None)
+    saved_line = next((path for path in local_files if classify_lyrics_file(path) == "line"), None)
+    return ("fetch", None, song_dir, saved_line)
+
+
 @app.get("/api/blyrics/getLyrics")
 async def get_better_lyrics(
     s: str,
@@ -284,34 +352,13 @@ async def get_better_lyrics(
     artist = sanitize_filename(a)
     album = sanitize_filename(al or "Unknown Album")
     title = sanitize_filename(s)
-    song_location = find_song_directory(artist, album, title)
-    song_dir = song_location[0] if song_location else None
-    local_lyrics_dir = song_dir / "lyrics" if song_dir else None
-    local_files = saved_lyrics_files(local_lyrics_dir) if local_lyrics_dir else []
-    word_ttml = next(
-        (
-            path
-            for path in local_files
-            if path.suffix.lower() == ".ttml"
-            and classify_lyrics_file(path) == "word"
-        ),
-        None,
+    state, local_payload, song_dir, saved_line = await asyncio.to_thread(
+        _inspect_local_lyrics, artist, album, title
     )
-    if word_ttml:
-        return {"ttml": word_ttml.read_text(encoding="utf-8"), "lrc": None}
-    if local_lyrics_dir is not None and lyrics_locked(local_lyrics_dir):
-        local_line = next(iter(local_files), None)
-        if local_line is None:
-            raise HTTPException(status_code=404, detail="No lyrics available")
-        payload: dict[str, Optional[str]] = {"ttml": None, "lrc": None}
-        payload["ttml" if local_line.suffix.lower() == ".ttml" else "lrc"] = (
-            local_line.read_text(encoding="utf-8")
-        )
-        return payload
-    saved_line = next(
-        (path for path in local_files if classify_lyrics_file(path) == "line"),
-        None,
-    )
+    if state == "hit" and local_payload is not None:
+        return local_payload
+    if state == "locked_empty":
+        raise HTTPException(status_code=404, detail="No lyrics available")
 
     params = {"s": s, "a": a, "d": d}
     if al:
@@ -321,35 +368,29 @@ async def get_better_lyrics(
             response = await client.get("https://lyrics-api.boidu.dev/getLyrics", params=params)
         data = response.json()
         saved_result = None
-        if (
-            response.status_code == 200
-            and isinstance(data, dict)
-            and song_dir is not None
-            and local_lyrics_dir is not None
-        ):
-            local_lyrics_dir.mkdir(parents=True, exist_ok=True)
-            saved_result = save_lyrics_result(
-                local_lyrics_dir,
-                title,
-                data.get("ttml"),
-                data.get("lrc"),
-            )
+        if response.status_code == 200 and isinstance(data, dict) and song_dir is not None:
+            def _persist():
+                ldir = song_dir / "lyrics"
+                ldir.mkdir(parents=True, exist_ok=True)
+                res = save_lyrics_result(ldir, title, data.get("ttml"), data.get("lrc"))
+                if res:
+                    library.invalidate(song_dir)
+                return res
+
+            saved_result = await asyncio.to_thread(_persist)
         if saved_result:
-            library.invalidate(song_dir)
             return JSONResponse(content=saved_result, status_code=response.status_code)
         if saved_line:
+            text = await asyncio.to_thread(saved_line.read_text, "utf-8")
             payload: dict[str, Optional[str]] = {"ttml": None, "lrc": None}
-            payload["ttml" if saved_line.suffix.lower() == ".ttml" else "lrc"] = (
-                saved_line.read_text(encoding="utf-8")
-            )
+            payload["ttml" if saved_line.suffix.lower() == ".ttml" else "lrc"] = text
             return JSONResponse(content=payload, status_code=response.status_code)
         return JSONResponse(content=data, status_code=response.status_code)
     except (httpx.HTTPError, ValueError) as exc:
         if saved_line:
-            payload: dict[str, Optional[str]] = {"ttml": None, "lrc": None}
-            payload["ttml" if saved_line.suffix.lower() == ".ttml" else "lrc"] = (
-                saved_line.read_text(encoding="utf-8")
-            )
+            text = await asyncio.to_thread(saved_line.read_text, "utf-8")
+            payload = {"ttml": None, "lrc": None}
+            payload["ttml" if saved_line.suffix.lower() == ".ttml" else "lrc"] = text
             return payload
         raise HTTPException(status_code=502, detail=f"Lyrics provider request failed: {exc}") from exc
 

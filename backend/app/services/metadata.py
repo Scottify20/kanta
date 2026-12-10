@@ -2,7 +2,7 @@ import copy
 import logging
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 import mutagen
 from mutagen.easyid3 import EasyID3, EasyID3KeyError
@@ -12,7 +12,7 @@ from mutagen.oggopus import OggOpus
 
 from app.services.paths import run_ffmpeg
 from app.services.audio_file import read_audio_file
-from app.services.settings import get_output_quality
+from app.services.settings import audio_extension, get_output_quality
 from app.services.tagging import decode_vorbis_picture, detect_mime, embed_cover
 
 _WINDOWS_RESERVED = {
@@ -20,6 +20,10 @@ _WINDOWS_RESERVED = {
     *(f"COM{i}" for i in range(1, 10)),
     *(f"LPT{i}" for i in range(1, 10)),
 }
+_LOSSLESS_SUFFIXES = {".flac", ".wav", ".wave", ".aif", ".aiff", ".alac", ".wv", ".ape"}
+_LOSSLESS_MUTAGEN_TYPES = {"FLAC", "WAVE", "AIFF", "WavPack", "TrueAudio", "MonkeysAudio"}
+_MP3_TIERS = (96, 128, 160, 192, 256, 320)
+_OPUS_TIERS = (64, 96, 128, 160, 192)
 MAX_NAME_LENGTH = 120
 logger = logging.getLogger(__name__)
 
@@ -50,6 +54,171 @@ def sanitize_filename(name: str) -> str:
     if sanitized.split(".")[0].strip().upper() in _WINDOWS_RESERVED:
         sanitized = f"_{sanitized}"
     return sanitized
+
+
+def _nearest_tier(kbps: int, tiers: tuple[int, ...], max_kbps: int) -> int:
+    capped = min(kbps, max_kbps)
+    for tier in tiers:
+        if tier >= capped or tier >= max_kbps:
+            return min(tier, max_kbps)
+    return min(tiers[-1], max_kbps)
+
+
+def _inspect_source_audio(input_file: Path, audio_info: Any = None) -> dict[str, Any]:
+    """Detect whether the source audio is lossless and estimate its bitrate in kbps."""
+    info_obj = audio_info if audio_info is not None else read_audio_file(input_file)
+    suffix = input_file.suffix.lower()
+    type_name = type(info_obj).__name__ if info_obj is not None else ""
+    stream_info = getattr(info_obj, "info", None) if info_obj is not None else None
+    codec = str(getattr(stream_info, "codec", "") or "").lower()
+    bits_per_sample = getattr(stream_info, "bits_per_sample", None)
+    raw_bitrate = getattr(stream_info, "bitrate", None)
+
+    bitrate_kbps: Optional[int] = None
+    if isinstance(raw_bitrate, (int, float)) and raw_bitrate > 0:
+        bitrate_kbps = int(round(float(raw_bitrate) / 1000.0))
+    elif stream_info is not None:
+        length = getattr(stream_info, "length", None)
+        if isinstance(length, (int, float)) and length > 1.0:
+            try:
+                size_bytes = input_file.stat().st_size
+                if size_bytes > 0:
+                    bitrate_kbps = int(round((size_bytes * 8.0) / float(length) / 1000.0))
+            except OSError:
+                pass
+
+    is_lossless = (
+        suffix in _LOSSLESS_SUFFIXES
+        or type_name in _LOSSLESS_MUTAGEN_TYPES
+        or "alac" in codec
+        or "flac" in codec
+        or "pcm" in codec
+        or (suffix in (".m4a", ".mp4") and isinstance(bits_per_sample, int) and bits_per_sample >= 16 and not codec.startswith("mp4a"))
+        or (bitrate_kbps is not None and bitrate_kbps >= 700)
+    )
+    return {
+        "suffix": suffix,
+        "lossless": is_lossless,
+        "bitrate_kbps": bitrate_kbps,
+    }
+
+
+def resolve_effective_output_plan(
+    input_file: Path,
+    max_quality: Optional[str] = None,
+    *,
+    audio_info: Any = None,
+) -> dict[str, Any]:
+    """
+    Treat configured output_quality as a MAX quality ceiling:
+      - Lossless sources encode at the full selected quality (FLAC / Opus 192k / MP3 320k / etc.).
+      - Lossy sources never upscale into FLAC or exceed their source bitrate, falling back cleanly
+        to equivalent/source quality so storage isn't wasted without real fidelity gain.
+    """
+    configured = max_quality or get_output_quality()
+    src = _inspect_source_audio(input_file, audio_info=audio_info)
+    lossless: bool = src["lossless"]
+    src_kbps: Optional[int] = src["bitrate_kbps"]
+    src_suffix: str = src["suffix"]
+
+    # Default (uncapped) targets per preset.
+    default_ext = audio_extension(configured)
+    if configured == "high":
+        if lossless:
+            return {
+                "max_quality": configured,
+                "effective_quality": "high",
+                "ext": ".flac",
+                "bitrate_kbps": None,
+                "lossless_source": True,
+                "source_bitrate_kbps": src_kbps,
+                "capped_to_source": False,
+            }
+        # Lossy source with Max = FLAC -> avoid inflating into FLAC; match source codec/quality cleanly.
+        if src_suffix == ".mp3":
+            target_kbps = _nearest_tier(src_kbps, _MP3_TIERS, 320) if src_kbps else 320
+            eff_quality = "low" if target_kbps <= 128 else "standard"
+            return {
+                "max_quality": configured,
+                "effective_quality": eff_quality,
+                "ext": ".mp3",
+                "bitrate_kbps": target_kbps,
+                "lossless_source": False,
+                "source_bitrate_kbps": src_kbps,
+                "capped_to_source": True,
+            }
+        # Non-MP3 lossy (AAC/M4A/Opus/OGG/WMA) -> transparent Opus capped at source bitrate.
+        target_kbps = _nearest_tier(src_kbps, _OPUS_TIERS, 192) if src_kbps else 192
+        eff_quality = "opus_compact" if target_kbps <= 128 else "opus_high"
+        return {
+            "max_quality": configured,
+            "effective_quality": eff_quality,
+            "ext": ".opus",
+            "bitrate_kbps": target_kbps,
+            "lossless_source": False,
+            "source_bitrate_kbps": src_kbps,
+            "capped_to_source": True,
+        }
+
+    if configured in ("opus_high", "opus_compact"):
+        max_kbps = 128 if configured == "opus_compact" else 192
+        if lossless or src_kbps is None:
+            return {
+                "max_quality": configured,
+                "effective_quality": configured,
+                "ext": ".opus",
+                "bitrate_kbps": max_kbps,
+                "lossless_source": lossless,
+                "source_bitrate_kbps": src_kbps,
+                "capped_to_source": False,
+            }
+        target_kbps = _nearest_tier(src_kbps, _OPUS_TIERS, max_kbps)
+        eff_quality = "opus_compact" if target_kbps <= 128 else "opus_high"
+        return {
+            "max_quality": configured,
+            "effective_quality": eff_quality,
+            "ext": ".opus",
+            "bitrate_kbps": target_kbps,
+            "lossless_source": False,
+            "source_bitrate_kbps": src_kbps,
+            "capped_to_source": target_kbps < max_kbps,
+        }
+
+    if configured in ("standard", "low"):
+        max_kbps = 128 if configured == "low" else 320
+        if lossless or src_kbps is None:
+            return {
+                "max_quality": configured,
+                "effective_quality": configured,
+                "ext": ".mp3",
+                "bitrate_kbps": max_kbps,
+                "lossless_source": lossless,
+                "source_bitrate_kbps": src_kbps,
+                "capped_to_source": False,
+            }
+        # Modern codecs (Opus/AAC/OGG) carry ~1.3x perceptual density vs MP3; MP3 maps 1:1.
+        equiv_mp3_kbps = src_kbps if src_suffix == ".mp3" else int(round(src_kbps * 1.3))
+        target_kbps = _nearest_tier(equiv_mp3_kbps, _MP3_TIERS, max_kbps)
+        eff_quality = "low" if target_kbps <= 128 else "standard"
+        return {
+            "max_quality": configured,
+            "effective_quality": eff_quality,
+            "ext": ".mp3",
+            "bitrate_kbps": target_kbps,
+            "lossless_source": False,
+            "source_bitrate_kbps": src_kbps,
+            "capped_to_source": target_kbps < max_kbps,
+        }
+
+    return {
+        "max_quality": configured,
+        "effective_quality": configured,
+        "ext": default_ext,
+        "bitrate_kbps": None,
+        "lossless_source": lossless,
+        "source_bitrate_kbps": src_kbps,
+        "capped_to_source": False,
+    }
 
 
 def extract_raw_metadata(input_file: Path):
@@ -151,8 +320,16 @@ def convert_and_tag_stem(
     title: str,
     metadata_source: Path,
     cover_path: Path,
+    *,
+    bitrate_kbps: Optional[int] = None,
 ):
-    """Converts a WAV stem to Opus/MP3/FLAC, preserving source metadata and cover art."""
+    """Converts a WAV stem to Opus/MP3/FLAC (capped to source quality), preserving metadata and cover art."""
+    resolved_kbps = bitrate_kbps
+    if resolved_kbps is None and output_path.suffix.lower() != ".flac" and metadata_source.is_file():
+        plan = resolve_effective_output_plan(metadata_source)
+        if plan["ext"] == output_path.suffix.lower():
+            resolved_kbps = plan["bitrate_kbps"]
+
     cmd = [
         "-v",
         "error",
@@ -167,7 +344,7 @@ def convert_and_tag_stem(
         "1",
         "-map_chapters",
         "1",
-        *_encoding_args(output_path),
+        *_encoding_args(output_path, bitrate_kbps=resolved_kbps),
         str(output_path),
     ]
     run_ffmpeg(cmd)
@@ -179,14 +356,14 @@ def convert_and_tag_stem(
         wav_path.unlink()
 
 
-def _encoding_args(output_path: Path) -> list[str]:
-    """ffmpeg codec arguments for the output file type and configured quality (always stereo)."""
+def _encoding_args(output_path: Path, *, bitrate_kbps: Optional[int] = None) -> list[str]:
+    """ffmpeg codec arguments for the output file type and effective bitrate (always stereo)."""
     suffix = output_path.suffix.lower()
     quality = get_output_quality()
     if suffix == ".flac":
         return ["-vn", "-ac", "2", "-c:a", "flac", "-sample_fmt", "s16", "-ar", "44100"]
     if suffix == ".opus":
-        bitrate = "128k" if quality == "opus_compact" else "192k"
+        kbps = bitrate_kbps if (bitrate_kbps and bitrate_kbps > 0) else (128 if quality == "opus_compact" else 192)
         return [
             "-vn",
             "-ac",
@@ -194,13 +371,14 @@ def _encoding_args(output_path: Path) -> list[str]:
             "-c:a",
             "libopus",
             "-b:a",
-            bitrate,
+            f"{kbps}k",
             "-vbr",
             "on",
             "-application",
             "audio",
         ]
-    return ["-vn", "-ac", "2", "-c:a", "libmp3lame", "-b:a", "128k" if quality == "low" else "320k"]
+    kbps = bitrate_kbps if (bitrate_kbps and bitrate_kbps > 0) else (128 if quality == "low" else 320)
+    return ["-vn", "-ac", "2", "-c:a", "libmp3lame", "-b:a", f"{kbps}k"]
 
 
 def _set_basic_tags(path: Path, artist: str, album: str, title: str, *, stem: bool = False) -> None:
@@ -371,8 +549,16 @@ def create_compressed_original_with_cover(
     artist: str,
     album: str,
     title: str,
+    *,
+    bitrate_kbps: Optional[int] = None,
 ):
-    """Create a compressed stereo master with compatible source metadata and cover art."""
+    """Create a stereo master capped to source quality with compatible metadata and cover art."""
+    resolved_kbps = bitrate_kbps
+    if resolved_kbps is None and output_path.suffix.lower() != ".flac":
+        plan = resolve_effective_output_plan(input_file)
+        if plan["ext"] == output_path.suffix.lower():
+            resolved_kbps = plan["bitrate_kbps"]
+
     cmd = [
         "-v",
         "error",
@@ -381,7 +567,7 @@ def create_compressed_original_with_cover(
         str(input_file),
         "-map",
         "0:a:0",
-        *_encoding_args(output_path),
+        *_encoding_args(output_path, bitrate_kbps=resolved_kbps),
         "-map_metadata",
         "0",
         "-map_chapters",

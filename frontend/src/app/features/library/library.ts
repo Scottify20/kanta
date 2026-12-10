@@ -27,6 +27,8 @@ import { ArtistInfoService } from '../../shared/services/artist-info.service';
 import {
   LibraryService,
   PagedSongsQuery,
+  canonicalAlbumKey,
+  songCover,
   songKey,
 } from '../../shared/services/library.service';
 import { EntryActionsService } from '../../shared/services/entry-actions.service';
@@ -35,13 +37,21 @@ import { PlaylistsService } from '../../shared/services/playlists.service';
 import { PopupStateService } from '../../shared/services/popup-state.service';
 import { ProcessingStatusService } from '../../shared/services/processing-status.service';
 import { PartySessionService, type UserProfile } from '../../shared/services/party-session.service';
+import { SettingsService } from '../../shared/services/settings.service';
 import {
   AlbumSummary,
   ArtistSummary,
   GenreSummary,
   SongManifest,
   SongsService,
+  songAlbum,
+  songArtist,
 } from '../../shared/services/songs.service';
+import {
+  canonicalArtistKey,
+  metadataValueKey,
+  splitMetadataValues,
+} from '../../shared/util/metadata-delimiters';
 import { CatalogSelectionService } from './data/catalog-selection.service';
 import { CatalogVirtualizer } from './data/catalog-virtualizer';
 import {
@@ -58,14 +68,34 @@ import {
   sortEntries,
   sortSongsByVocalFit,
 } from './data/library-entries';
-import { EntryAction, LibraryItem, QuickEntryAction } from './ui/library-item/library-item';
 import { LibraryDetailHeader } from './ui/library-detail-header/library-detail-header';
+import { EntryAction, LibraryItem, QuickEntryAction } from './ui/library-item/library-item';
 import { LibraryToolbar, SourceFilter } from './ui/library-toolbar/library-toolbar';
+import { requestArtistPhotoTarget } from './ui/metadata-editor/artist-photo-panel';
+import { requestEditorInitialTab } from './ui/metadata-editor/metadata-editor';
+
+const LIST_SKELETON_SLOTS = Array.from({ length: 12 }, (_, i) => i);
+const GRID_SKELETON_SLOTS = Array.from({ length: 14 }, (_, i) => i);
+const GROUP_FETCH_CONCURRENCY = 6;
+
+interface StaleEntriesSnapshot {
+  tab: LibraryTab;
+  layout: 'grid' | 'list';
+  entries: LibraryEntry[];
+  summary: string;
+}
+
+interface MenuTargetState {
+  entry: LibraryEntry;
+  index: number | null;
+}
 
 function extractSingerRangeHz(
   singer: UserProfile | null,
-): { minHz: number | null; maxHz: number | null } {
-  if (!singer || typeof singer !== 'object') return { minHz: null, maxHz: null };
+): { minHz: number | null; maxHz: number | null; tessituraMaxHz: number | null } {
+  if (!singer || typeof singer !== 'object') {
+    return { minHz: null, maxHz: null, tessituraMaxHz: null };
+  }
   const obj = singer as unknown as Record<string, unknown>;
   const nested = (obj['vocal_range'] ?? obj['vocalRange'] ?? obj['range']) as
     | Record<string, unknown>
@@ -92,6 +122,14 @@ function extractSingerRangeHz(
       obj['vocalMaxHz'],
       nested?.['max_hz'],
       nested?.['maxHz'],
+    ),
+    tessituraMaxHz: pick(
+      obj['tessituraMaxHz'],
+      obj['tessitura_max_hz'],
+      obj['vocalTessituraMaxHz'],
+      obj['vocal_tessitura_max_hz'],
+      nested?.['tessituraMaxHz'],
+      nested?.['tessitura_max_hz'],
     ),
   };
 }
@@ -147,6 +185,15 @@ function genreSummaryEntry(item: GenreSummary): LibraryEntry {
   };
 }
 
+function dedupeSongs(songs: readonly SongManifest[]): SongManifest[] {
+  const seen = new Map<string, SongManifest>();
+  for (const song of songs) {
+    const key = songKey(song);
+    if (!seen.has(key)) seen.set(key, song);
+  }
+  return [...seen.values()];
+}
+
 @Component({
   selector: 'app-library',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -173,6 +220,7 @@ export class Library implements AfterViewInit {
   protected readonly virtualizer = inject(CatalogVirtualizer);
 
   private readonly songsService = inject(SongsService);
+  private readonly settingsService = inject(SettingsService);
   private readonly actions = inject(PlaybackActions);
   private readonly entryActions = inject(EntryActionsService);
   private readonly playlistsService = inject(PlaylistsService);
@@ -186,8 +234,13 @@ export class Library implements AfterViewInit {
   private readonly destroyRef = inject(DestroyRef);
 
   readonly libraryPage = viewChild<ElementRef<HTMLElement>>('libraryPage');
+  readonly headerWrap = viewChild<ElementRef<HTMLElement>>('headerWrap');
+  readonly toolbarSticky = viewChild<ElementRef<HTMLElement>>('toolbarSticky');
   readonly entriesEl = viewChild<ElementRef<HTMLElement>>('entriesEl');
   readonly sharedMenu = viewChild<EntryMenu>('sharedMenu');
+
+  readonly headerHeight = signal<number | null>(null);
+  readonly toolbarHeight = signal<number | null>(null);
 
   readonly currentSongEntryKey = computed(() => {
     const song = this.songsService.currentSong();
@@ -200,9 +253,13 @@ export class Library implements AfterViewInit {
   readonly sort = computed(() => this.library.sorts()[this.tab()]);
   readonly layout = signal<'grid' | 'list'>('grid');
   readonly lyricsFilter = this.library.lyricsFilter;
+  readonly languageFilter = this.library.languageFilter;
   readonly sourceFilter = signal<SourceFilter>('all');
   readonly hasActiveSongFilters = computed(
-    () => this.lyricsFilter() !== 'all' || this.sourceFilter() !== 'all',
+    () =>
+      this.lyricsFilter() !== 'all' ||
+      this.sourceFilter() !== 'all' ||
+      this.languageFilter() !== 'all',
   );
   readonly detail = signal<LibraryEntry | null>(null);
   readonly detailLoading = signal(false);
@@ -212,15 +269,18 @@ export class Library implements AfterViewInit {
   readonly playlists = this.playlistsService.playlists;
   readonly toolbarHidden = signal(false);
 
-  readonly menuTarget = signal<LibraryEntry | null>(null);
+  private readonly lastGoodSnapshot = signal<StaleEntriesSnapshot | null>(null);
+
+  readonly menuTarget = signal<MenuTargetState | null>(null);
   readonly menuSelectedCount = computed(() => {
     const target = this.menuTarget();
-    const selected = this.catalogSelection.selection();
-    return target && selected.has(target.key) ? selected.size : 0;
+    return target && this.catalogSelection.isEntrySelected(target.entry, target.index)
+      ? this.catalogSelection.selection().size
+      : 0;
   });
   readonly menuPlayable = computed(() => {
     const target = this.menuTarget();
-    return target ? !this.isEntryDisabled(target) : false;
+    return target ? !this.isEntryDisabled(target.entry) : false;
   });
 
   readonly showAlbumColumn = computed(() => {
@@ -230,12 +290,15 @@ export class Library implements AfterViewInit {
 
   readonly pagedSongsQuery = computed<PagedSongsQuery>(() => {
     const range = extractSingerRangeHz(this.fitSinger());
+    const lang = this.languageFilter();
     return {
       sort: this.sort(),
       lyricsFilter: this.lyricsFilter(),
       sourceFilter: this.sourceFilter(),
+      language: lang !== 'all' ? lang : undefined,
       singerMinHz: range.minHz,
       singerMaxHz: range.maxHz,
+      singerTessituraMaxHz: range.tessituraMaxHz,
     };
   });
 
@@ -243,12 +306,30 @@ export class Library implements AfterViewInit {
     () => this.library.pagedMode() && !this.detail() && this.tab() !== 'playlists',
   );
 
+  readonly activeEntryKind = computed<LibraryEntry['kind']>(() => {
+    if (this.detail()) return 'song';
+    switch (this.tab()) {
+      case 'albums':
+        return 'album';
+      case 'artists':
+        return 'artist';
+      case 'genres':
+        return 'genre';
+      case 'playlists':
+        return 'playlist';
+      default:
+        return 'song';
+    }
+  });
+
   private readonly visitedTabs = new Set<LibraryTab>();
   private tabInitialized = false;
   private filterInitialized = false;
+  private fitSingerInitialized = false;
   private layoutInitialized = false;
   private refreshInitialized = false;
   private initialDataAnimated = false;
+  private pendingHydrationAnim: 'stagger' | 'fade' | null = null;
   private skipTabReset = false;
   private routeActive = true;
   private savedScrollTop = 0;
@@ -259,6 +340,7 @@ export class Library implements AfterViewInit {
   private scrollRestoreSeq = 0;
   private detailLoadSeq = 0;
   private animSeq = 0;
+  private lastHandledReplaceSeq = 0;
   private activeAnimations: Animation[] = [];
 
   private readonly onContainerScroll = (): void => {
@@ -299,17 +381,37 @@ export class Library implements AfterViewInit {
 
   readonly detailEntry = computed(() => {
     const current = this.detail();
-    return current ? this.withPhoto(current) : null;
+    if (!current) return null;
+    if (current.kind === 'playlist' && current.playlistId) {
+      const livePl = this.playlists().find((p) => p.id === current.playlistId);
+      if (livePl) {
+        if (!this.library.pagedMode()) {
+          return playlistEntry(livePl, this.library.songByKey());
+        }
+        return {
+          ...current,
+          title: livePl.name,
+          covers: livePl.cover_urls.length ? livePl.cover_urls : current.covers,
+          count: livePl.song_count,
+          subtitle: `${livePl.song_count} ${livePl.song_count === 1 ? 'song' : 'songs'}`,
+        };
+      }
+    }
+    if (!this.library.pagedMode()) {
+      const live = this.findLocalEntry(current.key);
+      if (live) return this.withPhoto(live);
+    }
+    return this.withPhoto(current);
   });
 
   readonly detailBio = computed(() => {
-    const current = this.detail();
+    const current = this.detailEntry();
     return current?.kind === 'artist' ? this.artistInfo.info(current.title) : null;
   });
 
-  /** Full local entries (used for local catalogs, playlists, and open detail views). */
+  /** Full local entries (kept free of artistInfo signal reads so photo loads never re-sort the list). */
   readonly entries = computed<LibraryEntry[]>(() => {
-    const detail = this.detail();
+    const detail = this.detailEntry();
     if (detail) return this.detailSongs(detail);
     if (this.useServerPaging()) return [];
 
@@ -317,10 +419,7 @@ export class Library implements AfterViewInit {
       case 'albums':
         return sortEntries(this.library.albums().map(albumEntry), this.sort());
       case 'artists':
-        return sortEntries(
-          this.library.artists().map((a) => this.withPhoto(artistEntry(a))),
-          this.sort(),
-        );
+        return sortEntries(this.library.artists().map(artistEntry), this.sort());
       case 'genres':
         return sortEntries(this.library.genres().map(genreGroupEntry), this.sort());
       case 'playlists':
@@ -331,11 +430,17 @@ export class Library implements AfterViewInit {
       default: {
         const filter = this.lyricsFilter();
         const source = this.sourceFilter();
+        const language = this.languageFilter();
+        const languageFold = language !== 'all' ? language.trim().toLowerCase() : '';
         const songs = this.library.songs().filter((song) => {
           const level = song.lyrics_level ?? 'none';
           const lyricsOk =
             filter === 'all' || (filter === 'duet' ? song.is_duet === true : level === filter);
           if (!lyricsOk) return false;
+          if (languageFold) {
+            const songLang = song.language?.trim().toLowerCase() ?? '';
+            if (songLang !== languageFold) return false;
+          }
           if (source === 'all') return true;
           if (source === 'audio') return hasAudioStems(song);
           if (source === 'midi') return Boolean(song.has_midi_karaoke || song.is_midi_only);
@@ -375,6 +480,22 @@ export class Library implements AfterViewInit {
 
   readonly virtualRange = this.virtualizer.range;
 
+  readonly pagedWindowLoading = computed(() => {
+    if (!this.useServerPaging() || !this.library.loaded()) return false;
+    const { start, end } = this.virtualRange();
+    const sliceEnd = Math.max(end, start + 1);
+    switch (this.tab()) {
+      case 'albums':
+        return this.library.isPagedAlbumsWindowLoading(this.sort(), start, sliceEnd);
+      case 'artists':
+        return this.library.isPagedArtistsWindowLoading(this.sort(), start, sliceEnd);
+      case 'genres':
+        return this.library.isPagedGenresWindowLoading(this.sort(), start, sliceEnd);
+      default:
+        return this.library.isPagedSongsWindowLoading(this.pagedSongsQuery(), start, sliceEnd);
+    }
+  });
+
   readonly renderedEntries = computed<LibraryEntry[]>(() => {
     if (this.useServerPaging()) {
       const { start, end } = this.virtualRange();
@@ -397,7 +518,89 @@ export class Library implements AfterViewInit {
 
     const all = this.entries();
     const { active, start, end } = this.virtualRange();
-    return active ? all.slice(start, end) : all;
+    const slice = active ? all.slice(start, end) : all;
+    if (!this.detail() && this.tab() === 'artists') {
+      return slice.map((entry) => this.withPhoto(entry));
+    }
+    return slice;
+  });
+
+  /**
+   * Stale-while-revalidate display list: when switching sort/filter in server-paged mode,
+   * retains the previous same-tab/same-layout rows softly dimmed until the new page arrives.
+   */
+  readonly displayedEntries = computed<LibraryEntry[]>(() => {
+    const live = this.renderedEntries();
+    if (live.length > 0) return live;
+    if (this.useServerPaging() && !this.pagedMeta().initialized) {
+      const snap = this.lastGoodSnapshot();
+      if (snap && snap.tab === this.tab() && snap.layout === this.effectiveLayout()) {
+        return snap.entries;
+      }
+    }
+    return live;
+  });
+
+  readonly isRevalidating = computed(() => {
+    if (!this.useServerPaging()) return false;
+    if (!this.pagedMeta().initialized && this.displayedEntries().length > 0) return true;
+    return this.pagedWindowLoading() && this.renderedEntries().length > 0;
+  });
+
+  readonly showInitialSkeletons = computed(() => {
+    if (this.detail()) {
+      return this.detailLoading() && this.entries().length === 0;
+    }
+    if (this.displayedEntries().length > 0 || this.totalEntryCount() > 0) return false;
+    if (this.library.loading()) return true;
+    if (!this.library.loaded() && this.tab() !== 'playlists') return true;
+    if (this.library.scanning() && this.tab() !== 'playlists') return true;
+    if (this.useServerPaging() && !this.pagedMeta().initialized) return true;
+    return false;
+  });
+
+  readonly showVirtualWindowSkeletons = computed(
+    () =>
+      !this.detail() &&
+      this.useServerPaging() &&
+      this.totalEntryCount() > 0 &&
+      this.displayedEntries().length === 0,
+  );
+
+  readonly showEmptyState = computed(() => {
+    if (this.detail()) {
+      return !this.detailLoading() && this.entries().length === 0;
+    }
+    if (this.showInitialSkeletons()) return false;
+    if (this.totalEntryCount() > 0 || this.displayedEntries().length > 0) return false;
+    return (
+      !this.library.loading() &&
+      !this.library.scanning() &&
+      !this.library.loadingPage() &&
+      this.pagedMeta().initialized
+    );
+  });
+
+  readonly skeletonSlots = computed<readonly number[]>(() => {
+    const detail = this.detail();
+    if (detail) {
+      const count = Math.max(4, Math.min(10, detail.count || 8));
+      return LIST_SKELETON_SLOTS.slice(0, count);
+    }
+    return this.effectiveLayout() === 'grid' ? GRID_SKELETON_SLOTS : LIST_SKELETON_SLOTS;
+  });
+
+  readonly skeletonRound = computed(() => !this.detail() && this.tab() === 'artists');
+
+  /** Subtle non-blocking header pill while folders are being indexed or catalog is syncing. */
+  readonly syncStatusLabel = computed<string | null>(() => {
+    if (this.library.scanning()) {
+      return this.library.totalSongsCount() > 0 ? 'Updating catalog…' : 'Indexing folders…';
+    }
+    if (this.library.refreshing() && this.displayedEntries().length > 0) {
+      return 'Syncing…';
+    }
+    return null;
   });
 
   readonly visibleEntries = computed(() => {
@@ -421,15 +624,23 @@ export class Library implements AfterViewInit {
 
   readonly resultSummary = computed(() => {
     if (this.detail()) return '';
-    if (this.useServerPaging() && !this.pagedMeta().initialized) return '';
+    if (this.useServerPaging() && !this.pagedMeta().initialized) {
+      const snap = this.lastGoodSnapshot();
+      return snap && snap.tab === this.tab() ? snap.summary : '';
+    }
+    if (!this.library.loaded() && this.totalEntryCount() === 0) return '';
     const count = this.totalEntryCount();
     const formatted = count.toLocaleString();
     if (this.tab() === 'songs') {
       const singer = this.fitSinger();
-      const base = `${formatted} ${count === 1 ? 'song' : 'songs'}`;
-      if (singer) return `${base} · Fit for ${singer.name}`;
-      if (this.hasActiveSongFilters()) return `${base} matching filter`;
-      return base;
+      const lang = this.languageFilter();
+      const parts = [`${formatted} ${count === 1 ? 'song' : 'songs'}`];
+      if (lang !== 'all') parts.push(lang);
+      if (singer) parts.push(`Fit for ${singer.name}`);
+      else if (this.lyricsFilter() !== 'all' || this.sourceFilter() !== 'all') {
+        parts.push('Filtered');
+      }
+      return parts.join(' · ');
     }
     const unit =
       this.tab() === 'albums'
@@ -451,11 +662,98 @@ export class Library implements AfterViewInit {
       getBoxHost: () => this.libraryPage()?.nativeElement ?? null,
       getScrollContainer: () => this.getScrollContainer(),
       getEntriesElement: () => this.entriesEl()?.nativeElement ?? null,
+      isPagedMode: () => this.useServerPaging(),
+      getTotalCount: () => this.totalEntryCount(),
       getVisibleEntries: () => this.visibleEntries(),
+      getEntryKind: () => this.activeEntryKind(),
       getVirtualMetrics: () =>
         this.detail()?.kind === 'artist' || !this.entriesEl()
           ? null
           : this.virtualizer.metrics(),
+      isPagedIndexProcessing: (index) => {
+        if (this.tab() !== 'songs') return false;
+        const song = this.library.getLoadedPagedSongAt(this.pagedSongsQuery(), index);
+        return song ? this.processing.isEntryProcessing(songEntry(song)) : false;
+      },
+      getLoadedPagedSongs: (indices) => this.getLoadedPagedSongsForIndices(indices),
+      prefetchPagedIndices: (indices) => this.prefetchPagedSelection(indices),
+    });
+
+    // Track exact header & multi-row toolbar heights so sticky blur and virtualizer offset stay aligned.
+    effect((onCleanup) => {
+      this.detail();
+      this.tab();
+      this.layoutService.uiScale();
+      const headerEl = this.headerWrap()?.nativeElement ?? null;
+      const toolbarEl = this.toolbarSticky()?.nativeElement ?? null;
+      if (!toolbarEl) {
+        this.toolbarHeight.set(0);
+      }
+      if (!headerEl && !toolbarEl) return;
+
+      const syncHeights = (): void => {
+        let changed = false;
+        if (headerEl?.isConnected) {
+          const nextH = Math.ceil(headerEl.getBoundingClientRect().height);
+          if (nextH > 0 && nextH !== untracked(() => this.headerHeight())) {
+            changed = true;
+            this.ngZone.run(() => this.headerHeight.set(nextH));
+          }
+        }
+        if (toolbarEl?.isConnected) {
+          const nextT = Math.ceil(toolbarEl.getBoundingClientRect().height);
+          if (nextT >= 0 && nextT !== untracked(() => this.toolbarHeight())) {
+            changed = true;
+            this.ngZone.run(() => this.toolbarHeight.set(nextT));
+          }
+        }
+        if (changed) {
+          this.virtualizer.scheduleMeasure();
+        }
+      };
+
+      syncHeights();
+      const observer =
+        typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncHeights) : null;
+      this.ngZone.runOutsideAngular(() => {
+        if (headerEl) observer?.observe(headerEl);
+        if (toolbarEl) observer?.observe(toolbarEl);
+      });
+      const frame = requestAnimationFrame(syncHeights);
+      onCleanup(() => {
+        cancelAnimationFrame(frame);
+        observer?.disconnect();
+      });
+    });
+
+    // Ensure server language facets are loaded whenever paged mode is active.
+    effect(() => {
+      if (this.library.pagedMode() && this.library.loaded() && !this.library.catalogLanguages().length) {
+        untracked(() => void this.library.loadCatalogLanguages());
+      }
+    });
+
+    // Live-sync open collection detail pages (Album / Artist / Genre / Playlist) after metadata edits.
+    effect(() => {
+      const batch = this.library.lastReplacedBatch();
+      if (!batch || batch.seq === this.lastHandledReplaceSeq) return;
+      this.lastHandledReplaceSeq = batch.seq;
+
+      untracked(() => this.syncOpenDetailAfterEdit(batch.pairs, batch.facetsDirty));
+    });
+
+    // Record latest rendered slice for smooth same-tab stale-while-revalidate transitions.
+    effect(() => {
+      if (this.detail()) return;
+      const live = this.renderedEntries();
+      if (!live.length) return;
+      const snapshot: StaleEntriesSnapshot = {
+        tab: this.tab(),
+        layout: this.effectiveLayout(),
+        entries: live,
+        summary: untracked(() => this.resultSummary()),
+      };
+      untracked(() => this.lastGoodSnapshot.set(snapshot));
     });
 
     // Keep virtualizer synced with count, layout, and mounted list container.
@@ -498,7 +796,7 @@ export class Library implements AfterViewInit {
       });
     });
 
-    // Scroll to top smoothly whenever the catalog is refreshed from disk.
+    // Clear stale selection and scroll to top smoothly whenever the catalog is refreshed from disk.
     effect(() => {
       this.library.refreshSeq();
       if (!this.refreshInitialized) {
@@ -506,6 +804,7 @@ export class Library implements AfterViewInit {
         return;
       }
       untracked(() => {
+        this.catalogSelection.clear();
         if (this.routeActive) {
           this.scrollToTopSmooth();
         } else {
@@ -514,16 +813,24 @@ export class Library implements AfterViewInit {
       });
     });
 
-    // Stagger on initial cold load once items populate.
+    // Animate on initial cold hydration or when a paged tab/filter receives its first real items.
     effect(() => {
       const hasEntries = this.renderedEntries().length > 0;
-      if (hasEntries && !this.initialDataAnimated) {
-        this.initialDataAnimated = true;
-        untracked(() => {
+      if (!hasEntries) return;
+      untracked(() => {
+        if (!this.initialDataAnimated) {
+          this.initialDataAnimated = true;
+          this.pendingHydrationAnim = null;
           if (!this.detail()) this.visitedTabs.add(this.tab());
           this.scheduleEntranceAnimation('stagger');
-        });
-      }
+          return;
+        }
+        if (this.pendingHydrationAnim) {
+          const mode = this.pendingHydrationAnim;
+          this.pendingHydrationAnim = null;
+          this.scheduleEntranceAnimation(mode);
+        }
+      });
     });
 
     this.router.events.pipe(takeUntilDestroyed()).subscribe((event) => {
@@ -555,7 +862,7 @@ export class Library implements AfterViewInit {
 
     // Request artist photos only for visible artists.
     effect(() => {
-      const detail = this.detail();
+      const detail = this.detailEntry();
       if (detail?.kind === 'artist') {
         this.artistInfo.request(detail.title, detail.songs[0]?.artist || detail.artist);
       } else if (!detail && this.tab() === 'artists') {
@@ -567,7 +874,7 @@ export class Library implements AfterViewInit {
       }
     });
 
-    // Tab switches: stagger only on first visit to that tab; clean fade on subsequent visits.
+    // Tab switches: clear selection and stagger only on first visit to that tab.
     effect(() => {
       const activeTab = this.tab();
       if (!this.tabInitialized) {
@@ -590,7 +897,13 @@ export class Library implements AfterViewInit {
         const isFirstVisit = !this.visitedTabs.has(activeTab);
         this.visitedTabs.add(activeTab);
         this.initialDataAnimated = true;
-        this.scheduleEntranceAnimation(isFirstVisit ? 'stagger' : 'fade');
+        const mode: 'stagger' | 'fade' = isFirstVisit ? 'stagger' : 'fade';
+        if (this.renderedEntries().length > 0) {
+          this.pendingHydrationAnim = null;
+          this.scheduleEntranceAnimation(mode);
+        } else {
+          this.pendingHydrationAnim = mode;
+        }
       });
     });
 
@@ -604,10 +917,11 @@ export class Library implements AfterViewInit {
       untracked(() => this.scheduleEntranceAnimation('fade'));
     });
 
-    // Lyrics & source filter changes: fade only.
+    // Lyrics, source & language filter changes: clear selection and fade.
     effect(() => {
       this.lyricsFilter();
       this.sourceFilter();
+      this.languageFilter();
       if (!this.filterInitialized) {
         this.filterInitialized = true;
         return;
@@ -615,7 +929,26 @@ export class Library implements AfterViewInit {
       untracked(() => {
         this.catalogSelection.clear();
         this.applyScrollTop(0);
-        this.scheduleEntranceAnimation('fade');
+        if (this.renderedEntries().length > 0) {
+          this.pendingHydrationAnim = null;
+          this.scheduleEntranceAnimation('fade');
+        } else {
+          this.pendingHydrationAnim = 'fade';
+        }
+      });
+    });
+
+    // Voice-fit singer changes can reorder songs when sorted by Voice Fit or in server-paged mode.
+    effect(() => {
+      this.fitSinger();
+      if (!this.fitSingerInitialized) {
+        this.fitSingerInitialized = true;
+        return;
+      }
+      untracked(() => {
+        if (!this.detail() && this.tab() === 'songs' && (this.sort() === 'best-fit' || this.useServerPaging())) {
+          this.catalogSelection.clear();
+        }
       });
     });
 
@@ -662,6 +995,29 @@ export class Library implements AfterViewInit {
   resetSongFilters(): void {
     this.lyricsFilter.set('all');
     this.sourceFilter.set('all');
+    this.languageFilter.set('all');
+  }
+
+  editArtistPhoto(): void {
+    const detail = this.detailEntry();
+    if (!detail || detail.kind !== 'artist') return;
+    void this.run(async () => {
+      const songs = await this.resolveEntrySongs(detail);
+      if (!songs.length) return;
+      const targetKey = canonicalArtistKey(detail.title);
+      const representative =
+        songs.find(
+          (s) =>
+            canonicalArtistKey(s.display_artist || s.artist) === targetKey ||
+            canonicalArtistKey(s.artist) === targetKey,
+        ) ?? songs[0];
+      requestArtistPhotoTarget(detail.title);
+      requestEditorInitialTab('cover');
+      await this.entryActions.perform(
+        { kind: 'song', title: representative.title, songs: [representative] },
+        'edit',
+      );
+    });
   }
 
   scrollToTopSmooth(): void {
@@ -681,6 +1037,272 @@ export class Library implements AfterViewInit {
       top: 0,
       behavior: reducedMotion ? 'auto' : 'smooth',
     });
+  }
+
+  private getLoadedPagedSongsForIndices(indices: readonly number[]): SongManifest[] {
+    if (!indices.length) return [];
+    const activeTab = this.tab();
+    if (activeTab === 'songs') {
+      return this.library.getLoadedPagedSongsAtIndices(this.pagedSongsQuery(), indices);
+    }
+    if (activeTab === 'albums') {
+      const summaries = this.library.getLoadedPagedAlbumsAtIndices(this.sort(), indices);
+      return dedupeSongs(
+        summaries.flatMap((a) => this.library.getCachedGroupSongs('album', a.key) ?? []),
+      );
+    }
+    if (activeTab === 'artists') {
+      const summaries = this.library.getLoadedPagedArtistsAtIndices(this.sort(), indices);
+      return dedupeSongs(
+        summaries.flatMap((a) => this.library.getCachedGroupSongs('artist', a.key) ?? []),
+      );
+    }
+    if (activeTab === 'genres') {
+      const summaries = this.library.getLoadedPagedGenresAtIndices(this.sort(), indices);
+      return dedupeSongs(
+        summaries.flatMap((g) => this.library.getCachedGroupSongs('genre', g.key) ?? []),
+      );
+    }
+    return [];
+  }
+
+  private prefetchPagedSelection(indices: readonly number[]): void {
+    if (!this.useServerPaging() || !indices.length) return;
+    const activeTab = this.tab();
+    if (activeTab === 'songs') {
+      void this.library.loadPagedSongsAtIndices(this.pagedSongsQuery(), indices).catch(() => undefined);
+    } else if (activeTab === 'albums') {
+      void this.library.loadPagedAlbumsAtIndices(this.sort(), indices).catch(() => undefined);
+    } else if (activeTab === 'artists') {
+      void this.library.loadPagedArtistsAtIndices(this.sort(), indices).catch(() => undefined);
+    } else if (activeTab === 'genres') {
+      void this.library.loadPagedGenresAtIndices(this.sort(), indices).catch(() => undefined);
+    }
+  }
+
+  private async resolvePagedSelectedSongs(): Promise<SongManifest[]> {
+    const indices = this.catalogSelection.getSelectedPagedIndices();
+    if (!indices.length) return [];
+
+    const activeTab = this.tab();
+    if (activeTab === 'songs') {
+      const songs = await this.library.loadPagedSongsAtIndices(this.pagedSongsQuery(), indices);
+      return dedupeSongs(songs);
+    }
+
+    const kind =
+      activeTab === 'albums' ? 'album' : activeTab === 'artists' ? 'artist' : 'genre';
+    let keys: string[];
+    if (kind === 'album') {
+      keys = (await this.library.loadPagedAlbumsAtIndices(this.sort(), indices)).map((a) => a.key);
+    } else if (kind === 'artist') {
+      keys = (await this.library.loadPagedArtistsAtIndices(this.sort(), indices)).map((a) => a.key);
+    } else {
+      keys = (await this.library.loadPagedGenresAtIndices(this.sort(), indices)).map((g) => g.key);
+    }
+
+    const collected: SongManifest[] = [];
+    let cursor = 0;
+    const worker = async (): Promise<void> => {
+      while (cursor < keys.length) {
+        const key = keys[cursor++];
+        const groupSongs = await this.library.loadGroupSongs(kind, key);
+        collected.push(...groupSongs);
+      }
+    };
+    const concurrency = Math.min(GROUP_FETCH_CONCURRENCY, keys.length);
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
+    return dedupeSongs(collected);
+  }
+
+  private async resolveSelectedSongsForAction(
+    entry: LibraryEntry,
+    index: number | null,
+    ownSongsOnly: boolean,
+  ): Promise<SongManifest[]> {
+    if (ownSongsOnly) {
+      return this.resolveEntrySongs(entry);
+    }
+
+    const inSelection = this.catalogSelection.isEntrySelected(entry, index);
+    if (!inSelection) {
+      return this.resolveEntrySongs(entry);
+    }
+
+    if (this.useServerPaging()) {
+      return this.resolvePagedSelectedSongs();
+    }
+
+    const selected = this.catalogSelection.selection();
+    const chosen = this.visibleEntries().filter((item) => selected.has(item.key));
+    if (!chosen.length) return this.resolveEntrySongs(entry);
+
+    if (chosen.some((item) => item.kind !== 'song' && item.songs.length === 0 && item.count > 0)) {
+      const resolved = await Promise.all(chosen.map((item) => this.resolveEntrySongs(item)));
+      return dedupeSongs(resolved.flat());
+    }
+    return dedupeSongs(chosen.flatMap((item) => item.songs));
+  }
+
+  private scrollIndexIntoView(index: number): void {
+    const scroller = this.getScrollContainer();
+    if (!scroller) return;
+
+    if (this.detail()?.kind === 'artist') {
+      const entries = this.visibleEntries();
+      const target = entries[index];
+      if (!target) return;
+      const el = this.host.nativeElement.querySelector<HTMLElement>(
+        `app-library-item[data-entry-key="${CSS.escape(target.key)}"]`,
+      );
+      el?.scrollIntoView({ block: 'nearest' });
+      return;
+    }
+
+    const m = this.virtualizer.metrics();
+    const cols = this.effectiveLayout() === 'grid' ? Math.max(1, m.columns) : 1;
+    const row = Math.floor(index / cols);
+    const itemTop = m.listOffsetTop + row * m.rowStride;
+    const itemBottom = itemTop + m.rowHeight;
+
+    const h = this.headerHeight() ?? 92;
+    const t = this.toolbarHeight() ?? 54;
+    const topClearance = this.detail() ? h + 16 : h + t + 16;
+    const bottomClearance = 88;
+    const viewTop = scroller.scrollTop + topClearance;
+    const viewBottom = scroller.scrollTop + scroller.clientHeight - bottomClearance;
+
+    let nextTop: number | null = null;
+    if (itemTop < viewTop) {
+      nextTop = Math.max(0, itemTop - topClearance);
+    } else if (itemBottom > viewBottom) {
+      nextTop = Math.max(0, itemBottom - scroller.clientHeight + bottomClearance);
+    }
+
+    if (nextTop !== null) {
+      scroller.scrollTop = nextTop;
+      this.savedScrollTop = scroller.scrollTop;
+      this.lastScrollTop = scroller.scrollTop;
+      this.virtualizer.syncScroll(scroller.scrollTop);
+    }
+  }
+
+  private syncOpenDetailAfterEdit(
+    pairs: readonly { previous: { artist: string; album: string; title: string }; updated: SongManifest }[],
+    facetsDirty: boolean,
+  ): void {
+    const current = this.detail();
+    if (!current || !pairs.length) return;
+
+    const byOldKey = new Map(pairs.map((p) => [songKey(p.previous), p.updated]));
+    const touched = current.songs.some((s) => byOldKey.has(songKey(s)));
+    if (!touched && !facetsDirty) return;
+
+    const updatedSongs = current.songs.map((s) => byOldKey.get(songKey(s)) ?? s);
+
+    if (!this.library.pagedMode()) {
+      const liveSame = this.findLocalEntry(current.key);
+      if (liveSame) {
+        this.detail.set(liveSame);
+        return;
+      }
+
+      if (current.kind === 'album' && updatedSongs.length) {
+        const newKey = `album:${canonicalAlbumKey(updatedSongs[0], this.settingsService.artistDelimiters())}`;
+        const liveMoved = this.findLocalEntry(newKey);
+        if (liveMoved) {
+          this.detail.set(liveMoved);
+          return;
+        }
+      } else if (current.kind === 'artist' && updatedSongs.length) {
+        const firstArtists = splitMetadataValues(
+          songArtist(updatedSongs[0]),
+          this.settingsService.artistDelimiters(),
+          'artist',
+        );
+        const movedKey = `artist:${canonicalArtistKey(firstArtists[0] ?? songArtist(updatedSongs[0]))}`;
+        const liveMoved = this.findLocalEntry(movedKey);
+        if (liveMoved) {
+          this.detail.set(liveMoved);
+          return;
+        }
+      }
+
+      const covers = [...new Set(updatedSongs.map(songCover).filter((c): c is string => !!c))].slice(
+        0,
+        current.kind === 'genre' || current.kind === 'playlist' ? 4 : 1,
+      );
+      this.detail.set({
+        ...current,
+        songs: updatedSongs,
+        covers: covers.length ? covers : current.covers,
+        count: updatedSongs.length,
+        duration: updatedSongs.reduce((sum, s) => sum + Number(s.duration_seconds ?? 0), 0),
+      });
+      return;
+    }
+
+    const nextCovers = [...new Set(updatedSongs.map(songCover).filter((c): c is string => !!c))].slice(
+      0,
+      current.kind === 'genre' || current.kind === 'playlist' ? 4 : 1,
+    );
+    const nextDuration = updatedSongs.reduce((sum, s) => sum + Number(s.duration_seconds ?? 0), 0);
+
+    let nextTitle = current.title;
+    let nextSubtitle = current.subtitle;
+    let nextKey = current.key;
+
+    if (current.kind === 'album' && updatedSongs.length) {
+      const first = updatedSongs[0];
+      const newAlbKey = canonicalAlbumKey(first, this.settingsService.artistDelimiters());
+      const albArtist =
+        updatedSongs.map((s) => s.album_artist?.trim()).find(Boolean) ||
+        splitMetadataValues(songArtist(first), this.settingsService.artistDelimiters(), 'artist')[0] ||
+        songArtist(first);
+      nextTitle = songAlbum(first);
+      nextSubtitle = albArtist;
+      nextKey = `album:${newAlbKey}`;
+    }
+
+    this.detail.set({
+      ...current,
+      key: nextKey,
+      title: nextTitle,
+      subtitle: nextSubtitle,
+      songs: updatedSongs,
+      covers: nextCovers.length ? nextCovers : current.covers,
+      count: updatedSongs.length,
+      duration: nextDuration,
+    });
+
+    if (
+      facetsDirty &&
+      (current.kind === 'album' || current.kind === 'artist' || current.kind === 'genre')
+    ) {
+      const seq = ++this.detailLoadSeq;
+      const rawKey = nextKey.slice(current.kind.length + 1);
+      void this.library.loadGroupSongs(current.kind, rawKey, true).then((fresh) => {
+        if (seq !== this.detailLoadSeq || !fresh.length) return;
+        const refreshedCovers = [
+          ...new Set(fresh.map(songCover).filter((c): c is string => !!c)),
+        ].slice(0, current.kind === 'genre' ? 4 : 1);
+        this.detail.update((cur) =>
+          cur && cur.key === nextKey
+            ? {
+                ...cur,
+                songs: fresh,
+                covers: refreshedCovers.length ? refreshedCovers : cur.covers,
+                count: fresh.length,
+                duration: fresh.reduce((sum, s) => sum + Number(s.duration_seconds ?? 0), 0),
+                subtitle:
+                  current.kind === 'album'
+                    ? cur.subtitle
+                    : `${fresh.length} ${fresh.length === 1 ? 'song' : 'songs'}`,
+              }
+            : cur,
+        );
+      });
+    }
   }
 
   private getScrollContainer(): HTMLElement | null {
@@ -762,16 +1384,7 @@ export class Library implements AfterViewInit {
             container.querySelectorAll<HTMLElement>('app-library-item, .album-heading'),
           );
 
-          if (!allMounted.length) {
-            if (mode === 'fade') {
-              const anim = container.animate(
-                [{ opacity: 0 }, { opacity: 1 }],
-                { duration: 300, easing: 'cubic-bezier(0.25, 0.1, 0.25, 1)', fill: 'backwards' },
-              );
-              this.trackAnimation(anim);
-            }
-            return;
-          }
+          if (!allMounted.length) return;
 
           const scroller = this.getScrollContainer();
           const scrollerRect = scroller?.getBoundingClientRect() ?? null;
@@ -790,7 +1403,7 @@ export class Library implements AfterViewInit {
               const anim = el.animate(
                 [{ opacity: 0 }, { opacity: 1 }],
                 {
-                  duration: 300,
+                  duration: 240,
                   easing: 'cubic-bezier(0.25, 0.1, 0.25, 1)',
                   fill: 'backwards',
                 },
@@ -803,8 +1416,8 @@ export class Library implements AfterViewInit {
           const itemTargets = (visible.length ? visible : allMounted)
             .filter((el) => el.tagName === 'APP-LIBRARY-ITEM')
             .slice(0, isGrid ? 20 : 16);
-          const stepMs = isGrid ? 18 : 14;
-          const offsetY = isGrid ? 12 : 8;
+          const stepMs = isGrid ? 16 : 12;
+          const offsetY = isGrid ? 10 : 7;
 
           for (let i = 0; i < itemTargets.length; i++) {
             const delay = Math.min(i, 12) * stepMs;
@@ -820,7 +1433,7 @@ export class Library implements AfterViewInit {
                 },
               ],
               {
-                duration: 240,
+                duration: 230,
                 delay,
                 easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
                 fill: 'backwards',
@@ -856,9 +1469,11 @@ export class Library implements AfterViewInit {
     this.cancelActiveAnimations();
   }
 
+  /** Group by normalized album name inside Artist view so feat./& artist variants stay in one album section. */
   albumKey(entry: LibraryEntry): string {
     const song = entry.songs[0];
-    return `${this.detail()?.key ?? ''}\u0000${song.artist}\u0000${song.album}`;
+    const albNorm = metadataValueKey(song ? songAlbum(song) : entry.album) || 'unknown album';
+    return `${this.detail()?.key ?? ''}\u0000${albNorm}`;
   }
 
   isAlbumCollapsed(entry: LibraryEntry): boolean {
@@ -883,6 +1498,7 @@ export class Library implements AfterViewInit {
   private hasOpenToolbarPopup(): boolean {
     return (
       this.popupState.isOpen('library-toolbar', 'library-fit-singer') ||
+      this.popupState.isOpen('library-toolbar', 'library-language-filter') ||
       this.popupState.isOpen('library-toolbar', 'library-source-filter') ||
       this.popupState.isOpen('library-toolbar', 'library-filter') ||
       this.popupState.isOpen('library-toolbar', 'library-sort')
@@ -897,8 +1513,14 @@ export class Library implements AfterViewInit {
   setSort(mode: SortMode): void {
     this.library.sorts.update((sorts) => ({ ...sorts, [this.tab()]: mode }));
     this.toolbarHidden.set(false);
+    this.catalogSelection.clear();
     this.applyScrollTop(0, true);
-    this.scheduleEntranceAnimation('fade');
+    if (this.renderedEntries().length > 0) {
+      this.pendingHydrationAnim = null;
+      this.scheduleEntranceAnimation('fade');
+    } else {
+      this.pendingHydrationAnim = 'fade';
+    }
   }
 
   back(): void {
@@ -926,15 +1548,29 @@ export class Library implements AfterViewInit {
     }
   }
 
-  activate(entry: LibraryEntry, event: MouseEvent | KeyboardEvent): void {
-    if (this.catalogSelection.handleClick(entry, this.visibleEntries(), event)) {
+  activate(entry: LibraryEntry, event: MouseEvent | KeyboardEvent, index: number | null): void {
+    if (this.isRevalidating()) return;
+    if (this.catalogSelection.handleClick(entry, event, index)) {
       this.open(entry);
     }
   }
 
-  openEntryMenu(entry: LibraryEntry, event: MouseEvent): void {
-    if (this.processing.isEntryProcessing(entry)) return;
-    this.menuTarget.set(entry);
+  selectOnlyEntry(entry: LibraryEntry, index: number | null): void {
+    if (this.isRevalidating()) return;
+    this.catalogSelection.selectOnly(entry, index);
+  }
+
+  startEntryDrag(event: DragEvent, entry: LibraryEntry, index: number | null): void {
+    if (this.isRevalidating()) {
+      event.preventDefault();
+      return;
+    }
+    this.catalogSelection.startDrag(event, entry, index);
+  }
+
+  openEntryMenu(entry: LibraryEntry, event: MouseEvent, index: number | null): void {
+    if (this.isRevalidating() || this.processing.isEntryProcessing(entry)) return;
+    this.menuTarget.set({ entry, index });
     setTimeout(() => {
       this.sharedMenu()?.openAt(event);
     }, 0);
@@ -942,12 +1578,13 @@ export class Library implements AfterViewInit {
 
   onSharedMenuAction(action: EntryAction): void {
     const target = this.menuTarget();
-    if (target) this.onAction(target, action);
+    if (target) this.onAction(target.entry, action, target.index);
   }
 
-  onQuickAction(entry: LibraryEntry, { action, anchor }: QuickEntryAction): void {
+  onQuickAction(entry: LibraryEntry, { action, anchor }: QuickEntryAction, index: number | null): void {
+    if (this.isRevalidating()) return;
     this.entryActions.setAnchor(anchor);
-    this.onAction(entry, action);
+    this.onAction(entry, action, index);
   }
 
   private open(entry: LibraryEntry): void {
@@ -968,7 +1605,6 @@ export class Library implements AfterViewInit {
     this.catalogSelection.clear();
     this.initialDataAnimated = true;
     this.applyScrollTop(0);
-    this.scheduleEntranceAnimation('stagger');
 
     // Hydrate songs on demand when opening a paged summary card or playlist in paged mode.
     if (entry.songs.length === 0 && entry.count > 0) {
@@ -994,6 +1630,7 @@ export class Library implements AfterViewInit {
         });
     } else {
       this.detailLoading.set(false);
+      this.scheduleEntranceAnimation('stagger');
     }
   }
 
@@ -1034,11 +1671,12 @@ export class Library implements AfterViewInit {
       const first = songs[0];
       let built: LibraryEntry;
       if (kind === 'album') {
+        const albArtist = songs.map((s) => s.album_artist?.trim()).find(Boolean);
         built = albumEntry({
           key: rawKey,
           artist: first.artist,
           album: first.album,
-          displayArtist: first.display_artist || first.artist,
+          displayArtist: albArtist || first.display_artist || first.artist,
           displayAlbum: first.display_album || first.album,
           coverUrl: first.cover_url ?? null,
           songs,
@@ -1077,9 +1715,14 @@ export class Library implements AfterViewInit {
 
   @HostListener('document:keydown', ['$event'])
   onKeydown(event: KeyboardEvent): void {
-    if (!this.host.nativeElement.isConnected) return;
+    if (!this.routeActive || !this.host.nativeElement.isConnected) return;
+    if (document.querySelector('[aria-modal="true"], app-metadata-editor, .kanta-dropdown-overlay')) {
+      return;
+    }
     const target = event.target as HTMLElement | null;
-    if (target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return;
+    if (target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) {
+      return;
+    }
 
     if (event.key === 'Escape') {
       if (this.catalogSelection.selection().size) {
@@ -1091,16 +1734,60 @@ export class Library implements AfterViewInit {
         event.stopImmediatePropagation();
         this.back();
       }
-    } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') {
+      return;
+    }
+
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'a') {
       event.preventDefault();
-      this.catalogSelection.selectAll(this.visibleEntries());
-    } else if (event.key === 'Enter' && this.catalogSelection.selection().size && !event.defaultPrevented) {
-      const songs = this.catalogSelection.selectedSongs(this.visibleEntries());
-      if (songs.length) void this.run(() => this.actions.playSongs(songs));
+      this.catalogSelection.selectAll();
+      return;
+    }
+
+    if (event.key === 'Enter' && this.catalogSelection.selection().size && !event.defaultPrevented) {
+      event.preventDefault();
+      void this.run(async () => {
+        let songs: SongManifest[];
+        if (this.useServerPaging()) {
+          songs = this.processing.playable(await this.resolvePagedSelectedSongs());
+        } else {
+          const selected = this.catalogSelection.selection();
+          const chosen = this.visibleEntries().filter((e) => selected.has(e.key));
+          if (chosen.some((item) => item.kind !== 'song' && item.songs.length === 0 && item.count > 0)) {
+            const resolved = await Promise.all(chosen.map((item) => this.resolveEntrySongs(item)));
+            songs = this.processing.playable(dedupeSongs(resolved.flat()));
+          } else {
+            songs = this.catalogSelection.selectedSongs(this.visibleEntries());
+          }
+        }
+        if (songs.length) await this.actions.playSongs(songs);
+      });
+      return;
+    }
+
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+
+    const isGrid = this.effectiveLayout() === 'grid';
+    const isNavKey =
+      event.key === 'ArrowDown' ||
+      event.key === 'ArrowUp' ||
+      event.key === 'Home' ||
+      event.key === 'End' ||
+      (isGrid && (event.key === 'ArrowLeft' || event.key === 'ArrowRight'));
+
+    if (isNavKey && (this.catalogSelection.selection().size > 0 || event.shiftKey)) {
+      event.preventDefault();
+      const nextIdx = this.catalogSelection.handleArrowNavigation(
+        event.key as 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight' | 'Home' | 'End',
+        event.shiftKey,
+        isGrid,
+      );
+      if (nextIdx !== null) {
+        this.scrollIndexIntoView(nextIdx);
+      }
     }
   }
 
-  onAction(entry: LibraryEntry, action: EntryAction): void {
+  onAction(entry: LibraryEntry, action: EntryAction, index: number | null = null): void {
     if (this.processing.isEntryProcessing(entry)) return;
     const isPlaybackAction = ['play', 'shuffle', 'play-next', 'queue'].includes(action);
     if (isPlaybackAction && this.isEntryDisabled(entry)) return;
@@ -1110,18 +1797,11 @@ export class Library implements AfterViewInit {
     } else if (action === 'remove-from-playlist') {
       this.removeFromPlaylist(entry);
     } else {
-      const ownSongsOnly = ['edit', 'open', 'go-album', 'go-artist'].includes(action);
+      const ownSongsOnly = ['open', 'go-album', 'go-artist'].includes(action);
       const allowUnplayable = ['edit', 'open', 'go-album', 'go-artist', 'delete', 'delete-playlist'].includes(action);
 
       void this.run(async () => {
-        let source: SongManifest[];
-        if (entry.kind !== 'song' && entry.songs.length === 0 && entry.count > 0) {
-          source = await this.resolveEntrySongs(entry);
-        } else {
-          source = ownSongsOnly
-            ? entry.songs
-            : this.catalogSelection.actionSongs(entry, this.visibleEntries());
-        }
+        const source = await this.resolveSelectedSongsForAction(entry, index, ownSongsOnly);
         const songs = allowUnplayable ? source : this.processing.playable(source);
         if (!songs.length && action !== 'delete-playlist') return;
         const target = { kind: entry.kind, title: entry.title, songs, playlistId: entry.playlistId };
@@ -1136,7 +1816,7 @@ export class Library implements AfterViewInit {
   }
 
   detailAction(action: 'play' | 'shuffle' | 'queue' | 'next', anchor?: HTMLElement | void): void {
-    const detail = this.detail();
+    const detail = this.detailEntry();
     if (!detail) return;
     const targetAnchor = anchor instanceof HTMLElement ? anchor : null;
     void this.run(async () => {
@@ -1217,7 +1897,8 @@ export class Library implements AfterViewInit {
       : detail.songs
           .map((song) => index.get(songKey(song)))
           .filter((song): song is SongManifest => !!song);
-    const songs = detail.kind === 'artist' || detail.kind === 'genre' ? sortArtistSongs(current) : [...current];
+    const songs =
+      detail.kind === 'artist' || detail.kind === 'genre' ? sortArtistSongs(current) : [...current];
     if (detail.kind === 'album') {
       songs.sort(
         (a, b) =>

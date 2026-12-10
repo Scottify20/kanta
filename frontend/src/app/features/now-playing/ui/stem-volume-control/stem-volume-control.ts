@@ -2,8 +2,10 @@ import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@a
 import {
   LucideChevronDown,
   LucideGuitar,
+  LucideMic,
   LucideMicVocal,
   LucideMusic,
+  LucideRotateCcw,
   LucideSlidersHorizontal,
   LucideUsers,
   LucideVolumeX,
@@ -16,10 +18,7 @@ import {
   MAX_VOLUME_BOOST_DB,
   PlaybackSourceMode,
 } from '../../../../shared/services/audio-player.service';
-import {
-  MelodyGuideMode,
-  MelodyGuideSynthService,
-} from '../../../../shared/services/melody-guide-synth.service';
+import { MelodyGuideSynthService } from '../../../../shared/services/melody-guide-synth.service';
 import { MicPitchService } from '../../../../shared/services/mic-pitch.service';
 import {
   MIDI_GUIDE_PROGRAM_OPTIONS,
@@ -33,16 +32,6 @@ type SliderChannel = 'vocals' | 'backing' | 'instrumental' | 'melody' | 'boost';
 
 const PRESET_ORDER: readonly MixPreset[] = ['karaoke', 'guide', 'original'];
 
-const MELODY_MODE_OPTIONS: readonly { id: MelodyGuideMode; label: string; tip: string }[] = [
-  { id: 'off', label: 'Off', tip: 'Mute guide melody' },
-  { id: 'manual', label: 'Manual', tip: 'Always play guide melody at slider volume' },
-  {
-    id: 'auto',
-    label: 'Auto',
-    tip: 'Smoothly ducks guide melody while singing and returns after silence hold',
-  },
-];
-
 @Component({
   selector: 'app-stem-volume-control',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -51,8 +40,10 @@ const MELODY_MODE_OPTIONS: readonly { id: MelodyGuideMode; label: string; tip: s
     Tooltip,
     LucideChevronDown,
     LucideGuitar,
+    LucideMic,
     LucideMicVocal,
     LucideMusic,
+    LucideRotateCcw,
     LucideSlidersHorizontal,
     LucideUsers,
     LucideVolumeX,
@@ -68,17 +59,17 @@ export class StemVolumeControl {
   private readonly controller = inject(NowPlayingControllerService, { optional: true });
 
   readonly maxBoostDb = MAX_VOLUME_BOOST_DB;
-  readonly melodyModes = MELODY_MODE_OPTIONS;
   readonly soundFontInstruments = this.melodyGuide.instruments;
   readonly midiProgramOptions = MIDI_GUIDE_PROGRAM_OPTIONS;
 
   private lastVocals = 1;
   private lastBacking = 1;
   private lastInstrumental = 1;
+  private preferredMelodyMode: 'manual' | 'auto' =
+    this.melodyGuide.mode() === 'auto' ? 'auto' : 'manual';
 
   readonly draggingChannel = signal<SliderChannel | null>(null);
-  readonly melodyOptionsOpen = signal(false);
-  readonly midiOptionsOpen = signal(false);
+  readonly instrumentDrawerOpen = signal(false);
 
   readonly isMidiMode = computed(
     () => (this.controller?.playbackMode() ?? this.audioPlayer.playbackMode()) === 'midi',
@@ -96,6 +87,9 @@ export class StemVolumeControl {
     resolveSongMidiMelodyChannels(this.controller?.currentSong()),
   );
   readonly hasMidiMelodyChannel = computed(() => this.midiMelodyChannels().length > 0);
+  readonly hasGuideMelody = computed(() =>
+    this.isMidiMode() ? this.hasMidiMelodyChannel() : this.hasPlayableMelodyGuide(),
+  );
   readonly showPresets = computed(() => !this.isMidiMode() || this.hasMidiMelodyChannel());
 
   // Studio Audio stem percentages
@@ -105,44 +99,58 @@ export class StemVolumeControl {
     Math.round(this.audioPlayer.instrumentalVolume() * 100),
   );
 
-  // Unified Guide Melody state synced across both Studio Audio & Karaoke MIDI
+  // Unified Guide Melody state (single switch + Auto-duck pill)
   readonly melodyMode = this.melodyGuide.mode;
+  readonly melodyEnabled = computed(() => this.melodyMode() !== 'off');
+  readonly autoDuckEnabled = computed(() => this.melodyMode() === 'auto');
   readonly melodySliderValue = computed(() =>
-    this.melodyMode() === 'off' ? 0 : this.melodyGuide.volume(),
+    this.melodyEnabled() ? this.melodyGuide.volume() : 0,
   );
   readonly melodyMuted = computed(
-    () => this.melodyMode() === 'off' || this.melodyGuide.volume() <= 0.005,
+    () => !this.melodyEnabled() || this.melodyGuide.volume() <= 0.005,
   );
   readonly melodyPercent = computed(() =>
-    this.melodyMode() === 'off' ? 0 : Math.round(this.melodyGuide.volume() * 100),
+    this.melodyEnabled() ? Math.round(this.melodyGuide.volume() * 100) : 0,
   );
-  readonly activeMelodyModeIndex = computed(() => {
-    const idx = MELODY_MODE_OPTIONS.findIndex((item) => item.id === this.melodyMode());
-    return idx >= 0 ? idx : 0;
+
+  readonly melodyStatusLabel = computed(() => {
+    if (!this.melodyEnabled()) return 'Off';
+    if (this.melodyGuide.isDuckedBySinger()) return 'Ducked';
+    return `${this.melodyPercent()}%`;
   });
 
-  readonly autoGuideHint = computed(() => {
+  readonly autoDuckTooltip = computed(() => {
     const delay = this.melodyGuide.autoResumeDelaySec().toFixed(1);
-    if (this.micPitch.starting()) return 'Starting mic…';
-    if (this.micPitch.error()) return 'Mic unavailable — configure in Mic & FX';
-    if (!this.micPitch.active()) return 'Mic paused — configure in Mic & FX';
-    if (this.melodyGuide.isDuckedBySinger()) return `Ducked while singing · ${delay}s hold`;
-    return `Listening · ${delay}s silence hold`;
+    if (!this.autoDuckEnabled()) {
+      return `Automatically ducks guide melody while you sing and fades back in after ${delay}s of silence`;
+    }
+    if (this.micPitch.starting()) return 'Starting microphone for Auto-duck…';
+    if (this.micPitch.error()) return 'Microphone unavailable — check Mic & Voice FX';
+    if (!this.micPitch.active()) return 'Auto-duck enabled · Click to start microphone';
+    if (this.melodyGuide.isDuckedBySinger()) return `Ducking while singing · ${delay}s silence hold`;
+    return `Auto-duck listening · ${delay}s silence hold`;
   });
+
+  readonly needsMicStart = computed(
+    () => this.autoDuckEnabled() && !this.micPitch.active() && !this.micPitch.starting(),
+  );
 
   readonly primaryMeterFill = computed(() =>
     this.isMidiMode() ? this.melodyGuide.effectiveVolume() : this.audioPlayer.vocalsVolume(),
   );
 
-  readonly melodyActive = computed(
-    () =>
-      (this.hasPlayableMelodyGuide() && !this.melodyMuted()) ||
-      (this.isMidiMode() && this.hasMidiMelodyChannel() && !this.melodyMuted()),
+  readonly melodyActive = computed(() => this.hasGuideMelody() && !this.melodyMuted());
+
+  readonly instrumentOptions = computed(() =>
+    this.isMidiMode() ? this.midiProgramOptions : this.soundFontInstruments,
   );
 
-  readonly activeMidiInstrumentLabel = computed(() => {
-    const prog = this.midiPlayer.melodyProgramOverride();
-    return MIDI_GUIDE_PROGRAM_OPTIONS.find((opt) => opt.program === prog)?.label ?? 'Auto (MIDI)';
+  readonly activeInstrumentLabel = computed(() => {
+    if (this.isMidiMode()) {
+      const prog = this.midiPlayer.melodyProgramOverride();
+      return MIDI_GUIDE_PROGRAM_OPTIONS.find((opt) => opt.program === prog)?.label ?? 'Auto';
+    }
+    return this.melodyGuide.activeInstrumentLabel();
   });
 
   readonly boostRatio = computed(() =>
@@ -155,7 +163,7 @@ export class StemVolumeControl {
 
     if (this.isMidiMode()) {
       if (!this.hasMidiMelodyChannel()) return null;
-      const m = this.melodyMode() === 'off' ? 0 : this.melodyGuide.volume();
+      const m = this.melodyEnabled() ? this.melodyGuide.volume() : 0;
       if (m <= 0.02) return 'karaoke';
       if (Math.abs(m - 0.35) <= 0.06) return 'guide';
       if (m >= 0.95) return 'original';
@@ -180,7 +188,7 @@ export class StemVolumeControl {
   readonly triggerTooltip = computed(() => {
     if (this.isMidiMode()) {
       const modeTag =
-        this.melodyMode() === 'auto'
+        this.autoDuckEnabled()
           ? this.melodyGuide.isDuckedBySinger()
             ? ' (Auto · Ducked)'
             : ' (Auto)'
@@ -199,7 +207,7 @@ export class StemVolumeControl {
     }
     if (this.hasPlayableMelodyGuide() && !this.melodyMuted()) {
       const modeTag =
-        this.melodyMode() === 'auto'
+        this.autoDuckEnabled()
           ? this.melodyGuide.isDuckedBySinger()
             ? ' Auto · Ducked'
             : ' Auto'
@@ -214,23 +222,57 @@ export class StemVolumeControl {
     void this.controller.setPlaybackMode(mode);
   }
 
-  setMelodyMode(mode: MelodyGuideMode): void {
+  setMelodyEnabled(enabled: boolean): void {
     this.draggingChannel.set(null);
-    this.melodyGuide.setMode(mode);
-  }
-
-  enableAutoMic(): void {
-    if (!this.micPitch.active() && !this.micPitch.starting()) {
-      void this.micPitch.start();
+    if (enabled) {
+      if (this.melodyGuide.volume() <= 0.02) {
+        this.melodyGuide.setVolume(0.75);
+      }
+      this.melodyGuide.setMode(this.preferredMelodyMode);
+    } else {
+      const cur = this.melodyMode();
+      if (cur === 'auto' || cur === 'manual') {
+        this.preferredMelodyMode = cur;
+      }
+      this.instrumentDrawerOpen.set(false);
+      this.melodyGuide.setMode('off');
     }
   }
 
-  setStudioMelodyInstrument(program: number): void {
-    this.melodyGuide.setProgram(program);
+  toggleAutoDuck(): void {
+    this.draggingChannel.set(null);
+    if (this.autoDuckEnabled()) {
+      if (this.needsMicStart()) {
+        void this.micPitch.start();
+        return;
+      }
+      this.preferredMelodyMode = 'manual';
+      this.melodyGuide.setMode('manual');
+    } else {
+      this.preferredMelodyMode = 'auto';
+      this.melodyGuide.setMode('auto');
+      if (!this.micPitch.active() && !this.micPitch.starting()) {
+        void this.micPitch.start();
+      }
+    }
   }
 
-  setMidiMelodyInstrument(program: number | null): void {
-    this.midiPlayer.setMelodyProgramOverride(program);
+  toggleInstrumentDrawer(): void {
+    this.instrumentDrawerOpen.update((open) => !open);
+  }
+
+  isInstrumentSelected(program: number | null): boolean {
+    return this.isMidiMode()
+      ? this.midiPlayer.melodyProgramOverride() === program
+      : this.melodyGuide.program() === program;
+  }
+
+  selectMelodyInstrument(program: number | null): void {
+    if (this.isMidiMode()) {
+      this.midiPlayer.setMelodyProgramOverride(program);
+    } else {
+      this.melodyGuide.setProgram(program);
+    }
   }
 
   applyPreset(preset: MixPreset): void {
@@ -239,13 +281,13 @@ export class StemVolumeControl {
       this.audioPlayer.setInstrumentalVolume(1);
       if (!this.hasMidiMelodyChannel()) return;
       if (preset === 'karaoke') {
-        this.melodyGuide.setMode('off');
+        this.setMelodyEnabled(false);
       } else if (preset === 'guide') {
         this.melodyGuide.setVolume(0.35);
-        if (this.melodyMode() === 'off') this.melodyGuide.setMode('manual');
+        if (!this.melodyEnabled()) this.melodyGuide.setMode(this.preferredMelodyMode);
       } else {
         this.melodyGuide.setVolume(1);
-        if (this.melodyMode() === 'off') this.melodyGuide.setMode('manual');
+        if (!this.melodyEnabled()) this.melodyGuide.setMode('manual');
       }
       return;
     }
@@ -269,14 +311,6 @@ export class StemVolumeControl {
     if (this.draggingChannel() === channel) {
       this.draggingChannel.set(null);
     }
-  }
-
-  toggleMelodyOptions(): void {
-    this.melodyOptionsOpen.update((open) => !open);
-  }
-
-  toggleMidiOptions(): void {
-    this.midiOptionsOpen.update((open) => !open);
   }
 
   toggleVocalsMute(): void {
@@ -314,11 +348,6 @@ export class StemVolumeControl {
     }
   }
 
-  toggleMelodyMute(): void {
-    this.draggingChannel.set(null);
-    this.melodyGuide.toggleMute();
-  }
-
   setVocalsVolume(event: Event): void {
     const value = Number((event.target as HTMLInputElement).value);
     if (value > 0.01) this.lastVocals = value;
@@ -338,7 +367,11 @@ export class StemVolumeControl {
   }
 
   setMelodyVolume(event: Event): void {
-    this.melodyGuide.setVolume(Number((event.target as HTMLInputElement).value));
+    const value = Number((event.target as HTMLInputElement).value);
+    this.melodyGuide.setVolume(value);
+    if (value > 0.01 && !this.melodyEnabled()) {
+      this.melodyGuide.setMode(this.preferredMelodyMode);
+    }
   }
 
   setVolumeBoost(event: Event): void {

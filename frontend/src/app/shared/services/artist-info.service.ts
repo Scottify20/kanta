@@ -1,8 +1,9 @@
-import { HttpClient } from '@angular/common/http';
+import { HttpClient, HttpParams } from '@angular/common/http';
 import { Injectable, inject, signal } from '@angular/core';
-import { firstValueFrom } from 'rxjs';
+import { Observable, firstValueFrom, tap } from 'rxjs';
 
 import { API_URL } from '../../app.config';
+import { canonicalArtistKey } from '../util/metadata-delimiters';
 
 export interface ArtistInfo {
   name: string;
@@ -10,6 +11,16 @@ export interface ArtistInfo {
   photo_url: string | null;
   source_url: string | null;
   sources: string[];
+}
+
+export interface ArtistPhotoCandidate {
+  id: string;
+  url: string;
+  preview_url: string;
+  source: 'Deezer' | 'TheAudioDB' | 'Wikipedia' | string;
+  artist: string;
+  label: string;
+  confidence: number;
 }
 
 interface StoredArtistEntry {
@@ -22,7 +33,7 @@ const STORAGE_KEY = 'kanta-artist-info-v1';
 const CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_STORED = 250;
 
-const keyOf = (name: string): string => name.trim().normalize('NFKC').toLocaleLowerCase();
+const keyOf = (name: string): string => canonicalArtistKey(name);
 
 /** Artist bios and photos from the backend lookup; requests are queued and cached persistently. */
 @Injectable({ providedIn: 'root' })
@@ -35,15 +46,49 @@ export class ArtistInfoService {
   private persistTimer: ReturnType<typeof setTimeout> | null = null;
 
   info(name: string): ArtistInfo | null {
-    return this.cache().get(keyOf(name)) ?? null;
+    const key = keyOf(name);
+    return key ? (this.cache().get(key) ?? null) : null;
   }
 
   request(name: string, folder?: string): void {
     const key = keyOf(name);
-    if (!name.trim() || this.cache().has(key) || this.queued.has(key)) return;
+    if (!key || this.cache().has(key) || this.queued.has(key)) return;
     this.queued.add(key);
     this.pending.push({ name: name.trim(), folder });
     this.pump();
+  }
+
+  searchPhotos(
+    name: string,
+    sources?: string[],
+    limit = 12,
+  ): Observable<{ candidates: ArtistPhotoCandidate[] }> {
+    return this.http.post<{ candidates: ArtistPhotoCandidate[] }>(
+      `${API_URL}/api/artists/photo/search`,
+      { name, sources, limit },
+    );
+  }
+
+  applyPhotoUrl(name: string, url: string): Observable<ArtistInfo> {
+    return this.http
+      .put<ArtistInfo>(`${API_URL}/api/artists/photo/apply`, { name, url })
+      .pipe(tap((info) => this.store(name, info.bio || info.photo_url ? info : null)));
+  }
+
+  uploadPhoto(name: string, file: File): Observable<ArtistInfo> {
+    const body = new FormData();
+    body.append('name', name);
+    body.append('file', file);
+    return this.http
+      .post<ArtistInfo>(`${API_URL}/api/artists/photo/upload`, body)
+      .pipe(tap((info) => this.store(name, info.bio || info.photo_url ? info : null)));
+  }
+
+  deletePhoto(name: string): Observable<ArtistInfo> {
+    const params = new HttpParams().set('name', name);
+    return this.http
+      .delete<ArtistInfo>(`${API_URL}/api/artists/photo`, { params })
+      .pipe(tap((info) => this.store(name, info.bio || info.photo_url ? info : null)));
   }
 
   private pump(): void {
@@ -69,6 +114,7 @@ export class ArtistInfoService {
 
   private store(name: string, info: ArtistInfo | null): void {
     const key = keyOf(name);
+    if (!key) return;
     this.queued.delete(key);
     this.cache.update((current) => new Map(current).set(key, info));
     this.schedulePersist();
@@ -81,9 +127,12 @@ export class ArtistInfoService {
       if (!raw) return map;
       const parsed = JSON.parse(raw) as Record<string, StoredArtistEntry>;
       const cutoff = Date.now() - CACHE_TTL_MS;
-      for (const [key, entry] of Object.entries(parsed)) {
+      for (const [rawKey, entry] of Object.entries(parsed)) {
         if (entry && typeof entry.at === 'number' && entry.at >= cutoff) {
-          map.set(key, entry.info ?? null);
+          const normalized = keyOf(rawKey);
+          if (normalized && !map.has(normalized)) {
+            map.set(normalized, entry.info ?? null);
+          }
         }
       }
     } catch {
@@ -102,7 +151,6 @@ export class ArtistInfoService {
         let count = 0;
         for (const [key, info] of this.cache().entries()) {
           if (count >= MAX_STORED) break;
-          // Persist found entries; allow missing ones to retry after reload.
           if (info) {
             out[key] = { at: now, info };
             count++;

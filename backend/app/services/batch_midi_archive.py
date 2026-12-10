@@ -1,6 +1,7 @@
-"""Multi-core MIDI/KAR archive scanner, SQLite parse cache, parallel hybrid aligner & batch re-align."""
+"""Multi-core MIDI/KAR archive scanner (.zip/.rar/.7z/.tar.*), SQLite parse cache, parallel aligner & importer."""
 from __future__ import annotations
 
+import atexit
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 import hashlib
@@ -9,6 +10,8 @@ import logging
 import multiprocessing
 import os
 from pathlib import Path
+import shutil
+import tempfile
 import threading
 import time
 import uuid
@@ -16,6 +19,11 @@ import zipfile
 from typing import Any, Iterator, Literal, Optional
 
 from app.services import library, library_db
+from app.services.archive_extract import (
+    extract_archive_to_dir,
+    is_archive_filename,
+    is_zip_filename,
+)
 from app.services.batch_registry import claim_batch_task, spawn_thread_task
 from app.services.midi_align import load_song_lyric_lines, verify_midi_lyrics_against_song
 from app.services.midi_karaoke import (
@@ -47,6 +55,7 @@ logger = logging.getLogger("uvicorn")
 MIDI_PREVIEW_CACHE_TTL_SECONDS = 1800.0
 PARSE_CHUNK_SIZE = 160
 CACHE_FLUSH_SIZE = 500
+STANDALONE_UPSERT_BATCH_SIZE = 500
 
 _VERDICT_RANK = {"MELODY": 3, "POSSIBLE": 2, "NO_MELODY": 1, "ERROR": 0}
 _MATCH_RANK = {"exact": 4, "primary_artist": 3, "title_verified": 2, "lyric_shingle": 1, "": 0}
@@ -55,6 +64,26 @@ _preview_lock = threading.Lock()
 _midi_preview_cache: Optional[dict[str, Any]] = None
 
 ArchiveLocator = tuple[str, str, tuple[str, ...]]
+
+
+def _cleanup_staging_dirs(dirs: list[Path]) -> None:
+    for d in dirs:
+        try:
+            shutil.rmtree(d, ignore_errors=True)
+        except Exception:
+            pass
+    dirs.clear()
+
+
+def _cleanup_preview_cache_on_exit() -> None:
+    global _midi_preview_cache
+    with _preview_lock:
+        if _midi_preview_cache is not None:
+            _cleanup_staging_dirs(_midi_preview_cache.get("staging_dirs") or [])
+            _midi_preview_cache = None
+
+
+atexit.register(_cleanup_preview_cache_on_exit)
 
 
 def _parent_hint(display_path: str) -> str:
@@ -71,6 +100,10 @@ def _summarize_parsed_midi(parsed: dict[str, Any]) -> dict[str, Any]:
         "verdict": parsed["verdict"],
         "raw_artist": parsed["raw_artist"],
         "raw_title": parsed["raw_title"],
+        "structured_meta": bool(parsed.get("structured_meta")),
+        "karaoke_code": parsed.get("karaoke_code"),
+        "karaoke_source": parsed.get("karaoke_source"),
+        "language": parsed.get("language"),
         "pair_candidates": [list(p) for p in (parsed.get("pair_candidates") or ())],
         "lyric_kind": parsed["lyric_kind"],
         "lyric_blob": parsed.get("lyric_blob") or "",
@@ -141,9 +174,41 @@ class _ZipReaderCache:
 def _iter_archive_midi_items(
     root: Path,
     *,
-    include_zips: bool = True,
+    staging_dirs: list[Path],
+    include_archives: bool = True,
+    max_depth: int = 4,
 ) -> Iterator[tuple[str, str, ArchiveLocator, bytes]]:
-    """Yield (display_path, filename, locator, raw_bytes) using fast os.scandir() across folders & nested zips."""
+    """Yield (display_path, filename, locator, raw_bytes) across folders, .zip, .rar, .7z & .tar.* archives."""
+
+    def _extract_and_walk_external(
+        archive_file: Path,
+        prefix: str,
+        depth: int,
+    ) -> Iterator[tuple[str, str, ArchiveLocator, bytes]]:
+        if depth > max_depth:
+            return
+        stage = Path(tempfile.mkdtemp(prefix="kanta-midi-arch-"))
+        staging_dirs.append(stage)
+        try:
+            extracted_files = extract_archive_to_dir(archive_file, stage)
+        except Exception as exc:
+            logger.warning("[BatchMidiArchive] Skipping archive %s: %s", archive_file.name, exc)
+            return
+
+        for fpath in extracted_files:
+            rel = fpath.relative_to(stage).as_posix()
+            disp = f"{prefix}::{rel}"
+            fname = fpath.name
+            ext = fpath.suffix.lower()
+            if ext in MIDI_SUFFIXES:
+                try:
+                    yield disp, fname, ("file", str(fpath), ()), fpath.read_bytes()
+                except OSError:
+                    continue
+            elif include_archives and is_zip_filename(fname):
+                yield from _walk_zip_path(fpath, disp, depth + 1)
+            elif include_archives and is_archive_filename(fname):
+                yield from _extract_and_walk_external(fpath, disp, depth + 1)
 
     def _walk_zip(
         zf: zipfile.ZipFile,
@@ -152,37 +217,63 @@ def _iter_archive_midi_items(
         prefix: str,
         depth: int,
     ) -> Iterator[tuple[str, str, ArchiveLocator, bytes]]:
-        if depth > 4:
+        if depth > max_depth:
             return
         for info in zf.infolist():
             if info.is_dir():
                 continue
             name = info.filename
-            dot = name.rfind(".")
-            ext = name[dot:].lower() if dot >= 0 else ""
+            fname = name.rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
+            dot = fname.rfind(".")
+            ext = fname[dot:].lower() if dot >= 0 else ""
             disp = f"{prefix}::{name}"
             if ext in MIDI_SUFFIXES:
                 try:
-                    fname = name.rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
                     yield disp, fname, ("zip", root_zip, (*chain, name)), zf.read(info)
                 except Exception:
                     continue
-            elif include_zips and ext == ".zip":
+            elif include_archives and is_zip_filename(fname):
                 try:
                     nested_raw = zf.read(info)
                     with zipfile.ZipFile(io.BytesIO(nested_raw), "r") as nested_zf:
                         yield from _walk_zip(nested_zf, root_zip, (*chain, name), disp, depth + 1)
                 except Exception:
                     continue
+            elif include_archives and is_archive_filename(fname):
+                try:
+                    nested_raw = zf.read(info)
+                    tmp_dir = Path(tempfile.mkdtemp(prefix="kanta-midi-nested-"))
+                    staging_dirs.append(tmp_dir)
+                    nested_path = tmp_dir / fname
+                    nested_path.write_bytes(nested_raw)
+                    yield from _extract_and_walk_external(nested_path, disp, depth + 1)
+                except Exception:
+                    continue
+
+    def _walk_zip_path(
+        zip_path: Path,
+        prefix: str,
+        depth: int,
+    ) -> Iterator[tuple[str, str, ArchiveLocator, bytes]]:
+        try:
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                yield from _walk_zip(zf, str(zip_path), (), prefix, depth)
+        except (zipfile.BadZipFile, NotImplementedError, RuntimeError):
+            # Fallback to 7z/tar for Deflate64 / LZMA / Zstd zips.
+            yield from _extract_and_walk_external(zip_path, prefix, depth)
+        except Exception as exc:
+            logger.warning("[BatchMidiArchive] Could not open zip %s: %s", zip_path, exc)
 
     if root.is_file():
+        fname = root.name
         ext = root.suffix.lower()
         root_str = str(root)
         if ext in MIDI_SUFFIXES:
-            yield root_str, root.name, ("file", root_str, ()), root.read_bytes()
-        elif include_zips and ext == ".zip":
-            with zipfile.ZipFile(root, "r") as zf:
-                yield from _walk_zip(zf, root_str, (), root_str, 0)
+            yield root_str, fname, ("file", root_str, ()), root.read_bytes()
+        elif include_archives and is_zip_filename(fname):
+            yield from _walk_zip_path(root, root_str, 0)
+        elif include_archives and is_archive_filename(fname):
+            yield from _extract_and_walk_external(root, root_str, 0)
         return
 
     stack = [str(root)]
@@ -212,12 +303,10 @@ def _iter_archive_midi_items(
                             yield full, fname, ("file", full, ()), raw
                         except OSError:
                             continue
-                    elif include_zips and ext == ".zip":
-                        try:
-                            with zipfile.ZipFile(full, "r") as zf:
-                                yield from _walk_zip(zf, full, (), full, 0)
-                        except Exception:
-                            continue
+                    elif include_archives and is_zip_filename(fname):
+                        yield from _walk_zip_path(Path(full), full, 0)
+                    elif include_archives and is_archive_filename(fname):
+                        yield from _extract_and_walk_external(Path(full), full, 0)
         except OSError:
             continue
 
@@ -447,7 +536,11 @@ def _parse_uncached_items_parallel(
         except Exception as exc:
             logger.warning("[BatchMidiArchive] Multiprocess parse unavailable (%s); falling back.", exc)
             for chunk in chunks:
-                remaining = [item for item in chunk if item[0] in seen_entries and "parsed" not in seen_entries[item[0]]]
+                remaining = [
+                    item
+                    for item in chunk
+                    if item[0] in seen_entries and "parsed" not in seen_entries[item[0]]
+                ]
                 if remaining:
                     _consume_results(_parse_midi_worker_chunk(remaining))
 
@@ -470,7 +563,7 @@ async def start_batch_midi_archive(
 ) -> dict[str, Any]:
     root = Path(archive_path.strip()).expanduser()
     if not root.exists():
-        raise FileNotFoundError(f"Archive folder or .zip not found: {archive_path}")
+        raise FileNotFoundError(f"Archive folder or file not found: {archive_path}")
 
     task_id = str(uuid.uuid4())
     initial = {
@@ -543,7 +636,7 @@ def _run_batch_midi_realign(task_id: str, reset_tracks: bool) -> None:
     task = tasks_db[task_id]
     updated_dirs: list[Path] = []
     try:
-        records = library.list_songs("")
+        records = library.list_index_rows()
         targets = [
             rec
             for rec in records
@@ -572,14 +665,17 @@ def _run_batch_midi_realign(task_id: str, reset_tracks: bool) -> None:
             if midi_file is None:
                 return "skipped", None, display_title
             pref_streams = None
-            if not reset_tracks:
-                sidecar = read_sidecar(song_dir)
-                midi_meta = sidecar.get("midi_karaoke")
-                if isinstance(midi_meta, dict):
+            sidecar = read_sidecar(song_dir)
+            midi_meta = sidecar.get("midi_karaoke")
+            source_name = midi_file.name
+            if isinstance(midi_meta, dict):
+                if midi_meta.get("source_filename"):
+                    source_name = str(midi_meta["source_filename"])
+                if not reset_tracks:
                     pref_streams = extract_saved_melody_streams(midi_meta)
             ingest_midi_karaoke_file(
                 midi_file.read_bytes(),
-                midi_file.name,
+                source_name,
                 target_song_dir=song_dir,
                 preferred_streams=pref_streams,
                 apply_aligned_melody=True,
@@ -674,6 +770,8 @@ def _run_batch_midi_archive(
     global _midi_preview_cache
     task = tasks_db[task_id]
     updated_dirs: list[Path] = []
+    staging_dirs: list[Path] = []
+    staging_owned_by_cache = False
     zip_cache = _ZipReaderCache()
     allowed_verdicts = {"MELODY", "POSSIBLE"} if include_possible else {"MELODY"}
     cache_key = (
@@ -707,6 +805,7 @@ def _run_batch_midi_archive(
         if cached_hit is not None:
             winners_by_song = cached_hit["winners_by_song"]
             standalone_list = cached_hit["standalone_list"]
+            staging_dirs = list(cached_hit.get("staging_dirs") or [])
             unique_count = int(cached_hit["unique_parsed"])
             dup_skipped = int(cached_hit["duplicates_skipped"])
             parse_errors = int(cached_hit["parse_errors"])
@@ -716,7 +815,7 @@ def _run_batch_midi_archive(
                 70,
             )
         else:
-            records = library.list_songs("")
+            records = library.list_index_rows()
             check_cancellation_and_update(
                 task_id,
                 f"Indexing {len(records):,} library songs & lyrics...",
@@ -728,13 +827,15 @@ def _run_batch_midi_archive(
             )
             known_artists: Counter[str] = lib_idx["known_artists"]
 
-            # Pass 1: Fast scan + blake2b deduplication (stores lightweight locators, not raw blobs).
+            # Pass 1: Fast scan + blake2b deduplication across folders, .zip, .rar, .7z & .tar.*
             seen_entries: dict[bytes, dict[str, Any]] = {}
             raw_by_digest: dict[bytes, bytes] = {}
             total_seen = 0
             dup_skipped = 0
 
-            for disp_path, fname, locator, raw in _iter_archive_midi_items(root, include_zips=True):
+            for disp_path, fname, locator, raw in _iter_archive_midi_items(
+                root, staging_dirs=staging_dirs, include_archives=True
+            ):
                 total_seen += 1
                 if total_seen % 400 == 0:
                     check_cancellation_and_update(
@@ -787,7 +888,7 @@ def _run_batch_midi_archive(
             )
             uncached_work.clear()
 
-            # Pass 3: Archive-wide + library-wide artist frequency orientation pass.
+            # Pass 3: Archive-wide artist frequency orientation pass (skips structured videoke tags & NNNNNN - Title - Artist).
             archive_side_counts: Counter[str] = Counter(known_artists)
             for item in seen_entries.values():
                 p = item.get("parsed")
@@ -796,13 +897,13 @@ def _run_batch_midi_archive(
                 a_key = norm_match_key(p.get("raw_artist") or "")
                 t_key = norm_match_key(p.get("raw_title") or "")
                 if a_key and a_key != "unknown artist":
-                    archive_side_counts[a_key] += 1
-                if t_key:
+                    archive_side_counts[a_key] += 2 if p.get("structured_meta") else 1
+                if t_key and not p.get("structured_meta"):
                     archive_side_counts[t_key] += 1
 
             for item in seen_entries.values():
                 p = item.get("parsed")
-                if not p:
+                if not p or p.get("structured_meta"):
                     continue
                 ra = str(p.get("raw_artist") or "")
                 rt = str(p.get("raw_title") or "")
@@ -897,15 +998,19 @@ def _run_batch_midi_archive(
 
         if dry_run:
             with _preview_lock:
+                if _midi_preview_cache is not None:
+                    _cleanup_staging_dirs(_midi_preview_cache.get("staging_dirs") or [])
                 _midi_preview_cache = {
                     "key": cache_key,
                     "created_at": time.monotonic(),
                     "winners_by_song": winners_by_song,
                     "standalone_list": standalone_list,
+                    "staging_dirs": list(staging_dirs),
                     "unique_parsed": unique_count,
                     "duplicates_skipped": dup_skipped,
                     "parse_errors": parse_errors,
                 }
+                staging_owned_by_cache = True
             proposals = [
                 {
                     "artist": w["record"]["artist"],
@@ -952,12 +1057,16 @@ def _run_batch_midi_archive(
         def _attach_one(w: dict[str, Any]) -> tuple[Path, str]:
             rec = w["record"]
             item = w["item"]
+            parsed = item["parsed"]
             song_dir = Path(rec["path"])
             raw = zip_cache.read(item["locator"])
             ingest_midi_karaoke_file(
                 raw,
                 item["filename"],
                 target_song_dir=song_dir,
+                karaoke_code_override=parsed.get("karaoke_code"),
+                karaoke_source_override=parsed.get("karaoke_source"),
+                language_override=parsed.get("language"),
                 apply_aligned_melody=True,
                 fill_missing_lyrics=True,
                 prefer_studio_ttml=True,
@@ -981,7 +1090,7 @@ def _run_batch_midi_archive(
                             logger.warning("[BatchMidiArchive] Failed attaching %s: %s", display_title, exc)
                             failed += 1
 
-                        if len(updated_dirs) >= 50:
+                        if len(updated_dirs) >= 100:
                             library.upsert_song_dirs_batch(updated_dirs)
                             updated_dirs.clear()
 
@@ -996,45 +1105,63 @@ def _run_batch_midi_archive(
                         fut.cancel()
                     raise
 
-        # Apply Phase 2: Standalone MIDI imports with batched SQLite upserts.
+        # Apply Phase 2: Parallel standalone MIDI imports with large batched SQLite upserts.
         if mode == "attach_and_import" and standalone_list:
-            for s in standalone_list:
-                processed += 1
+            def _import_standalone_one(s: dict[str, Any]) -> tuple[Path, str]:
                 item = s["item"]
                 parsed = item["parsed"]
-                if processed % 25 == 0 or processed == total_work:
-                    check_cancellation_and_update(
-                        task_id,
-                        f"Importing MIDI {processed:,}/{total_work:,}: {parsed['raw_title']}",
-                        75 + int(processed * 25 / max(1, total_work)),
-                    )
+                raw = zip_cache.read(item["locator"])
+                res = ingest_midi_karaoke_file(
+                    raw,
+                    item["filename"],
+                    target_song_dir=None,
+                    output_root=midi_root,
+                    artist_override=parsed["raw_artist"],
+                    title_override=parsed["raw_title"],
+                    karaoke_code_override=parsed.get("karaoke_code"),
+                    karaoke_source_override=parsed.get("karaoke_source"),
+                    language_override=parsed.get("language"),
+                    apply_aligned_melody=True,
+                    fill_missing_lyrics=True,
+                )
+                return Path(res["song_dir"]), str(parsed["raw_title"])
+
+            standalone_workers = max(1, min(6, (os.cpu_count() or 2)))
+            with ThreadPoolExecutor(max_workers=standalone_workers) as pool:
+                futures = {pool.submit(_import_standalone_one, s): s for s in standalone_list}
                 try:
-                    raw = zip_cache.read(item["locator"])
-                    res = ingest_midi_karaoke_file(
-                        raw,
-                        item["filename"],
-                        target_song_dir=None,
-                        output_root=midi_root,
-                        artist_override=parsed["raw_artist"],
-                        title_override=parsed["raw_title"],
-                        apply_aligned_melody=True,
-                        fill_missing_lyrics=True,
-                    )
-                    updated_dirs.append(Path(res["song_dir"]))
-                    standalone_imported += 1
-                    if len(updated_dirs) >= 200:
-                        library.upsert_song_dirs_batch(updated_dirs)
-                        updated_dirs.clear()
+                    for fut in as_completed(futures):
+                        s = futures[fut]
+                        item = s["item"]
+                        processed += 1
+                        try:
+                            s_dir, title_label = fut.result()
+                            updated_dirs.append(s_dir)
+                            standalone_imported += 1
+                        except Exception as exc:
+                            title_label = item["filename"]
+                            logger.warning("[BatchMidiArchive] Failed standalone %s: %s", item["filename"], exc)
+                            failed += 1
+
+                        if len(updated_dirs) >= STANDALONE_UPSERT_BATCH_SIZE:
+                            library.upsert_song_dirs_batch(updated_dirs)
+                            updated_dirs.clear()
+
+                        task.update({
+                            "processed": processed,
+                            "standalone_imported": standalone_imported,
+                            "failed": failed,
+                        })
+                        if processed % 25 == 0 or processed == total_work:
+                            check_cancellation_and_update(
+                                task_id,
+                                f"Importing MIDI {processed:,}/{total_work:,}: {title_label}",
+                                75 + int(processed * 25 / max(1, total_work)),
+                            )
                 except TaskCancelledException:
+                    for fut in futures:
+                        fut.cancel()
                     raise
-                except Exception as exc:
-                    logger.warning("[BatchMidiArchive] Failed standalone %s: %s", item["filename"], exc)
-                    failed += 1
-                task.update({
-                    "processed": processed,
-                    "standalone_imported": standalone_imported,
-                    "failed": failed,
-                })
 
         if updated_dirs:
             library.upsert_song_dirs_batch(updated_dirs)
@@ -1063,4 +1190,6 @@ def _run_batch_midi_archive(
         task.update({"status": "failed", "step": "Error.", "error": str(exc)})
     finally:
         zip_cache.close()
+        if not staging_owned_by_cache:
+            _cleanup_staging_dirs(staging_dirs)
         clear_task_control(task_id)

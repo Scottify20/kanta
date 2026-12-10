@@ -3,7 +3,7 @@
     <img
       class="cover-image"
       [src]="src"
-      [alt]="'Album cover for ' + item().raw_album"
+      [alt]="'Album cover for ' + displayAlbum()"
       loading="lazy"
       decoding="async"
     />
@@ -30,41 +30,33 @@
 
 <div class="track-info">
   <div class="track-title-row">
-    <strong>{{ item().raw_title }}</strong>
+    <strong>{{ displayTitle() }}</strong>
     @if (pipelineBadge(); as badge) {
-      <span class="stage-chip" [class]="'tone-' + badge.tone">
+      <span
+        class="stage-chip"
+        [class]="'tone-' + badge.tone"
+        [appTooltip]="processingLog()?.tooltip ?? badge.label"
+      >
         @if (badge.pulsing) {
           <span class="stage-dot" aria-hidden="true"></span>
         }
         <span>{{ badge.label }}</span>
       </span>
     } @else {
-      @if (isMidiOnly()) {
-        <span class="lyrics-chip midi-only" appTooltip="Playable MIDI Karaoke track">MIDI</span>
-      } @else if (isHybridMidi()) {
-        <span
-          class="lyrics-chip midi-hybrid"
-          appTooltip="Includes both Original Audio and Karaoke MIDI"
-        >
-          MIDI+
+      @for (chip of chips(); track chip.id) {
+        <span [class]="'kanta-chip is-sm tone-' + chip.tone" [appTooltip]="chip.tooltip">
+          {{ chip.label }}
         </span>
-      }
-      @if (lyricsLevelLabel(); as label) {
-        <span class="lyrics-chip" [class]="'level-' + lyricsLevel()">
-          {{ label }}
-        </span>
-      }
-      @if (isDuet()) {
-        <span class="lyrics-chip duet">Duet</span>
       }
     }
   </div>
 
-  <small>{{ subtitle() }}</small>
-
-  @if (telemetryLine(); as detail) {
-    <small class="telemetry-line" [title]="detail">{{ detail }}</small>
-  }
+  <div class="subtitle-row">
+    <small class="subtitle-text">{{ subtitle() }}</small>
+    @if (statusMetric(); as metric) {
+      <span class="status-metric">{{ metric }}</span>
+    }
+  </div>
 
   @if (variant() === 'processing' && showProgressOverlay()) {
     <div
@@ -79,6 +71,15 @@
         class="row-progress-fill"
         [style.width.%]="isIndeterminateProgress() ? 38 : progressPercent()"
       ></span>
+    </div>
+  }
+
+  @if (processingLog(); as log) {
+    <div class="telemetry-row" [appTooltip]="log.tooltip">
+      <small class="telemetry-msg">{{ log.message }}</small>
+      @if (log.metrics) {
+        <span class="telemetry-metrics">{{ log.metrics }}</span>
+      }
     </div>
   }
 </div>

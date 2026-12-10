@@ -17,6 +17,7 @@ VALID_VOICE_TYPES = {
     "Soprano",
     "Uncalibrated",
 }
+VALID_VOICE_CHARACTERS = {"auto", "male", "neutral", "female"}
 MAX_AVATAR_LEN = 3_000_000  # ~2.2 MB base64 data URL ceiling
 
 _lock = threading.RLock()
@@ -68,6 +69,9 @@ def sanitize_profile(raw: Any) -> dict[str, Any]:
     if voice_type not in VALID_VOICE_TYPES:
         voice_type = "Uncalibrated"
 
+    raw_character = str(raw.get("voiceCharacter") or "auto").strip().lower()
+    voice_character = raw_character if raw_character in VALID_VOICE_CHARACTERS else "auto"
+
     initials = str(raw.get("initials") or "").strip()[:4] or _initials(name)
 
     return {
@@ -77,6 +81,7 @@ def sanitize_profile(raw: Any) -> dict[str, Any]:
         "avatar": avatar,
         "accentColor": accent,
         "voiceType": voice_type,
+        "voiceCharacter": voice_character,
         "minHz": _clean_nullable_float(raw.get("minHz")),
         "maxHz": _clean_nullable_float(raw.get("maxHz")),
         "minNote": _clean_nullable_str(raw.get("minNote"), 12),

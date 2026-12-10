@@ -26,6 +26,9 @@ const LEAVE_MS = 155;
 const HOVER_SWITCH_DELAY_MS = 45;
 const HOVER_CLOSE_DELAY_MS = 190;
 const HOVER_CLICK_GUARD_MS = 320;
+const FOCUSABLE_SELECTOR =
+  'button:not(:disabled), a[href], input:not(:disabled):not([type="hidden"]), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
+
 export type PopupAlign = 'auto' | 'start' | 'center' | 'end';
 
 interface ActiveHoverGroupState {
@@ -129,8 +132,10 @@ export class PopupHoverGroupService {
     if (!this.activeState) return;
     this.draggingInside = true;
     this.clearCloseTimer();
-    window.addEventListener('pointerup', this.onWindowPointerUp, { once: true });
-    window.addEventListener('pointercancel', this.onWindowPointerUp, { once: true });
+    this.ngZone.runOutsideAngular(() => {
+      window.addEventListener('pointerup', this.onWindowPointerUp, { once: true });
+      window.addEventListener('pointercancel', this.onWindowPointerUp, { once: true });
+    });
   }
 
   checkAfterFocusOut(): void {
@@ -273,11 +278,14 @@ export class PopupPanel {
 
   private overlayRef: OverlayRef | null = null;
   private positionSub: Subscription | null = null;
-  private contentObserver: ResizeObserver | null = null;
+  private resizeObserver: ResizeObserver | null = null;
   private repositionFrame: number | null = null;
   private leaveTimer: ReturnType<typeof setTimeout> | null = null;
   private hoverSwitchTimer: ReturnType<typeof setTimeout> | null = null;
   private openedByHoverAt = 0;
+  private openedViaKeyboard = false;
+  private openedByHover = false;
+  private previousFocus: HTMLElement | null = null;
   private customAnchor: HTMLElement | { x: number; y: number } | null = null;
 
   constructor() {
@@ -300,6 +308,20 @@ export class PopupPanel {
     return performance.now() - this.openedByHoverAt < HOVER_CLICK_GUARD_MS;
   }
 
+  /** Re-syncs overlay coordinates immediately (useful after FLIP or sibling layout transitions). */
+  reposition(): void {
+    if (!this.overlayRef?.hasAttached() || this.leaving()) return;
+    if (this.repositionFrame !== null) return;
+    this.ngZone.runOutsideAngular(() => {
+      this.repositionFrame = requestAnimationFrame(() => {
+        this.repositionFrame = null;
+        if (this.overlayRef?.hasAttached() && !this.leaving()) {
+          this.overlayRef.updatePosition();
+        }
+      });
+    });
+  }
+
   onTriggerPointerEnter(event: PointerEvent): void {
     const hg = this.hoverGroup();
     if (!hg || event.pointerType === 'touch' || !this.hoverGroups.isArmed(hg)) return;
@@ -314,6 +336,8 @@ export class PopupPanel {
       this.hoverSwitchTimer = null;
       if (!this.hoverGroups.isArmed(hg)) return;
       this.customAnchor = null;
+      this.openedViaKeyboard = false;
+      this.openedByHover = true;
       this.openedByHoverAt = performance.now();
       this.armHoverGroup();
       this.popupState.open(this.group(), this.popupId());
@@ -333,6 +357,8 @@ export class PopupPanel {
     this.hoverSwitchTimer = setTimeout(() => {
       this.hoverSwitchTimer = null;
       if (!this.hoverGroups.isArmed(hg) || !anchor.isConnected) return;
+      this.openedViaKeyboard = false;
+      this.openedByHover = true;
       this.openedByHoverAt = performance.now();
       this.openAnchoredTo(anchor, { armHoverGroup: true });
     }, HOVER_SWITCH_DELAY_MS);
@@ -358,6 +384,87 @@ export class PopupPanel {
     this.hoverGroups.checkAfterFocusOut();
   }
 
+  onPanelKeydown(event: KeyboardEvent): void {
+    if (!this.isOpen() || this.leaving()) return;
+
+    if (event.key === 'Escape') {
+      if (this.hasNestedSubmenuOrDropdown()) return;
+      event.preventDefault();
+      event.stopPropagation();
+      this.close(true);
+      return;
+    }
+
+    if (event.key === 'Tab') {
+      const focusables = this.getFocusableElements();
+      if (!focusables.length) return;
+      event.preventDefault();
+      event.stopPropagation();
+
+      const active = document.activeElement as HTMLElement | null;
+      const idx = active ? focusables.indexOf(active) : -1;
+      const nextIdx =
+        idx === -1
+          ? event.shiftKey
+            ? focusables.length - 1
+            : 0
+          : (idx + (event.shiftKey ? -1 : 1) + focusables.length) % focusables.length;
+      const target = focusables[nextIdx];
+      target.focus({ preventScroll: true });
+      target.scrollIntoView({ block: 'nearest' });
+      return;
+    }
+
+    if (
+      event.key === 'ArrowDown' ||
+      event.key === 'ArrowUp' ||
+      event.key === 'Home' ||
+      event.key === 'End'
+    ) {
+      const active = document.activeElement as HTMLElement | null;
+      if (active?.closest('input, textarea, select')) return;
+
+      const menuItems = this.getMenuItems();
+      if (!menuItems.length) return;
+      event.preventDefault();
+      event.stopPropagation();
+
+      const idx = active ? menuItems.indexOf(active) : -1;
+      let target: HTMLElement;
+      if (event.key === 'Home') {
+        target = menuItems[0];
+      } else if (event.key === 'End') {
+        target = menuItems[menuItems.length - 1];
+      } else if (event.key === 'ArrowDown') {
+        target = menuItems[idx === -1 ? 0 : (idx + 1) % menuItems.length];
+      } else {
+        target =
+          menuItems[
+            idx === -1 ? menuItems.length - 1 : (idx - 1 + menuItems.length) % menuItems.length
+          ];
+      }
+      target.focus({ preventScroll: true });
+      target.scrollIntoView({ block: 'nearest' });
+    }
+  }
+
+  @HostListener('keydown', ['$event'])
+  onHostKeydown(event: KeyboardEvent): void {
+    if (!this.isOpen() || this.leaving()) return;
+    if (event.key === 'Tab' || event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      const focusables = this.getFocusableElements();
+      if (!focusables.length) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const target =
+        event.shiftKey || event.key === 'ArrowUp'
+          ? focusables[focusables.length - 1]
+          : focusables[0];
+      target.focus({ preventScroll: true });
+      target.scrollIntoView({ block: 'nearest' });
+    }
+  }
+
   @HostListener('click', ['$event'])
   onHostClick(event: MouseEvent): void {
     event.stopPropagation();
@@ -365,6 +472,8 @@ export class PopupPanel {
     if (target instanceof Element && target.closest('[popup-trigger]')) {
       this.cancelPendingHoverOpen();
       this.customAnchor = null;
+      this.openedViaKeyboard = event.detail === 0;
+      this.openedByHover = false;
       const hg = this.hoverGroup();
 
       if (this.isOpen()) {
@@ -383,6 +492,8 @@ export class PopupPanel {
   openAnchoredTo(element: HTMLElement, options?: { armHoverGroup?: boolean }): void {
     this.cancelPendingHoverOpen();
     this.customAnchor = element;
+    this.openedViaKeyboard = false;
+    this.openedByHover = Boolean(options?.armHoverGroup);
     const alreadyOpen = this.isOpen();
     const hg = this.hoverGroup();
     if (hg && options?.armHoverGroup) {
@@ -399,15 +510,16 @@ export class PopupPanel {
   openAt(event: MouseEvent): void {
     event.preventDefault();
     this.cancelPendingHoverOpen();
+    this.openedViaKeyboard = event.detail === 0 && event.type !== 'contextmenu';
+    this.openedByHover = false;
     const buttonTarget =
       event.type !== 'contextmenu' && event.target instanceof Element
         ? event.target.closest<HTMLElement>('button, [role="button"]')
         : null;
 
-    this.customAnchor =
-      buttonTarget?.isConnected
-        ? buttonTarget
-        : { x: event.clientX, y: event.clientY };
+    this.customAnchor = buttonTarget?.isConnected
+      ? buttonTarget
+      : { x: event.clientX, y: event.clientY };
 
     const alreadyOpen = this.isOpen();
     this.popupState.closeAll();
@@ -415,11 +527,26 @@ export class PopupPanel {
     if (alreadyOpen) this.attach();
   }
 
-  close(): void {
+  close(restoreFocus = false): void {
     this.cancelPendingHoverOpen();
+    const wasInsideOverlay = Boolean(
+      this.overlayRef?.overlayElement.contains(document.activeElement),
+    );
     const hg = this.hoverGroup();
     if (hg) this.hoverGroups.notifyClosed(hg, this.popupId());
     this.popupState.close(this.group(), this.popupId());
+
+    if (restoreFocus && wasInsideOverlay) {
+      const returnTarget =
+        this.host.nativeElement.querySelector<HTMLElement>('[popup-trigger]') ??
+        (this.customAnchor instanceof HTMLElement && this.customAnchor.isConnected
+          ? this.customAnchor
+          : null) ??
+        (this.previousFocus?.isConnected ? this.previousFocus : null);
+      if (returnTarget) {
+        requestAnimationFrame(() => returnTarget.focus({ preventScroll: true }));
+      }
+    }
   }
 
   onContentClick(event: MouseEvent): void {
@@ -428,7 +555,7 @@ export class PopupPanel {
     if (!(target instanceof Element)) return;
 
     if (target.closest('[popup-close]')) {
-      this.close();
+      this.close(event.detail === 0);
       return;
     }
 
@@ -437,12 +564,13 @@ export class PopupPanel {
       target.closest('button,[role="menuitem"]') &&
       !target.closest('[data-keep-open]')
     ) {
-      this.close();
+      this.close(event.detail === 0);
     }
   }
 
   @HostListener('document:click', ['$event'])
   onOutsideClick(event: MouseEvent): void {
+    if (!this.isOpen()) return;
     const target = event.target as Node;
     const inSubmenu = target instanceof Element && !!target.closest('.kanta-submenu-pane');
     const inCustomAnchor =
@@ -453,13 +581,62 @@ export class PopupPanel {
       !inSubmenu &&
       !inCustomAnchor
     ) {
-      this.close();
+      this.close(false);
     }
   }
 
-  @HostListener('document:keydown.escape')
-  onEscape(): void {
-    this.close();
+  @HostListener('document:keydown.escape', ['$event'])
+  onEscape(event: Event): void {
+    if (!this.isOpen() || this.leaving()) return;
+    if (this.hasNestedSubmenuOrDropdown()) return;
+    event.preventDefault();
+    event.stopPropagation();
+    this.close(true);
+  }
+
+  private hasNestedSubmenuOrDropdown(): boolean {
+    return Boolean(
+      document.querySelector(
+        '.kanta-submenu-pane .submenu-flyout:not(.is-leaving), .kanta-dropdown-overlay',
+      ),
+    );
+  }
+
+  private getPanelContentEl(): HTMLElement | null {
+    return this.overlayRef?.overlayElement.querySelector<HTMLElement>('.popup-content') ?? null;
+  }
+
+  private getFocusableElements(): HTMLElement[] {
+    const content = this.getPanelContentEl();
+    if (!content || !content.isConnected) return [];
+    return Array.from(content.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+      (el) => el.getClientRects().length > 0 && !el.closest('[inert]'),
+    );
+  }
+
+  private getMenuItems(): HTMLElement[] {
+    const content = this.getPanelContentEl();
+    if (!content || !content.isConnected) return [];
+    return Array.from(
+      content.querySelectorAll<HTMLElement>(
+        '[role="menuitem"]:not(:disabled), button.back:not(:disabled)',
+      ),
+    ).filter((el) => el.getClientRects().length > 0 && !el.closest('[inert]'));
+  }
+
+  private focusOnOpen(): void {
+    if (!this.isOpen() || this.leaving() || this.openedByHover) return;
+    const content = this.getPanelContentEl();
+    if (!content || !content.isConnected) return;
+
+    if (this.openedViaKeyboard) {
+      const first = this.getFocusableElements()[0];
+      if (first) {
+        first.focus({ preventScroll: true });
+        return;
+      }
+    }
+    content.focus({ preventScroll: true });
   }
 
   private armHoverGroup(): void {
@@ -468,7 +645,7 @@ export class PopupPanel {
     this.hoverGroups.arm(
       hg,
       this.popupId(),
-      () => this.overlayRef?.overlayElement.querySelector<HTMLElement>('.popup-content') ?? null,
+      () => this.getPanelContentEl(),
       () => this.popupState.close(this.group(), this.popupId()),
     );
   }
@@ -529,10 +706,22 @@ export class PopupPanel {
     }
     this.leaving.set(false);
 
+    if (
+      document.activeElement instanceof HTMLElement &&
+      !this.overlayRef?.overlayElement.contains(document.activeElement)
+    ) {
+      this.previousFocus = document.activeElement;
+    }
+
     const isPoint = this.customAnchor !== null && !(this.customAnchor instanceof HTMLElement);
     const defaultAnchor =
       this.host.nativeElement.querySelector<HTMLElement>('.popup-anchor') ?? this.host.nativeElement;
-    const anchorTarget = this.customAnchor ?? defaultAnchor;
+    const anchorTarget =
+      this.customAnchor instanceof HTMLElement && this.customAnchor.isConnected
+        ? this.customAnchor
+        : isPoint
+          ? this.customAnchor!
+          : defaultAnchor;
     const positions = isPoint
       ? this.buildCursorPositions()
       : this.buildTriggerPositions(anchorTarget as HTMLElement);
@@ -566,31 +755,31 @@ export class PopupPanel {
     } else {
       this.overlayRef.updatePosition();
     }
-    this.observeContentSize();
+    this.observeGeometry(anchorTarget instanceof HTMLElement ? anchorTarget : null);
+    requestAnimationFrame(() => this.focusOnOpen());
   }
 
-  private observeContentSize(): void {
-    this.stopObservingContentSize();
+  /** Tracks overlay, anchor, and anchor parent sizes so shifting/resizing triggers never cause drift. */
+  private observeGeometry(anchorEl: HTMLElement | null): void {
+    this.stopObservingGeometry();
     const overlayEl = this.overlayRef?.overlayElement;
     if (!overlayEl || typeof ResizeObserver === 'undefined') return;
 
     this.ngZone.runOutsideAngular(() => {
-      this.contentObserver = new ResizeObserver(() => {
-        if (this.repositionFrame !== null) return;
-        this.repositionFrame = requestAnimationFrame(() => {
-          this.repositionFrame = null;
-          if (this.overlayRef?.hasAttached() && !this.leaving()) {
-            this.overlayRef.updatePosition();
-          }
-        });
-      });
-      this.contentObserver.observe(overlayEl);
+      this.resizeObserver = new ResizeObserver(() => this.reposition());
+      this.resizeObserver.observe(overlayEl);
+      if (anchorEl?.isConnected) {
+        this.resizeObserver.observe(anchorEl);
+        if (anchorEl.parentElement?.isConnected) {
+          this.resizeObserver.observe(anchorEl.parentElement);
+        }
+      }
     });
   }
 
-  private stopObservingContentSize(): void {
-    this.contentObserver?.disconnect();
-    this.contentObserver = null;
+  private stopObservingGeometry(): void {
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
     if (this.repositionFrame !== null) {
       cancelAnimationFrame(this.repositionFrame);
       this.repositionFrame = null;
@@ -598,7 +787,7 @@ export class PopupPanel {
   }
 
   private detach(): void {
-    this.stopObservingContentSize();
+    this.stopObservingGeometry();
     if (!this.overlayRef?.hasAttached() || this.leaveTimer) {
       return;
     }
@@ -614,7 +803,7 @@ export class PopupPanel {
     this.cancelPendingHoverOpen();
     const hg = this.hoverGroup();
     if (hg) this.hoverGroups.notifyClosed(hg, this.popupId());
-    this.stopObservingContentSize();
+    this.stopObservingGeometry();
     this.positionSub?.unsubscribe();
     this.positionSub = null;
     if (this.leaveTimer) {

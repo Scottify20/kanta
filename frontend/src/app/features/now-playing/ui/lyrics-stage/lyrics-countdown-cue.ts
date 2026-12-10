@@ -31,6 +31,7 @@ const CUE_FALLBACK_WIDTH_PX = 96;
 const CUE_MIN_ARM_SEC = 1.0;
 const CLOCK_SNAP_THRESHOLD_SEC = 0.28;
 const CLOCK_PULL_GAIN = 0.18;
+const YIELD_RECHECK_INTERVAL_MS = 250;
 
 function measureAnchorOffsetInLine(
   lineEl: HTMLElement,
@@ -179,6 +180,7 @@ export class LyricsCountdownCue {
   readonly active = input(true);
   readonly playing = input(false);
   readonly currentTime = input(0);
+  readonly offsetMs = input<number | null>(null);
   readonly prePlayClock = input<PrePlayClock | null>(null);
   readonly tempo = input(1);
   readonly songKey = input('');
@@ -192,6 +194,8 @@ export class LyricsCountdownCue {
   private attachedLineEl: HTMLElement | null = null;
   private anchorOffset = { left: 0, centerY: 0, cueWidth: CUE_FALLBACK_WIDTH_PX };
   private yieldedInstrumentals = new Set<HTMLElement>();
+  private lastYieldedForLineEl: HTMLElement | null = null;
+  private lastYieldCheckPerfMs = 0;
   private lastCueColor = '';
   private cueVisible = false;
 
@@ -219,13 +223,15 @@ export class LyricsCountdownCue {
       }
     });
 
-    // Self-contained on-demand RAF driver: 0% CPU outside the ~3.6s cue window.
+    // Self-contained on-demand RAF driver: 0% CPU outside the ~3.6s cue window or while paused.
     effect(() => {
       const active = this.active();
       const playing = this.playing();
       const prePlay = this.prePlayClock();
+      const prePlayRunning = !!prePlay && !prePlay.pausedAtPerfMs;
       const targets = this.targets();
       this.currentTime();
+      this.offsetMs();
       this.colors.colors();
       this.colors.mode();
 
@@ -235,7 +241,7 @@ export class LyricsCountdownCue {
         return;
       }
 
-      if (this.cueRafId !== null && (playing || prePlay)) {
+      if (this.cueRafId !== null && (playing || prePlayRunning)) {
         return;
       }
 
@@ -251,7 +257,7 @@ export class LyricsCountdownCue {
 
       this.ngZone.runOutsideAngular(() => this.renderFrame(nowPerf));
 
-      if (playing || prePlay) {
+      if (playing || prePlayRunning) {
         this.startCueLoop();
       } else {
         this.stopCueLoop();
@@ -266,6 +272,11 @@ export class LyricsCountdownCue {
     this.lastRenderSec = -1;
     this.resetSmoothClock();
     this.hideCue();
+  }
+
+  private isPrePlayRunning(): boolean {
+    const prePlay = this.prePlayClock();
+    return !!prePlay && !prePlay.pausedAtPerfMs;
   }
 
   private resetSmoothClock(): void {
@@ -286,9 +297,11 @@ export class LyricsCountdownCue {
     const prePlay = this.prePlayClock();
     if (prePlay) {
       this.resetSmoothClock();
+      const effectiveNow =
+        typeof prePlay.pausedAtPerfMs === 'number' ? prePlay.pausedAtPerfMs : nowPerfMs;
       const remainingRealSec = Math.max(
         0,
-        (prePlay.startPerfMs + prePlay.delayMs - nowPerfMs) / 1000,
+        (prePlay.startPerfMs + prePlay.delayMs - effectiveNow) / 1000,
       );
       return prePlay.baseLyricSec - remainingRealSec * (prePlay.tempo || 1);
     }
@@ -298,10 +311,8 @@ export class LyricsCountdownCue {
       return this.currentTime();
     }
 
-    const rawLyricSec = Math.max(
-      0,
-      this.audioPlayer.getLiveCurrentTime() - this.lyricsService.offsetMs() / 1000,
-    );
+    const activeOffsetMs = this.offsetMs() ?? this.lyricsService.offsetMs();
+    const rawLyricSec = Math.max(0, this.audioPlayer.getLiveCurrentTime() - activeOffsetMs / 1000);
     const rate = this.tempo() || 1;
 
     if (this.smoothClock.sec < 0) {
@@ -330,7 +341,10 @@ export class LyricsCountdownCue {
       const tick = (nowMs: number): void => {
         this.cueRafId = null;
         const keepRunning = this.renderFrame(nowMs);
-        if (keepRunning && (this.playing() || this.prePlayClock() || this.audioPlayer.transitioning())) {
+        if (
+          keepRunning &&
+          (this.playing() || this.isPrePlayRunning() || this.audioPlayer.transitioning())
+        ) {
           this.cueRafId = requestAnimationFrame(tick);
         }
       };
@@ -430,7 +444,6 @@ export class LyricsCountdownCue {
       return false;
     }
 
-    // Only arm a cue when entered with >= 1.0s left; prevents pre-filled flashes on direct click/seek.
     if (this.armedTarget !== target) {
       if (remainingSec < CUE_MIN_ARM_SEC) {
         this.hideCue();
@@ -457,7 +470,14 @@ export class LyricsCountdownCue {
     }
 
     this.attachToLine(lineEl, cue);
-    this.yieldInstrumentalForLine(lyricsEl, lineEl);
+    if (
+      lineEl !== this.lastYieldedForLineEl ||
+      nowPerfMs - this.lastYieldCheckPerfMs >= YIELD_RECHECK_INTERVAL_MS
+    ) {
+      this.lastYieldedForLineEl = lineEl;
+      this.lastYieldCheckPerfMs = nowPerfMs;
+      this.yieldInstrumentalForLine(lyricsEl, lineEl);
+    }
 
     let baseOpacity = 1;
     let driftX = 0;
@@ -471,7 +491,7 @@ export class LyricsCountdownCue {
       driftX = p * 9;
     }
 
-    if (!this.playing() && !this.prePlayClock() && !this.audioPlayer.transitioning()) {
+    if (!this.playing() && !this.isPrePlayRunning() && !this.audioPlayer.transitioning()) {
       baseOpacity *= 0.45;
     }
 
@@ -595,6 +615,8 @@ export class LyricsCountdownCue {
   }
 
   private clearYieldedInstrumentals(): void {
+    this.lastYieldedForLineEl = null;
+    this.lastYieldCheckPerfMs = 0;
     if (!this.yieldedInstrumentals.size) return;
     for (const el of this.yieldedInstrumentals) {
       el.classList.remove('kanta-cue-yield');

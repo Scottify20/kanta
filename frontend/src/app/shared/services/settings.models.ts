@@ -7,8 +7,13 @@ export type SeparationQuality = 'fast' | 'balanced' | 'studio';
 export type AnnouncementIntroMode = 'smart' | 'immediate' | 'wait';
 
 export interface UiDefaults {
+  ui_scale?: number;
+  reduced_glass?: boolean;
+  shortcuts?: Record<string, string>;
   lyrics_color_mode?: 'white' | 'automatic' | 'custom' | 'singer';
   lyrics_custom_colors?: [string, string];
+  lyrics_color_strategy?: 'prominent' | 'focal' | 'vibrant';
+  lyrics_accent_count?: 2 | 3 | 4;
   lyrics_scale?: number;
   mini_lyrics_scale?: number;
   lyrics_display_mode?: 'original' | 'transliteration';
@@ -18,6 +23,16 @@ export interface UiDefaults {
   replaygain_enabled?: boolean;
   replaygain_mode?: 'track' | 'album';
   volume_boost_db?: number;
+  vocal_pocket_depth?: number;
+  vocal_pocket_dynamic?: boolean;
+  vocal_timbre_mode?: 'match' | 'original' | 'deeper' | 'brighter' | 'custom';
+  vocal_formant_semitones?: number;
+  midi_auto_level_enabled?: boolean;
+  midi_gain_trim_db?: number;
+  midi_reverb_gain?: number;
+  midi_chorus_gain?: number;
+  auto_reflow_midi_lyrics?: boolean;
+  auto_fetch_missing_metadata?: boolean;
   announcement_enabled?: boolean;
   announcement_duration_ms?: number;
   announcement_intro_mode?: AnnouncementIntroMode;
@@ -144,6 +159,7 @@ export interface AppSettings {
   keep_original: boolean;
   artist_delimiters: string[];
   genre_delimiters: string[];
+  protected_names?: string[];
   developer_mode?: boolean;
   google_translate_configured?: boolean;
   ui?: UiDefaults;
@@ -238,6 +254,7 @@ export type SettingsPatchPayload = Partial<
     | 'keep_original'
     | 'artist_delimiters'
     | 'genre_delimiters'
+    | 'protected_names'
     | 'ui'
   >
 >;

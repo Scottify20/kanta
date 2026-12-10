@@ -4,6 +4,7 @@ import {
   Component,
   DestroyRef,
   ElementRef,
+  NgZone,
   OnInit,
   computed,
   effect,
@@ -25,6 +26,7 @@ import {
   LucidePause,
   LucidePin,
   LucidePlay,
+  LucideRefreshCw,
   LucideTrash2,
 } from '@lucide/angular';
 
@@ -70,6 +72,7 @@ const REMOTE_OPEN_GRACE_MS = 1500;
     LucidePin,
     LucidePlay,
     LucidePause,
+    LucideRefreshCw,
   ],
   templateUrl: './queue-sheet.html',
   styleUrl: './queue-sheet.scss',
@@ -96,6 +99,7 @@ export class QueueSheet implements OnInit, AfterViewInit {
   private readonly library = inject(LibraryService);
   private readonly toast = inject(ToastService);
   private readonly scrollbar = inject(OverlayScrollbarService);
+  private readonly ngZone = inject(NgZone);
   private readonly destroyRef = inject(DestroyRef);
   protected readonly layout = inject(LayoutService);
   protected readonly party = inject(PartySessionService);
@@ -108,6 +112,7 @@ export class QueueSheet implements OnInit, AfterViewInit {
   private leaveTimer: ReturnType<typeof setTimeout> | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private measureFrame: number | null = null;
+  private readyFrame: number | null = null;
   private pointerEnteredSinceOpen = false;
   private openedAtMs = 0;
 
@@ -224,8 +229,10 @@ export class QueueSheet implements OnInit, AfterViewInit {
         this.scheduleLeaveClose(LEAVE_CLOSE_DELAY_MS);
       };
 
-      document.addEventListener('pointermove', onPointerMove, { passive: true });
-      document.documentElement.addEventListener('mouseleave', onWindowLeave);
+      this.ngZone.runOutsideAngular(() => {
+        document.addEventListener('pointermove', onPointerMove, { passive: true });
+        document.documentElement.addEventListener('mouseleave', onWindowLeave);
+      });
 
       onCleanup(() => {
         document.removeEventListener('pointermove', onPointerMove);
@@ -239,6 +246,7 @@ export class QueueSheet implements OnInit, AfterViewInit {
       if (this.reorderLockTimer) clearTimeout(this.reorderLockTimer);
       this.resizeObserver?.disconnect();
       if (this.measureFrame !== null) cancelAnimationFrame(this.measureFrame);
+      if (this.readyFrame !== null) cancelAnimationFrame(this.readyFrame);
     });
   }
 
@@ -289,8 +297,10 @@ export class QueueSheet implements OnInit, AfterViewInit {
   ngAfterViewInit(): void {
     const container = this.tabsEl()?.nativeElement;
     if (container && typeof ResizeObserver !== 'undefined') {
-      this.resizeObserver = new ResizeObserver(() => this.measureIndicator(false));
-      this.resizeObserver.observe(container);
+      this.ngZone.runOutsideAngular(() => {
+        this.resizeObserver = new ResizeObserver(() => this.scheduleIndicatorMeasure());
+        this.resizeObserver.observe(container);
+      });
     }
     this.measureIndicator(true);
   }
@@ -356,7 +366,12 @@ export class QueueSheet implements OnInit, AfterViewInit {
 
   clearQueue(priority: 1 | 2): void {
     if (priority === 1) {
+      this.importer.cancelAllUploads(1);
       this.karaokeItems.set([]);
+      this.karaokeSection()?.clearSelection();
+    } else {
+      this.importer.cancelAllUploads();
+      this.processingSection()?.clearSelection();
     }
     this.queueService.clearQueue(priority).subscribe({
       error: (error: unknown) => {
@@ -410,7 +425,10 @@ export class QueueSheet implements OnInit, AfterViewInit {
   }
 
   remove(item: QueueItem, queue: 'karaoke' | 'processing'): void {
-    if (item.task_id.startsWith(UPLOAD_TASK_PREFIX)) return;
+    if (item.task_id.startsWith(UPLOAD_TASK_PREFIX)) {
+      this.importer.cancelUpload(item.task_id);
+      return;
+    }
     if (queue === 'karaoke') {
       this.karaokeItems.update((items) => items.filter((i) => i.task_id !== item.task_id));
       this.queueService.removeKaraokeTrack(item.task_id).subscribe();
@@ -482,14 +500,22 @@ export class QueueSheet implements OnInit, AfterViewInit {
     if (this.leaveTimer) return;
     this.leaveTimer = setTimeout(() => {
       this.leaveTimer = null;
-      if (this.pinned() || this.layout.dragActive() || this.hasBlockingInteraction()) return;
-      this.focusInside.set(false);
-      const shell = this.shellEl()?.nativeElement;
-      const active = document.activeElement as HTMLElement | null;
-      if (shell && active && shell.contains(active)) {
-        active.blur();
+      if (
+        untracked(() => this.pinned()) ||
+        untracked(() => this.layout.dragActive()) ||
+        this.hasBlockingInteraction()
+      ) {
+        return;
       }
-      this.layout.setQueueHovered(false);
+      this.ngZone.run(() => {
+        this.focusInside.set(false);
+        const shell = this.shellEl()?.nativeElement;
+        const active = document.activeElement as HTMLElement | null;
+        if (shell && active && shell.contains(active)) {
+          active.blur();
+        }
+        this.layout.setQueueHovered(false);
+      });
     }, delayMs);
   }
 
@@ -501,24 +527,43 @@ export class QueueSheet implements OnInit, AfterViewInit {
   }
 
   private scheduleIndicatorMeasure(): void {
-    if (this.measureFrame !== null) cancelAnimationFrame(this.measureFrame);
-    this.measureFrame = requestAnimationFrame(() => {
-      this.measureFrame = null;
-      this.measureIndicator(false);
+    if (this.measureFrame !== null) return;
+    this.ngZone.runOutsideAngular(() => {
+      this.measureFrame = requestAnimationFrame(() => {
+        this.measureFrame = null;
+        this.measureIndicator(false);
+      });
     });
   }
 
   private measureIndicator(initial: boolean): void {
-    const buttons = this.tabButtons();
-    const activeId = this.effectiveTab();
-    const activeEl = buttons.find((ref) => ref.nativeElement.dataset['tab'] === activeId)?.nativeElement;
+    const buttons = untracked(() => this.tabButtons());
+    const activeId = untracked(() => this.effectiveTab());
+    const activeEl = buttons.find(
+      (ref) => ref.nativeElement.dataset['tab'] === activeId,
+    )?.nativeElement;
     if (!activeEl) return;
 
-    this.indicatorLeft.set(activeEl.offsetLeft);
-    this.indicatorWidth.set(activeEl.offsetWidth);
+    const nextLeft = activeEl.offsetLeft;
+    const nextWidth = activeEl.offsetWidth;
+    const changed =
+      nextLeft !== untracked(() => this.indicatorLeft()) ||
+      nextWidth !== untracked(() => this.indicatorWidth());
 
-    if (initial && !this.indicatorReady()) {
-      requestAnimationFrame(() => this.indicatorReady.set(true));
+    if (changed) {
+      this.ngZone.run(() => {
+        this.indicatorLeft.set(nextLeft);
+        this.indicatorWidth.set(nextWidth);
+      });
+    }
+
+    if (initial && !untracked(() => this.indicatorReady())) {
+      this.ngZone.runOutsideAngular(() => {
+        this.readyFrame = requestAnimationFrame(() => {
+          this.readyFrame = null;
+          this.ngZone.run(() => this.indicatorReady.set(true));
+        });
+      });
     }
   }
 

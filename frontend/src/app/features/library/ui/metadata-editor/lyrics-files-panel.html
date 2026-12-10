@@ -58,15 +58,51 @@
       </div>
     }
 
+    @if (hasMidiKaraoke()) {
+      <div class="hairline"></div>
+
+      <div class="offset-row">
+        <span class="row-label">
+          <svg lucideMusic [size]="14" aria-hidden="true"></svg>
+          <span>{{ isMidiOnly() ? 'MIDI lyrics reflow' : 'MIDI lyrics alignment' }}</span>
+          <app-info-tip
+            text="Aligns and reflows MIDI lyrics with your saved TTML/LRC (fetching TTML/LRC first if missing) for natural line breaks, uncensored text, and duet speaker tags."
+          />
+        </span>
+
+        <div class="offset-controls">
+          <button
+            type="button"
+            class="nudge-btn is-accent"
+            [appTooltip]="
+              isMidiOnly()
+                ? 'Reflow & align MIDI lyrics using TTML/LRC while keeping exact MIDI timing'
+                : 'Re-align Karaoke MIDI lyrics against the saved studio TTML/LRC'
+            "
+            [disabled]="busy() || autoSyncing() || reconcilingMidi()"
+            (click)="reconcileMidiLyrics()"
+          >
+            @if (reconcilingMidi()) {
+              <svg lucideRefreshCw [size]="12" class="spin" aria-hidden="true"></svg>
+              <span>Aligning…</span>
+            } @else {
+              <svg lucideSparkles [size]="12" aria-hidden="true"></svg>
+              <span>{{ isMidiOnly() ? 'Reflow MIDI lyrics' : 'Sync MIDI lyrics' }}</span>
+            }
+          </button>
+        </div>
+      </div>
+    }
+
     @if (!isMidiOnly()) {
       <div class="hairline"></div>
 
-      <!-- Timing Offset & Auto-Sync Control -->
+      <!-- Studio Timing Offset & Vocal-Stem Auto-Sync Control -->
       <div class="offset-row">
         <span class="row-label">
           <svg lucideClock [size]="14" aria-hidden="true"></svg>
           <span>Timing offset</span>
-          <app-info-tip text="Positive values delay lyrics; negative values show lyrics earlier." />
+          <app-info-tip text="Positive values delay studio lyrics; negative values show studio lyrics earlier." />
         </span>
 
         <div class="offset-controls">
@@ -74,8 +110,8 @@
             <button
               type="button"
               class="nudge-btn is-accent"
-              appTooltip="Align lyrics automatically against the isolated vocal stem"
-              [disabled]="savingOffset() || autoSyncing()"
+              appTooltip="Align studio lyrics timing offset automatically against the isolated vocal stem"
+              [disabled]="savingOffset() || autoSyncing() || reconcilingMidi()"
               (click)="autoSync()"
             >
               <svg lucideSparkles [size]="12" aria-hidden="true"></svg>
@@ -85,7 +121,7 @@
           <button
             type="button"
             class="nudge-btn"
-            [disabled]="savingOffset() || autoSyncing()"
+            [disabled]="savingOffset() || autoSyncing() || reconcilingMidi()"
             (click)="adjustOffset(-100)"
           >
             -0.1s
@@ -94,7 +130,7 @@
           <button
             type="button"
             class="nudge-btn"
-            [disabled]="savingOffset() || autoSyncing()"
+            [disabled]="savingOffset() || autoSyncing() || reconcilingMidi()"
             (click)="adjustOffset(100)"
           >
             +0.1s
@@ -105,7 +141,7 @@
               class="icon-btn"
               appTooltip="Reset offset"
               aria-label="Reset lyrics offset"
-              [disabled]="savingOffset() || autoSyncing()"
+              [disabled]="savingOffset() || autoSyncing() || reconcilingMidi()"
               (click)="resetOffset()"
             >
               <svg lucideRotateCcw [size]="14" aria-hidden="true"></svg>
@@ -117,12 +153,12 @@
   </div>
 </section>
 
-<!-- Upload or Re-fetch from Providers -->
+<!-- Upload or Stream Search Across All Enabled Providers -->
 <section class="group">
   <header class="group-head">
     <svg lucideRefreshCw [size]="15" aria-hidden="true"></svg>
     <h3>Replace or fetch</h3>
-    <app-info-tip text="Uploaded or applied lyrics are locked so auto-fetch won't overwrite your choice." />
+    <app-info-tip text="Manual search streams matches as each provider responds so you can preview or apply right away without waiting. Applied lyrics are locked so auto-fetch won't overwrite your choice." />
   </header>
 
   <div class="group-card">
@@ -185,55 +221,125 @@
         </button>
       </div>
 
-      <button
-        type="button"
-        class="pill-btn primary"
-        [disabled]="busy() || searching()"
-        (click)="refetch()"
-      >
-        <svg lucideRefreshCw [size]="14" [class.spin]="searching()" aria-hidden="true"></svg>
-        <span>{{ searching() ? 'Searching…' : 'Search providers' }}</span>
-      </button>
+      <div class="candidate-actions">
+        @if (searching()) {
+          <button
+            type="button"
+            class="pill-btn"
+            (click)="stopSearch()"
+          >
+            <svg lucideSquare [size]="12" aria-hidden="true"></svg>
+            <span>Stop</span>
+          </button>
+        }
+        <button
+          type="button"
+          class="pill-btn primary"
+          [disabled]="busy() || searching()"
+          (click)="refetch()"
+        >
+          <svg lucideRefreshCw [size]="14" [class.spin]="searching()" aria-hidden="true"></svg>
+          <span>
+            @if (searching() && searchTotal() > 0) {
+              Searching ({{ searchCompleted() }}/{{ searchTotal() }})…
+            } @else if (searching()) {
+              Searching…
+            } @else {
+              Search providers
+            }
+          </span>
+        </button>
+      </div>
     </div>
 
-    @if (notFound()) {
+    @if (notFound() && !searching()) {
       <p class="empty-note">No matching lyrics found across enabled providers.</p>
     }
 
-    @if (candidate(); as found) {
-      <div class="candidate-box" role="group" aria-label="Fetched lyrics">
-        <div class="candidate-head">
-          <p>
-            <strong>{{ found.level === 'word' ? 'Word-synced' : 'Line-synced' }}</strong>
-            found via {{ found.provider }}
-          </p>
-          <div class="candidate-actions">
-            <button type="button" class="pill-btn" (click)="previewing.set(!previewing())">
-              <svg lucideEye [size]="13" aria-hidden="true"></svg>
-              <span>{{ previewing() ? 'Hide' : 'Preview' }}</span>
-            </button>
-            <button type="button" class="pill-btn" [disabled]="busy()" (click)="discardCandidate()">
-              Dismiss
-            </button>
-            <button type="button" class="pill-btn primary" [disabled]="busy()" (click)="replaceWithCandidate()">
-              <svg lucideCheck [size]="14" aria-hidden="true"></svg>
-              <span>{{ song().lyrics?.length ? 'Replace' : 'Apply' }}</span>
-            </button>
-          </div>
+    @if (candidates().length) {
+      <div class="candidates-wrap" role="region" aria-label="Provider lyrics results">
+        <div class="candidates-bar">
+          <span class="candidates-count">
+            {{ candidates().length }}
+            {{ candidates().length === 1 ? 'provider match' : 'provider matches' }}
+            @if (searching() && searchTotal() > 0) {
+              · checking {{ searchCompleted() }}/{{ searchTotal() }}…
+            }
+          </span>
+          <button
+            type="button"
+            class="link-btn"
+            [disabled]="busy()"
+            (click)="discardCandidates()"
+          >
+            Dismiss all
+          </button>
         </div>
 
-        @if (previewing()) {
-          <ol class="preview-list" aria-label="Lyrics preview">
-            @for (line of previewLines(); track $index) {
-              <li>
-                <time>{{ line.time }}</time>
-                <span>{{ line.text }}</span>
-              </li>
-            } @empty {
-              <li class="preview-empty">Preview unavailable for this format.</li>
-            }
-          </ol>
-        }
+        <div class="candidates-list">
+          @for (cand of candidates(); track cand._key) {
+            <div class="candidate-box" [class.is-expanded]="expandedKey() === cand._key">
+              <div class="candidate-head">
+                <div class="candidate-meta">
+                  <div class="candidate-title-row">
+                    <strong>{{ cand.provider }}</strong>
+                    <span class="badge" [class.word]="cand.level === 'word'">
+                      {{ cand.level === 'word' ? 'Word' : 'Line' }}
+                    </span>
+                    @if (cand.is_duet) {
+                      <span class="badge duet">Duet</span>
+                    }
+                  </div>
+                  <small class="candidate-sub">
+                    {{ cand.format.toUpperCase() }}
+                    @if (cand.line_count) {
+                      · {{ cand.line_count }} {{ cand.line_count === 1 ? 'line' : 'lines' }}
+                    }
+                  </small>
+                </div>
+
+                <div class="candidate-actions">
+                  <button
+                    type="button"
+                    class="pill-btn is-compact"
+                    [class.is-active]="expandedKey() === cand._key"
+                    (click)="togglePreview(cand._key)"
+                  >
+                    <svg lucideEye [size]="13" aria-hidden="true"></svg>
+                    <span>{{ expandedKey() === cand._key ? 'Hide' : 'Preview' }}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="pill-btn primary is-compact"
+                    [disabled]="busy()"
+                    (click)="applyCandidate(cand)"
+                  >
+                    @if (applyingKey() === cand._key) {
+                      <svg lucideRefreshCw [size]="13" class="spin" aria-hidden="true"></svg>
+                      <span>Applying…</span>
+                    } @else {
+                      <svg lucideCheck [size]="13" aria-hidden="true"></svg>
+                      <span>{{ song().lyrics?.length ? 'Replace' : 'Apply' }}</span>
+                    }
+                  </button>
+                </div>
+              </div>
+
+              @if (expandedKey() === cand._key) {
+                <ol class="preview-list" [attr.aria-label]="cand.provider + ' lyrics preview'">
+                  @for (line of previewLines(); track $index) {
+                    <li>
+                      <time>{{ line.time }}</time>
+                      <span>{{ line.text }}</span>
+                    </li>
+                  } @empty {
+                    <li class="preview-empty">Preview unavailable for this format.</li>
+                  }
+                </ol>
+              }
+            </div>
+          }
+        </div>
       </div>
     }
 

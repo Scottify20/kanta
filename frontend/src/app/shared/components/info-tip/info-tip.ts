@@ -42,7 +42,7 @@ const POSITIONS: ConnectedPosition[] = [
       [attr.aria-expanded]="open()"
       (mouseenter)="onMouseEnter()"
       (mouseleave)="onMouseLeave()"
-      (focus)="show(false)"
+      (focus)="onFocus()"
       (blur)="onBlur()"
       (click)="onClick($event)"
     >
@@ -163,6 +163,12 @@ export class InfoTip implements OnDestroy {
     this.cancelOpen();
     if (this.pinned) return;
     this.scheduleClose();
+  }
+
+  onFocus(): void {
+    if (this.triggerEl().nativeElement.matches(':focus-visible')) {
+      this.show(false);
+    }
   }
 
   onBlur(): void {

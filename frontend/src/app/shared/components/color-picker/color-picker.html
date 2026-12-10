@@ -49,7 +49,6 @@
         [class.selected]="isCustom() || customOpen()"
         [attr.aria-expanded]="customOpen()"
         aria-label="Pick custom color"
-        title="Custom color"
         (click)="toggleCustom()"
       >
         <svg lucidePipette [size]="13"></svg>
@@ -57,7 +56,12 @@
     </div>
   }
 
-  <div class="custom-collapse" [class.is-open]="customOpen()">
+  <div
+    class="custom-collapse"
+    [class.is-open]="customOpen()"
+    [attr.aria-hidden]="!customOpen()"
+    [attr.inert]="!customOpen() ? '' : null"
+  >
     <div class="custom-collapse-inner">
       <div class="custom-panel" data-keep-open>
         @if (compact() && presets().length) {
@@ -69,6 +73,7 @@
                 role="radio"
                 data-keep-open
                 [attr.aria-checked]="isSelected(color)"
+                [attr.aria-label]="'Select color ' + color"
                 [style.--swatch]="color"
                 [class.selected]="isSelected(color)"
                 (click)="pickPreset(color)"
@@ -85,7 +90,13 @@
         <div
           #svPad
           class="sv-pad"
+          role="slider"
+          tabindex="0"
+          data-keep-open
+          aria-label="Color saturation and brightness"
+          [attr.aria-valuetext]="svAriaText()"
           [style.background-color]="hueCssColor()"
+          (keydown)="onSvKeydown($event)"
           (pointerdown)="startSvDrag($event)"
           (pointermove)="moveSvDrag($event)"
           (pointerup)="endDrag($event)"
@@ -106,6 +117,14 @@
         <div
           #hueTrack
           class="hue-track"
+          role="slider"
+          tabindex="0"
+          data-keep-open
+          aria-label="Color hue"
+          aria-valuemin="0"
+          aria-valuemax="359"
+          [attr.aria-valuenow]="hue()"
+          (keydown)="onHueKeydown($event)"
           (pointerdown)="startHueDrag($event)"
           (pointermove)="moveHueDrag($event)"
           (pointerup)="endDrag($event)"
@@ -133,7 +152,7 @@
               [value]="hexDraft()"
               (input)="onHexInput($event)"
               (blur)="onHexBlur()"
-              (keydown)="$event.stopPropagation()"
+              (keydown)="onHexKeydown($event)"
               aria-label="Hex color code"
             />
           </label>

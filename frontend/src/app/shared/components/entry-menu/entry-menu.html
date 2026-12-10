@@ -42,6 +42,24 @@
       </button>
 
       <hr />
+      <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('edit', $event)">
+        <svg lucidePencil [size]="17"></svg>
+        <span>Edit {{ selectedCount() }} songs</span>
+      </button>
+      <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('fetch-lyrics', $event)">
+        <svg lucideFileText [size]="17"></svg>
+        <span>Fetch lyrics ({{ selectedCount() }})</span>
+      </button>
+      <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('fetch-metadata', $event)">
+        <svg lucideTag [size]="17"></svg>
+        <span>Fetch metadata &amp; covers</span>
+      </button>
+      <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('fetch-covers', $event)">
+        <svg lucideImage [size]="17"></svg>
+        <span>Fetch missing covers</span>
+      </button>
+
+      <hr />
       <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('analyze', $event)">
         <svg lucideSparkles [size]="17"></svg>
         <span>Analyze {{ selectedCount() }} songs</span>
@@ -107,6 +125,14 @@
       @switch (kind()) {
         @case ('song') {
           <hr />
+          <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('fetch-lyrics', $event)">
+            <svg lucideFileText [size]="17"></svg>
+            <span>Fetch lyrics</span>
+          </button>
+          <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('fetch-metadata', $event)">
+            <svg lucideTag [size]="17"></svg>
+            <span>Fetch metadata &amp; cover</span>
+          </button>
           <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('analyze', $event)">
             <svg lucideSparkles [size]="17"></svg>
             <span>Analyze vocals &amp; melody</span>
@@ -142,6 +168,22 @@
         }
         @case ('album') {
           <hr />
+          <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('edit', $event)">
+            <svg lucidePencil [size]="17"></svg>
+            <span>Edit album songs</span>
+          </button>
+          <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('fetch-lyrics', $event)">
+            <svg lucideFileText [size]="17"></svg>
+            <span>Fetch album lyrics</span>
+          </button>
+          <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('fetch-metadata', $event)">
+            <svg lucideTag [size]="17"></svg>
+            <span>Fetch metadata &amp; covers</span>
+          </button>
+          <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('fetch-covers', $event)">
+            <svg lucideImage [size]="17"></svg>
+            <span>Fetch missing covers</span>
+          </button>
           <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('analyze', $event)">
             <svg lucideSparkles [size]="17"></svg>
             <span>Analyze album</span>
@@ -167,6 +209,22 @@
         }
         @case ('artist') {
           <hr />
+          <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('edit', $event)">
+            <svg lucidePencil [size]="17"></svg>
+            <span>Edit artist’s songs</span>
+          </button>
+          <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('fetch-lyrics', $event)">
+            <svg lucideFileText [size]="17"></svg>
+            <span>Fetch artist’s lyrics</span>
+          </button>
+          <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('fetch-metadata', $event)">
+            <svg lucideTag [size]="17"></svg>
+            <span>Fetch metadata &amp; covers</span>
+          </button>
+          <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('fetch-covers', $event)">
+            <svg lucideImage [size]="17"></svg>
+            <span>Fetch missing covers</span>
+          </button>
           <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('analyze', $event)">
             <svg lucideSparkles [size]="17"></svg>
             <span>Analyze artist’s songs</span>
@@ -188,6 +246,18 @@
         }
         @case ('genre') {
           <hr />
+          <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('fetch-lyrics', $event)">
+            <svg lucideFileText [size]="17"></svg>
+            <span>Fetch genre lyrics</span>
+          </button>
+          <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('fetch-metadata', $event)">
+            <svg lucideTag [size]="17"></svg>
+            <span>Fetch metadata &amp; covers</span>
+          </button>
+          <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('fetch-covers', $event)">
+            <svg lucideImage [size]="17"></svg>
+            <span>Fetch missing covers</span>
+          </button>
           <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('analyze', $event)">
             <svg lucideSparkles [size]="17"></svg>
             <span>Analyze genre</span>
@@ -204,6 +274,18 @@
         }
         @case ('playlist') {
           <hr />
+          <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('fetch-lyrics', $event)">
+            <svg lucideFileText [size]="17"></svg>
+            <span>Fetch playlist lyrics</span>
+          </button>
+          <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('fetch-metadata', $event)">
+            <svg lucideTag [size]="17"></svg>
+            <span>Fetch metadata &amp; covers</span>
+          </button>
+          <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('fetch-covers', $event)">
+            <svg lucideImage [size]="17"></svg>
+            <span>Fetch missing covers</span>
+          </button>
           <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('analyze', $event)">
             <svg lucideSparkles [size]="17"></svg>
             <span>Analyze playlist</span>

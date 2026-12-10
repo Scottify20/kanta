@@ -14,6 +14,7 @@ import { firstValueFrom } from 'rxjs';
 import { Tooltip } from '../../../../shared/directives/tooltip';
 import { LibraryService, songKey } from '../../../../shared/services/library.service';
 import { PartySessionService, UserProfile } from '../../../../shared/services/party-session.service';
+import { PlaybackActions } from '../../../../shared/services/playback-actions.service';
 import { SongAssignmentService } from '../../../../shared/services/song-assignment.service';
 import {
   SongManifest,
@@ -40,6 +41,7 @@ export class QueuePartyControls {
   private readonly library = inject(LibraryService);
   private readonly songsService = inject(SongsService);
   private readonly assignmentService = inject(SongAssignmentService);
+  private readonly playbackActions = inject(PlaybackActions);
 
   private lastAnalysisTaskId: string | null = null;
   private lastManifestTaskId: string | null = null;
@@ -109,7 +111,8 @@ export class QueuePartyControls {
   readonly tooltipText = computed(() => {
     const s1 = this.primarySinger();
     const s2 = this.secondarySinger();
-    const singers = s1 && s2 ? `${s1.name} & ${s2.name}` : (s1?.name ?? 'Assign singer');
+    const singers =
+      s1 && s2 ? `${s1.name} & ${s2.name}` : (s1?.name ?? 'Anyone · Click to assign');
     if (this.hasVocalConflict()) return `${singers} · Range gap — click to adjust`;
     const shift = this.keyShiftLabel();
     return shift ? `${singers} · ${shift} st` : singers;
@@ -156,7 +159,12 @@ export class QueuePartyControls {
   }
 
   singerInitial(singer: UserProfile | null): string {
-    return singer?.initials || singer?.name.slice(0, 1).toUpperCase() || '?';
+    if (!singer) return '?';
+    const parts = singer.name.trim().split(/\s+/).filter(Boolean);
+    const pick = (s: string) => (s.match(/[\p{L}\p{N}]/u)?.[0] ?? s[0] ?? '').toUpperCase();
+    if (parts.length >= 2) return `${pick(parts[0])}${pick(parts[1])}` || singer.initials || '?';
+    if (parts.length === 1) return pick(parts[0]) || singer.initials || '?';
+    return singer.initials || '?';
   }
 
   async openAssignment(event: MouseEvent): Promise<void> {
@@ -175,16 +183,23 @@ export class QueuePartyControls {
       };
     }
 
-    const updated = await this.assignmentService.resolveAssignment(
+    const previous = this.assignment();
+    const updated = await this.assignmentService.resolveAssignmentOrCancel(
       currentSong,
       this.isDuetMode(),
       event.currentTarget as HTMLElement,
       1,
       1,
       true,
-      this.assignment(),
+      previous,
+      { mode: 'edit' },
     );
 
+    if (!updated) return;
+
     this.party.setExplicitQueueAssignment(this.item().task_id, updated);
+    if (this.party.roundRobinEnabled() && updated.primarySingerId !== previous.primarySingerId) {
+      void this.playbackActions.reorderQueueRoundRobin();
+    }
   }
 }

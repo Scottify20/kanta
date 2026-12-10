@@ -14,6 +14,7 @@ import {
   LibraryStats,
   MetadataProposal,
   MidiArchiveProposal,
+  SongTarget,
   SongsService,
 } from '../../../shared/services/songs.service';
 import { ToastService } from '../../../shared/services/toast.service';
@@ -21,11 +22,19 @@ import { ToastService } from '../../../shared/services/toast.service';
 export type BatchJobKind = 'analysis' | 'lyrics' | 'metadata' | 'midi_archive';
 export type BatchToolTab = 'analysis' | 'lyrics' | 'metadata' | 'midi_archive';
 
-export interface AnalysisStartFeedback {
+export interface BatchStartFeedback {
   /** Show toast notifications on start, completion, and failure (useful when launched outside Settings). */
   toast?: boolean;
   /** Human-readable target description, e.g. `"“Girlfriend”"` or `"5 songs"`. */
   label?: string;
+}
+
+export type AnalysisStartFeedback = BatchStartFeedback;
+
+interface ToastFeedbackMeta {
+  label: string;
+  stemUpgrade?: boolean;
+  coverOnly?: boolean;
 }
 
 const TERMINAL_STATUSES = new Set(['completed', 'failed', 'cancelled']);
@@ -95,7 +104,7 @@ export class LibraryToolsService {
   );
 
   private readonly pollers = new Map<BatchJobKind, Subscription>();
-  private readonly toastFeedback = new Map<BatchJobKind, { label: string; stemUpgrade: boolean }>();
+  private readonly toastFeedback = new Map<BatchJobKind, ToastFeedbackMeta>();
 
   setAnalysisOption(field: keyof BatchSongAnalysisOptions, value: boolean): void {
     this.analysisOptions.update((opts) => ({ ...opts, [field]: value }));
@@ -179,35 +188,83 @@ export class LibraryToolsService {
     }
   }
 
-  startAnalysis(options: BatchSongAnalysisOptions, feedback?: AnalysisStartFeedback): boolean {
-    if (this.analysisRunning()) {
-      if (feedback?.toast) {
-        this.toast.show('An analysis task is already running.', 'info');
-      }
-      return false;
-    }
-    this.clearError('analysis');
+  startAnalysis(options: BatchSongAnalysisOptions, feedback?: BatchStartFeedback): boolean {
     const stemUpgrade = Boolean(options.save_karaoke_stems);
+    const wasRunning = this.analysisRunning();
+
+    let effectiveOptions = options;
+    if (wasRunning) {
+      if (!stemUpgrade) {
+        if (feedback?.toast) {
+          this.toast.show('An analysis task is already running.', 'info');
+        }
+        return false;
+      }
+      // An analysis task is already running, so queue only the 3-stem split into Processing Queue.
+      effectiveOptions = {
+        ...options,
+        vocal_range: false,
+        musical_key: false,
+        bpm: false,
+        replaygain: false,
+        save_karaoke_stems: true,
+      };
+    }
+
+    this.clearError('analysis');
     const label =
       feedback?.label ||
-      (options.songs?.length
-        ? `${options.songs.length} ${options.songs.length === 1 ? 'song' : 'songs'}`
+      (effectiveOptions.songs?.length
+        ? `${effectiveOptions.songs.length} ${effectiveOptions.songs.length === 1 ? 'song' : 'songs'}`
         : 'library');
 
-    if (feedback?.toast) {
+    const queueOnly =
+      stemUpgrade &&
+      !effectiveOptions.vocal_range &&
+      !effectiveOptions.musical_key &&
+      !effectiveOptions.bpm &&
+      !effectiveOptions.replaygain;
+
+    if (feedback?.toast && !queueOnly) {
       this.toastFeedback.set('analysis', { label, stemUpgrade });
-    } else {
+    } else if (!queueOnly) {
       this.toastFeedback.delete('analysis');
     }
 
-    const initialStep = options.songs?.length
+    const initialStep = effectiveOptions.songs?.length
       ? stemUpgrade
-        ? `Splitting Lead & Backing stems for ${label}…`
+        ? `Queued Lead & Backing split for ${label}…`
         : `Analyzing ${label}…`
       : 'Preparing library analysis…';
 
-    this.songs.startLibraryReanalysis(options).subscribe({
-      next: ({ task_id, status }) => {
+    this.songs.startLibraryReanalysis(effectiveOptions).subscribe({
+      next: ({ task_id, status, step, queued_upgrades }) => {
+        // Backend handed all eligible work to the Processing Queue (no background batch job running).
+        if (TERMINAL_STATUSES.has(status)) {
+          this.toastFeedback.delete('analysis');
+          const summary =
+            step ||
+            (stemUpgrade
+              ? `Queued Lead & Backing split for ${label}.`
+              : `Completed analysis for ${label}.`);
+          if (!wasRunning) {
+            this.setTask('analysis', {
+              task_id,
+              kind: 'analysis',
+              status,
+              progress: 100,
+              step: summary,
+              total: queued_upgrades ?? 0,
+              processed: queued_upgrades ?? 0,
+              analyzed: queued_upgrades ?? 0,
+            });
+          }
+          if (feedback?.toast) {
+            this.toast.show(summary, 'info');
+          }
+          return;
+        }
+
         this.setTask('analysis', {
           task_id,
           kind: 'analysis',
@@ -221,7 +278,7 @@ export class LibraryToolsService {
         this.startPolling('analysis', task_id);
       },
       error: (err) => {
-        this.toastFeedback.delete('analysis');
+        if (!queueOnly) this.toastFeedback.delete('analysis');
         const msg = this.errorMessage(err, 'Could not start analysis.');
         this.setError('analysis', msg);
         if (feedback?.toast) {
@@ -232,72 +289,195 @@ export class LibraryToolsService {
     return true;
   }
 
-  startBatchLyrics(scope: BatchLyricsScope, includeLocked = false): void {
-    if (this.lyricsRunning()) return;
+  startBatchLyrics(
+    scope: BatchLyricsScope,
+    includeLocked = false,
+    options?: { songs?: SongTarget[]; feedback?: BatchStartFeedback },
+  ): boolean {
+    if (this.lyricsRunning()) {
+      if (options?.feedback?.toast) {
+        this.toast.show('A batch lyrics fetch is already running.', 'info');
+      }
+      return false;
+    }
     this.clearError('lyrics');
-    this.songs.startBatchLyrics({ scope, include_locked: includeLocked }).subscribe({
-      next: ({ task_id, status }) => {
-        this.setTask('lyrics', {
-          task_id,
-          kind: 'lyrics',
-          status,
-          progress: 0,
-          step: 'Scanning library for lyrics…',
-        });
-        this.startPolling('lyrics', task_id);
-      },
-      error: (err) =>
-        this.setError('lyrics', this.errorMessage(err, 'Could not start batch lyrics fetch.')),
-    });
+    const targetSongs = options?.songs;
+    const label =
+      options?.feedback?.label ||
+      (targetSongs?.length
+        ? `${targetSongs.length} ${targetSongs.length === 1 ? 'song' : 'songs'}`
+        : 'library');
+
+    if (options?.feedback?.toast) {
+      this.toastFeedback.set('lyrics', { label });
+    } else {
+      this.toastFeedback.delete('lyrics');
+    }
+
+    const initialStep = targetSongs?.length
+      ? `Fetching lyrics for ${label}…`
+      : 'Scanning library for lyrics…';
+
+    this.songs
+      .startBatchLyrics({
+        scope,
+        include_locked: includeLocked,
+        songs: targetSongs,
+      })
+      .subscribe({
+        next: ({ task_id, status }) => {
+          this.setTask('lyrics', {
+            task_id,
+            kind: 'lyrics',
+            status,
+            progress: 0,
+            step: initialStep,
+          });
+          if (options?.feedback?.toast) {
+            this.toast.show(initialStep, 'info');
+          }
+          this.startPolling('lyrics', task_id);
+        },
+        error: (err) => {
+          this.toastFeedback.delete('lyrics');
+          const msg = this.errorMessage(err, 'Could not start batch lyrics fetch.');
+          this.setError('lyrics', msg);
+          if (options?.feedback?.toast) {
+            this.toast.error(msg);
+          }
+        },
+      });
+    return true;
   }
 
-  startBatchMetadata(options: {
-    fields: string[];
-    conflict_policy: BatchMetadataConflictPolicy;
-    dry_run: boolean;
-  }): void {
-    if (this.metadataRunning()) return;
+  startBatchMetadata(
+    options: {
+      fields: string[];
+      conflict_policy: BatchMetadataConflictPolicy;
+      dry_run: boolean;
+      songs?: SongTarget[];
+    },
+    feedback?: BatchStartFeedback,
+  ): boolean {
+    if (this.metadataRunning()) {
+      if (feedback?.toast) {
+        this.toast.show('A batch metadata or cover fetch is already running.', 'info');
+      }
+      return false;
+    }
     this.clearError('metadata');
     this.proposals.set([]);
     this.selectedProposalKeys.set(new Set());
+
+    const coverOnly = options.fields.length === 1 && options.fields[0] === 'cover';
+    const label =
+      feedback?.label ||
+      (options.songs?.length
+        ? `${options.songs.length} ${options.songs.length === 1 ? 'song' : 'songs'}`
+        : 'library');
+
+    if (feedback?.toast) {
+      this.toastFeedback.set('metadata', { label, coverOnly });
+    } else {
+      this.toastFeedback.delete('metadata');
+    }
+
+    const initialStep = options.songs?.length
+      ? coverOnly
+        ? `Fetching covers for ${label}…`
+        : `Fetching metadata & covers for ${label}…`
+      : coverOnly
+        ? 'Searching album covers…'
+        : 'Scanning library for metadata matches…';
+
     this.songs.startBatchMetadata(options).subscribe({
       next: ({ task_id, status }) => {
         this.setTask('metadata', {
           task_id,
           kind: 'metadata',
+          cover_only: coverOnly,
           status,
           dry_run: options.dry_run,
           progress: 0,
-          step: 'Scanning library for metadata matches…',
+          step: initialStep,
         });
+        if (feedback?.toast) {
+          this.toast.show(initialStep, 'info');
+        }
         this.startPolling('metadata', task_id);
       },
-      error: (err) =>
-        this.setError('metadata', this.errorMessage(err, 'Could not start batch metadata fetch.')),
+      error: (err) => {
+        this.toastFeedback.delete('metadata');
+        const msg = this.errorMessage(err, 'Could not start batch metadata fetch.');
+        this.setError('metadata', msg);
+        if (feedback?.toast) {
+          this.toast.error(msg);
+        }
+      },
     });
+    return true;
   }
 
-  startBatchCovers(overwrite: boolean, dryRun: boolean): void {
-    if (this.metadataRunning()) return;
+  startBatchCovers(
+    overwrite: boolean,
+    dryRun: boolean,
+    options?: { songs?: SongTarget[]; feedback?: BatchStartFeedback },
+  ): boolean {
+    if (this.metadataRunning()) {
+      if (options?.feedback?.toast) {
+        this.toast.show('A batch metadata or cover fetch is already running.', 'info');
+      }
+      return false;
+    }
     this.clearError('metadata');
     this.proposals.set([]);
     this.selectedProposalKeys.set(new Set());
-    this.songs.startBatchCovers({ overwrite, dry_run: dryRun }).subscribe({
-      next: ({ task_id, status }) => {
-        this.setTask('metadata', {
-          task_id,
-          kind: 'metadata',
-          cover_only: true,
-          dry_run: dryRun,
-          status,
-          progress: 0,
-          step: 'Searching album covers…',
-        });
-        this.startPolling('metadata', task_id);
-      },
-      error: (err) =>
-        this.setError('metadata', this.errorMessage(err, 'Could not start batch cover fetch.')),
-    });
+
+    const targetSongs = options?.songs;
+    const label =
+      options?.feedback?.label ||
+      (targetSongs?.length
+        ? `${targetSongs.length} ${targetSongs.length === 1 ? 'song' : 'songs'}`
+        : 'library');
+
+    if (options?.feedback?.toast) {
+      this.toastFeedback.set('metadata', { label, coverOnly: true });
+    } else {
+      this.toastFeedback.delete('metadata');
+    }
+
+    const initialStep = targetSongs?.length
+      ? `Fetching covers for ${label}…`
+      : 'Searching album covers…';
+
+    this.songs
+      .startBatchCovers({ overwrite, dry_run: dryRun, songs: targetSongs })
+      .subscribe({
+        next: ({ task_id, status }) => {
+          this.setTask('metadata', {
+            task_id,
+            kind: 'metadata',
+            cover_only: true,
+            dry_run: dryRun,
+            status,
+            progress: 0,
+            step: initialStep,
+          });
+          if (options?.feedback?.toast) {
+            this.toast.show(initialStep, 'info');
+          }
+          this.startPolling('metadata', task_id);
+        },
+        error: (err) => {
+          this.toastFeedback.delete('metadata');
+          const msg = this.errorMessage(err, 'Could not start batch cover fetch.');
+          this.setError('metadata', msg);
+          if (options?.feedback?.toast) {
+            this.toast.error(msg);
+          }
+        },
+      });
+    return true;
   }
 
   startBatchMidiArchive(overrides?: Partial<BatchMidiArchiveOptions>): void {
@@ -451,33 +631,59 @@ export class LibraryToolsService {
               this.setError(kind, msg);
               if (notify) this.toast.error(msg);
             } else if (task.status === 'cancelled') {
-              if (notify) this.toast.show('Analysis cancelled.', 'info');
+              if (notify) this.toast.show('Batch task cancelled.', 'info');
             } else if (task.status === 'completed') {
-              if (kind === 'metadata' && task.dry_run && task.proposals?.length) {
-                this.hydrateProposals(task.proposals);
+              if (kind === 'metadata' && task.dry_run) {
+                if (task.proposals?.length) {
+                  this.hydrateProposals(task.proposals);
+                } else {
+                  this.dismissProposals();
+                }
               } else if (kind === 'midi_archive' && task.dry_run) {
                 this.midiArchiveProposals.set(
                   (task.proposals ?? []) as unknown as MidiArchiveProposal[],
                 );
               } else {
-                void this.refreshAfterTask(kind === 'analysis' || kind === 'midi_archive');
+                void this.refreshAfterTask(true);
                 if (kind === 'midi_archive') {
                   this.toast.success(task.step || 'MIDI/KAR task completed.');
                 }
               }
+
               if (notify) {
-                const count = task.analyzed ?? 0;
-                const failed = task.failed ?? 0;
-                if (failed && !count) {
-                  this.toast.error(
-                    notify.stemUpgrade
-                      ? `Could not split stems for ${notify.label}.`
-                      : `Analysis failed for ${notify.label}.`,
-                  );
-                } else {
-                  const verb = notify.stemUpgrade ? 'Split Lead & Backing for' : 'Analyzed';
-                  const suffix = failed ? ` (${failed} failed)` : '';
-                  this.toast.success(`${verb} ${notify.label}${suffix}.`);
+                if (kind === 'analysis') {
+                  const count = task.analyzed ?? 0;
+                  const failed = task.failed ?? 0;
+                  if (failed && !count) {
+                    this.toast.error(
+                      notify.stemUpgrade
+                        ? `Could not split stems for ${notify.label}.`
+                        : `Analysis failed for ${notify.label}.`,
+                    );
+                  } else {
+                    const verb = notify.stemUpgrade ? 'Split Lead & Backing for' : 'Analyzed';
+                    const suffix = failed ? ` (${failed} failed)` : '';
+                    this.toast.success(`${verb} ${notify.label}${suffix}.`);
+                  }
+                } else if (kind === 'lyrics') {
+                  const found = (task.updated ?? 0) + (task.upgraded ?? 0);
+                  if (found > 0) {
+                    this.toast.success(
+                      `Updated lyrics for ${found} ${found === 1 ? 'song' : 'songs'} (${notify.label}).`,
+                    );
+                  } else {
+                    this.toast.show(`No new lyrics found for ${notify.label}.`, 'info');
+                  }
+                } else if (kind === 'metadata') {
+                  const applied = task.applied ?? 0;
+                  const kindWord = notify.coverOnly ? 'covers' : 'metadata & covers';
+                  if (applied > 0) {
+                    this.toast.success(
+                      `Updated ${kindWord} for ${applied} ${applied === 1 ? 'song' : 'songs'}.`,
+                    );
+                  } else {
+                    this.toast.show(`No new ${kindWord} found for ${notify.label}.`, 'info');
+                  }
                 }
               }
             }

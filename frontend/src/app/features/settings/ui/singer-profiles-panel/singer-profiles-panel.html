@@ -4,150 +4,331 @@
     Saved profiles
     <span class="count-pill">{{ party.savedProfiles().length }}</span>
   </span>
-  <button class="pill-btn primary" type="button" (click)="startAdding()">
-    <svg lucidePlus [size]="14" aria-hidden="true"></svg>
-    <span>Add singer</span>
+  <button
+    class="pill-btn"
+    [class.primary]="!adding()"
+    type="button"
+    (click)="toggleAdding()"
+  >
+    @if (adding()) {
+      <svg lucideX [size]="14" aria-hidden="true"></svg>
+      <span>Close</span>
+    } @else {
+      <svg lucidePlus [size]="14" aria-hidden="true"></svg>
+      <span>Add singer</span>
+    }
   </button>
+</div>
+
+<!-- Smooth Animated Inline "New Singer" Card -->
+<div
+  class="collapse-card"
+  [class.is-open]="adding()"
+  [attr.aria-hidden]="!adding()"
+  [attr.inert]="!adding() ? '' : null"
+>
+  <div class="collapse-card-inner">
+    <div class="editor-card">
+      <div class="identity-row">
+        <div class="avatar-field">
+          <div class="avatar-uploader" [style.background]="addColor()">
+            @if (addAvatar(); as avatarUrl) {
+              <img [src]="avatarUrl" alt="New singer photo" />
+            } @else {
+              {{ addInitials() }}
+            }
+            <label class="avatar-file-label" appTooltip="Upload photo">
+              <input
+                type="file"
+                accept="image/*"
+                aria-label="Upload singer photo"
+                (change)="chooseAddPhoto($event)"
+              />
+              <svg lucideCamera [size]="16" aria-hidden="true"></svg>
+            </label>
+          </div>
+          @if (addAvatar()) {
+            <button
+              type="button"
+              class="avatar-remove-btn"
+              aria-label="Remove photo"
+              appTooltip="Remove photo"
+              (click)="clearAddPhoto()"
+            >
+              <svg lucideX [size]="11" aria-hidden="true"></svg>
+            </button>
+          }
+        </div>
+
+        <label class="field-wrap flex-1">
+          <span>Name</span>
+          <input
+            #addNameInput
+            type="text"
+            maxlength="40"
+            placeholder="Singer name"
+            [ngModel]="addName()"
+            (ngModelChange)="addName.set($event)"
+            (keydown.enter)="saveNewProfile()"
+          />
+        </label>
+      </div>
+
+      <div class="voice-row">
+        <div class="field-wrap flex-1">
+          <div class="field-head">
+            <span>Voice range</span>
+            @if (addRangeLabel(); as range) {
+              <span class="range-chip">{{ range }}</span>
+            }
+          </div>
+          <app-dropdown
+            [options]="voiceOptions"
+            [value]="addVoiceType()"
+            (valueChange)="setAddVoiceType($event)"
+          />
+        </div>
+
+        <button type="button" class="test-range-btn" (click)="testAddRange()">
+          <svg lucideMic [size]="15" aria-hidden="true"></svg>
+          <span>Test range</span>
+        </button>
+      </div>
+
+      <div class="field-wrap">
+        <div class="field-head">
+          <span>Voice character</span>
+          <span class="field-note">Guides vocal timbre matching</span>
+        </div>
+        <div class="voice-char-segment" role="radiogroup" aria-label="Voice character">
+          @for (opt of voiceCharacterOptions; track opt.value) {
+            <button
+              type="button"
+              [appTooltip]="opt.tip"
+              [class.selected]="addVoiceCharacter() === opt.value"
+              [attr.aria-pressed]="addVoiceCharacter() === opt.value"
+              (click)="addVoiceCharacter.set(opt.value)"
+            >
+              {{ opt.label }}
+            </button>
+          }
+        </div>
+      </div>
+
+      <app-color-picker
+        label="Accent color"
+        [value]="addColor()"
+        [presets]="colorPresets"
+        (valueChange)="addColor.set($event)"
+      />
+
+      <div class="editor-footer">
+        <button class="pill-btn" type="button" (click)="cancelAdding()">Cancel</button>
+        <button
+          class="pill-btn primary"
+          type="button"
+          [disabled]="!addName().trim()"
+          (click)="saveNewProfile()"
+        >
+          <svg lucideCheck [size]="14" aria-hidden="true"></svg>
+          <span>Add singer</span>
+        </button>
+      </div>
+    </div>
+  </div>
 </div>
 
 <div class="profile-list">
   @for (profile of party.savedProfiles(); track profile.id) {
-    <article
-      class="profile-row"
-      [class.is-editing]="editingProfileId() === profile.id"
-      [style.--singer-color]="editingProfileId() === profile.id ? editColor() : profile.accentColor"
-    >
-      <span
-        class="profile-avatar"
-        [style.background]="editingProfileId() === profile.id ? editColor() : profile.accentColor"
-      >
-        @if (editingProfileId() === profile.id ? editAvatar() : profile.avatar; as avatarUrl) {
-          <img [src]="avatarUrl" alt="" />
-        } @else {
-          {{ profile.initials }}
-        }
-      </span>
+    <article class="profile-card" [class.is-editing]="editingProfileId() === profile.id">
+      <div class="profile-row">
+        <span
+          class="profile-avatar"
+          [style.background]="editingProfileId() === profile.id ? editColor() : profile.accentColor"
+        >
+          @if (editingProfileId() === profile.id ? editAvatar() : profile.avatar; as avatarUrl) {
+            <img [src]="avatarUrl" alt="" />
+          } @else {
+            {{ editingProfileId() === profile.id ? editInitials() : profile.initials }}
+          }
+        </span>
 
-      @if (editingProfileId() === profile.id) {
-        <div class="profile-edit">
-          <label class="edit-field">
-            <span>Name</span>
-            <input
-              type="text"
-              maxlength="40"
-              [ngModel]="editName()"
-              (ngModelChange)="editName.set($event)"
-            />
-          </label>
+        <div class="profile-meta">
+          <strong>{{ editingProfileId() === profile.id ? (editName().trim() || profile.name) : profile.name }}</strong>
+          <span>
+            @if (editingProfileId() === profile.id) {
+              {{ editVoiceType() }} · {{ editRangeLabel() ?? 'Not calibrated' }}@if (characterLabel(editVoiceCharacter()); as cl) { · {{ cl }} }
+            } @else {
+              {{ profileMetaLine(profile) }}
+            }
+          </span>
+        </div>
 
-          <div class="edit-field">
-            <span>Voice preset</span>
-            <app-select
-              label="Voice preset"
-              [options]="voiceTypeOptions"
-              [value]="editVoiceType()"
-              (valueChange)="setVoiceType($event)"
-            />
+        @if (editingProfileId() !== profile.id) {
+          <div class="row-actions">
+            <button
+              class="pill-btn"
+              type="button"
+              appTooltip="Test vocal range"
+              (click)="startRecalibrating(profile)"
+            >
+              <svg lucideSlidersHorizontal [size]="13" aria-hidden="true"></svg>
+              <span>Range</span>
+            </button>
+            <button
+              class="pill-btn"
+              type="button"
+              appTooltip="Edit singer"
+              (click)="startEditing(profile)"
+            >
+              <svg lucidePencil [size]="13" aria-hidden="true"></svg>
+              <span>Edit</span>
+            </button>
+
+            @if (pendingDeleteId() === profile.id) {
+              <button class="pill-btn danger-solid" type="button" (click)="deleteProfile(profile.id)">
+                Delete
+              </button>
+              <button class="pill-btn" type="button" (click)="pendingDeleteId.set(null)">Keep</button>
+            } @else {
+              <button
+                class="icon-btn danger"
+                type="button"
+                appTooltip="Delete profile"
+                [attr.aria-label]="'Delete ' + profile.name"
+                (click)="requestDelete(profile.id)"
+              >
+                <svg lucideTrash2 [size]="14" aria-hidden="true"></svg>
+              </button>
+            }
           </div>
+        }
+      </div>
 
-          <div class="edit-field full-span">
-            <span>Accent color</span>
-            <div class="color-row">
-              <div class="swatch-group">
-                @for (color of colorPresets; track color) {
+      <!-- Smooth Animated Inline Edit Drawer -->
+      <div
+        class="collapse-card is-nested"
+        [class.is-open]="editingProfileId() === profile.id"
+        [attr.aria-hidden]="editingProfileId() !== profile.id"
+        [attr.inert]="editingProfileId() !== profile.id ? '' : null"
+      >
+        <div class="collapse-card-inner">
+          <div class="editor-inline">
+            <div class="identity-row">
+              <div class="avatar-field">
+                <div class="avatar-uploader" [style.background]="editColor()">
+                  @if (editAvatar(); as avatarUrl) {
+                    <img [src]="avatarUrl" alt="Profile photo" />
+                  } @else {
+                    {{ editInitials() }}
+                  }
+                  <label class="avatar-file-label" appTooltip="Change photo">
+                    <input
+                      type="file"
+                      accept="image/*"
+                      aria-label="Change singer photo"
+                      (change)="chooseEditPhoto($event)"
+                    />
+                    <svg lucideCamera [size]="16" aria-hidden="true"></svg>
+                  </label>
+                </div>
+                @if (editAvatar()) {
                   <button
                     type="button"
-                    class="swatch-btn"
-                    [style.background]="color"
-                    [class.selected]="editColor().toLowerCase() === color.toLowerCase()"
-                    [attr.aria-label]="'Color ' + color"
-                    (click)="selectEditColor(color)"
-                  ></button>
+                    class="avatar-remove-btn"
+                    aria-label="Remove photo"
+                    appTooltip="Remove photo"
+                    (click)="clearEditPhoto()"
+                  >
+                    <svg lucideX [size]="11" aria-hidden="true"></svg>
+                  </button>
                 }
               </div>
-              <label class="custom-color-chip">
+
+              <label class="field-wrap flex-1">
+                <span>Name</span>
                 <input
-                  type="color"
-                  aria-label="Custom color"
-                  [ngModel]="editColor()"
-                  (ngModelChange)="editColor.set($event)"
+                  type="text"
+                  maxlength="40"
+                  [ngModel]="editName()"
+                  (ngModelChange)="editName.set($event)"
+                  (keydown.enter)="saveEdit()"
                 />
-                <span>Custom</span>
               </label>
             </div>
-          </div>
 
-          <div class="edit-actions full-span">
-            <div class="photo-actions">
-              <label class="pill-btn file-trigger">
-                <input type="file" accept="image/*" (change)="chooseEditPhoto($event)" />
-                <span>{{ editAvatar() ? 'Change photo' : 'Add photo' }}</span>
-              </label>
-              @if (editAvatar()) {
-                <button class="pill-btn danger" type="button" (click)="clearEditPhoto()">Remove</button>
-              }
+            <div class="voice-row">
+              <div class="field-wrap flex-1">
+                <div class="field-head">
+                  <span>Voice range</span>
+                  @if (editRangeLabel(); as range) {
+                    <span class="range-chip">{{ range }}</span>
+                  }
+                </div>
+                <app-dropdown
+                  [options]="voiceOptions"
+                  [value]="editVoiceType()"
+                  (valueChange)="setEditVoiceType($event)"
+                />
+              </div>
+
+              <button type="button" class="test-range-btn" (click)="testEditRange()">
+                <svg lucideMic [size]="15" aria-hidden="true"></svg>
+                <span>Test range</span>
+              </button>
             </div>
 
-            <div class="save-actions">
-              <button class="pill-btn" type="button" (click)="editingProfileId.set(null)">Cancel</button>
-              <button class="pill-btn primary" type="button" (click)="saveEdit()">
+            <div class="field-wrap">
+              <div class="field-head">
+                <span>Voice character</span>
+                <span class="field-note">Guides vocal timbre matching</span>
+              </div>
+              <div class="voice-char-segment" role="radiogroup" aria-label="Voice character">
+                @for (opt of voiceCharacterOptions; track opt.value) {
+                  <button
+                    type="button"
+                    [appTooltip]="opt.tip"
+                    [class.selected]="editVoiceCharacter() === opt.value"
+                    [attr.aria-pressed]="editVoiceCharacter() === opt.value"
+                    (click)="editVoiceCharacter.set(opt.value)"
+                  >
+                    {{ opt.label }}
+                  </button>
+                }
+              </div>
+            </div>
+
+            <app-color-picker
+              label="Accent color"
+              [value]="editColor()"
+              [presets]="colorPresets"
+              (valueChange)="editColor.set($event)"
+            />
+
+            <div class="editor-footer">
+              <button class="pill-btn" type="button" (click)="cancelEditing()">Cancel</button>
+              <button
+                class="pill-btn primary"
+                type="button"
+                [disabled]="!editName().trim()"
+                (click)="saveEdit()"
+              >
                 <svg lucideCheck [size]="14" aria-hidden="true"></svg>
-                <span>Save</span>
+                <span>Save changes</span>
               </button>
             </div>
           </div>
         </div>
-      } @else {
-        <div class="profile-meta">
-          <strong>{{ profile.name }}</strong>
-          <span>{{ profile.voiceType }} · {{ profileRange(profile) }}</span>
-        </div>
-
-        <div class="row-actions">
-          <button
-            class="pill-btn"
-            type="button"
-            appTooltip="Edit singer"
-            (click)="startEditing(profile)"
-          >
-            <svg lucidePencil [size]="13" aria-hidden="true"></svg>
-            <span>Edit</span>
-          </button>
-          <button
-            class="pill-btn"
-            type="button"
-            appTooltip="Calibrate vocal range"
-            (click)="startRecalibrating(profile)"
-          >
-            <svg lucideSlidersHorizontal [size]="13" aria-hidden="true"></svg>
-            <span>Range</span>
-          </button>
-
-          @if (pendingDeleteId() === profile.id) {
-            <button class="pill-btn danger-solid" type="button" (click)="deleteProfile(profile.id)">
-              Delete
-            </button>
-            <button class="pill-btn" type="button" (click)="pendingDeleteId.set(null)">Keep</button>
-          } @else {
-            <button
-              class="icon-btn danger"
-              type="button"
-              appTooltip="Delete profile"
-              [attr.aria-label]="'Delete ' + profile.name"
-              (click)="requestDelete(profile.id)"
-            >
-              <svg lucideTrash2 [size]="14" aria-hidden="true"></svg>
-            </button>
-          }
-        </div>
-      }
+      </div>
     </article>
   } @empty {
-    <p class="empty-note">No saved singers yet. Add one to enable automatic key matching.</p>
+    @if (!adding()) {
+      <p class="empty-note">No saved singers yet. Add one to enable automatic key matching.</p>
+    }
   }
 </div>
 
-<!-- Session Guests (only expanded cleanly when present, compact otherwise) -->
+<!-- Session Guests -->
 @if (guests().length) {
   <div class="hairline"></div>
   <div class="block-head">
@@ -163,7 +344,7 @@
 
   <div class="guest-list">
     @for (guest of guests(); track guest.id) {
-      <div class="guest-row" [style.--singer-color]="guest.accentColor">
+      <div class="guest-row">
         <span class="profile-avatar small" [style.background]="guest.accentColor">
           @if (guest.avatar) {
             <img [src]="guest.avatar" alt="" />
@@ -173,7 +354,7 @@
         </span>
         <span class="guest-meta">
           <strong>{{ guest.name }}</strong>
-          <small>{{ guest.voiceType }}</small>
+          <small>{{ profileMetaLine(guest) }}</small>
         </span>
         <button class="pill-btn" type="button" (click)="saveGuest(guest.id)">
           <svg lucideUserPlus [size]="13" aria-hidden="true"></svg>

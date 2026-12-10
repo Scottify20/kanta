@@ -167,6 +167,63 @@
   }
 }
 
+.syncing-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.48rem;
+}
+
+.sync-dot {
+  display: inline-block;
+  width: 0.44rem;
+  height: 0.44rem;
+  border-radius: 50%;
+  background: #7dd3fc;
+  box-shadow: 0 0 8px rgba(125, 211, 252, 0.78);
+  animation: kanta-lyrics-sync-pulse 1.2s ease-in-out infinite;
+}
+
+.lyrics-sync-pill {
+  @include glass.liquid-glass-pill(rgba(22, 26, 33, 0.68), blur(18px) saturate(160%), 0 6px 18px rgba(0, 0, 0, 0.24));
+  position: absolute;
+  top: 0.6rem;
+  right: 0.65rem;
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.3rem 0.78rem;
+  color: rgba(255, 255, 255, 0.88);
+  font-size: 0.76rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  pointer-events: none;
+  animation: kanta-sync-pill-in 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes kanta-lyrics-sync-pulse {
+  0%,
+  100% {
+    opacity: 0.38;
+    transform: scale(0.84);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.12);
+  }
+}
+
+@keyframes kanta-sync-pill-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -4px, 0) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
 .lyrics-stage {
   position: relative;
   display: flex;

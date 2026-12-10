@@ -1,0 +1,272 @@
+<div class="cal-backdrop" (click)="close()">
+  <section
+    class="cal-modal"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="mic-cal-modal-title"
+    (click)="$event.stopPropagation()"
+  >
+    <!-- Header -->
+    <header class="cal-header">
+      <div class="cal-title-meta">
+        <span class="cal-badge">
+          <svg lucideMic [size]="12" aria-hidden="true"></svg>
+          <span>{{ modeLabel() }}</span>
+        </span>
+        <span class="cal-device-name" [attr.title]="micPitch.activeDeviceLabel()">
+          {{ micPitch.activeDeviceLabel() }}
+        </span>
+      </div>
+
+      <button
+        type="button"
+        class="cal-close-btn"
+        aria-label="Close calibration"
+        (click)="close()"
+      >
+        <svg lucideX [size]="16" aria-hidden="true"></svg>
+      </button>
+    </header>
+
+    <!-- 3-Step Progress Stepper -->
+    <ol class="cal-stepper" aria-label="Calibration steps">
+      <li [class.is-active]="activeStepIndex() === 0 && phase() === 'running'" [class.is-done]="activeStepIndex() > 0">
+        <span class="step-dot">
+          @if (activeStepIndex() > 0) {
+            <svg lucideCheck [size]="10" aria-hidden="true"></svg>
+          } @else {
+            1
+          }
+        </span>
+        <span>Room floor</span>
+      </li>
+      <li class="step-line" [class.is-filled]="activeStepIndex() > 0" aria-hidden="true"></li>
+      <li [class.is-active]="activeStepIndex() === 1 && phase() === 'running'" [class.is-done]="activeStepIndex() > 1">
+        <span class="step-dot">
+          @if (activeStepIndex() > 1) {
+            <svg lucideCheck [size]="10" aria-hidden="true"></svg>
+          } @else {
+            2
+          }
+        </span>
+        <span>Voice sample</span>
+      </li>
+      <li class="step-line" [class.is-filled]="activeStepIndex() > 1" aria-hidden="true"></li>
+      <li [class.is-active]="phase() === 'review'" [class.is-done]="false">
+        <span class="step-dot">
+          @if (phase() === 'review') {
+            <svg lucideCheck [size]="10" aria-hidden="true"></svg>
+          } @else {
+            3
+          }
+        </span>
+        <span>Review</span>
+      </li>
+    </ol>
+
+    <!-- Central Visual Stage (Intro / Active / Failed) -->
+    @if (phase() !== 'review') {
+      <div class="cal-visual-stage">
+        <div
+          class="orb-wrap"
+          [class.is-running]="phase() === 'running'"
+          [class.is-room]="micPitch.calibrationStage() === 'room'"
+          [class.is-waiting]="micPitch.calibrationStage() === 'waiting-voice'"
+          [class.is-voice]="micPitch.calibrationStage() === 'voice'"
+          [class.is-clipping]="micPitch.calibrationTelemetry().hint === 'clipping'"
+          [class.is-failed]="phase() === 'failed'"
+        >
+          <span
+            class="orb-halo"
+            [style.transform]="'scale(' + haloScale().toFixed(3) + ')'"
+            aria-hidden="true"
+          ></span>
+
+          <svg class="orb-ring" viewBox="0 0 132 132" aria-hidden="true">
+            <circle class="ring-track" cx="66" cy="66" [attr.r]="ringRadius" />
+            <circle
+              class="ring-progress"
+              cx="66"
+              cy="66"
+              [attr.r]="ringRadius"
+              [attr.stroke-dasharray]="ringCircumference"
+              [attr.stroke-dashoffset]="ringDashOffset()"
+            />
+          </svg>
+
+          <div class="orb-core">
+            @if (phase() === 'failed') {
+              <svg lucideCircleAlert [size]="28" aria-hidden="true"></svg>
+            } @else {
+              <svg lucideMic [size]="26" aria-hidden="true"></svg>
+            }
+            @if (phase() === 'running') {
+              <span class="orb-readout">
+                @if (micPitch.calibrationStage() === 'room') {
+                  Quiet…
+                } @else if (micPitch.calibrationStage() === 'waiting-voice') {
+                  Speak
+                } @else {
+                  {{ micPitch.calibrationTelemetry().voicedSeconds.toFixed(1) }}s
+                }
+              </span>
+            }
+          </div>
+        </div>
+
+        <!-- Functional 4-Band Real-Time Vocal Spectrum Bars -->
+        <div class="spectrum-strip" [class.is-idle]="phase() !== 'running'" aria-hidden="true">
+          @for (val of micPitch.calibrationTelemetry().bands; track $index) {
+            <div class="spec-col">
+              <div class="spec-bar-track">
+                <span
+                  class="spec-bar-fill"
+                  [style.transform]="bandScaleTransform(val)"
+                ></span>
+              </div>
+              <span class="spec-label">{{ bandLabels[$index] }}</span>
+            </div>
+          }
+        </div>
+
+        @if (liveCoachingPill(); as pill) {
+          <span
+            class="coach-pill"
+            [class.is-good]="pill.tone === 'good'"
+            [class.is-warn]="pill.tone === 'warn'"
+            [class.is-danger]="pill.tone === 'danger'"
+            role="status"
+            aria-live="polite"
+          >
+            {{ pill.text }}
+          </span>
+        }
+      </div>
+
+      <div class="cal-copy">
+        <h2 id="mic-cal-modal-title">{{ stageHeadline() }}</h2>
+        <p>{{ stageInstruction() }}</p>
+      </div>
+
+      @if (phase() === 'intro') {
+        <ul class="cal-tips">
+          <li>Playback pauses automatically and Voice FX stays dry during measurement.</li>
+          <li>Hold the mic at your normal singing distance for the voice step.</li>
+        </ul>
+      }
+    } @else {
+      <!-- Step 3: Interactive Review & Live A/B Compare Stage -->
+      @if (micPitch.lastCalibration(); as cal) {
+        <div class="cal-copy is-review">
+          <h2 id="mic-cal-modal-title">{{ stageHeadline() }}</h2>
+          <p>{{ stageInstruction() }}</p>
+        </div>
+
+        <div class="review-metrics">
+          <div class="metric-box">
+            <span>Input trim</span>
+            <strong>{{ cal.appliedTrimDb > 0 ? '+' : '' }}{{ cal.appliedTrimDb }} dB</strong>
+          </div>
+          <div class="metric-box">
+            <span>Signal-to-noise</span>
+            <strong [class.is-good]="cal.snrDb >= 18">{{ roundValue(cal.snrDb) }} dB</strong>
+          </div>
+          <div class="metric-box">
+            <span>Leveler</span>
+            <strong>{{ cal.levelerRatio }}:1</strong>
+          </div>
+          <div class="metric-box">
+            <span>Gate floor</span>
+            <strong>{{ cal.recommendedGateDb }} dB</strong>
+          </div>
+        </div>
+
+        <!-- 3-Band Corrective EQ Visual Preview -->
+        <div class="eq-preview-card" [class.is-dry]="micPitch.calibrationCompareDry()">
+          <div class="eq-preview-head">
+            <span>Corrective Mic EQ</span>
+            <span class="eq-state-tag">
+              {{ micPitch.calibrationCompareDry() ? 'Bypassed (Raw)' : 'Active' }}
+            </span>
+          </div>
+
+          <div class="eq-bars-row">
+            @for (band of eqPreviewBars(); track band.label) {
+              <div class="eq-band">
+                <div class="eq-meter">
+                  <span
+                    class="eq-meter-fill"
+                    [class.is-boost]="band.direction === 'boost'"
+                    [class.is-cut]="band.direction === 'cut'"
+                    [style.height.%]="band.heightPct"
+                  ></span>
+                </div>
+                <strong>{{ band.formatted }}</strong>
+                <small>{{ band.label }} · {{ band.freq }}</small>
+              </div>
+            }
+          </div>
+        </div>
+
+        <!-- Live A/B Listening Bar -->
+        <div class="ab-bar">
+          <button
+            type="button"
+            class="ab-btn"
+            [class.is-active]="micPitch.monitorEnabled()"
+            appTooltip="Listen to your microphone live to preview calibration"
+            (click)="toggleLiveMonitor()"
+          >
+            <svg lucideHeadphones [size]="14" aria-hidden="true"></svg>
+            <span>{{ micPitch.monitorEnabled() ? 'Monitor on' : 'Listen live' }}</span>
+          </button>
+
+          <button
+            type="button"
+            class="ab-btn"
+            [class.is-dry]="micPitch.calibrationCompareDry()"
+            [disabled]="!micPitch.monitorEnabled()"
+            appTooltip="Toggle between raw uncalibrated mic and your new calibrated profile"
+            (click)="toggleCompareDry()"
+          >
+            <svg lucideVolume2 [size]="14" aria-hidden="true"></svg>
+            <span>{{ micPitch.calibrationCompareDry() ? 'Hearing: Raw' : 'Hearing: Calibrated' }}</span>
+          </button>
+        </div>
+      }
+    }
+
+    <!-- Footer Actions -->
+    <footer class="cal-footer">
+      @if (phase() === 'intro') {
+        <button type="button" class="pill-btn" (click)="close()">Cancel</button>
+        <button
+          type="button"
+          class="pill-btn primary"
+          [disabled]="micPitch.starting()"
+          (click)="beginCalibration()"
+        >
+          <svg lucideMic [size]="14" aria-hidden="true"></svg>
+          <span>{{ micPitch.starting() ? 'Starting mic…' : 'Start calibration' }}</span>
+        </button>
+      } @else if (phase() === 'running') {
+        <button type="button" class="pill-btn" (click)="cancelRun()">Cancel</button>
+      } @else if (phase() === 'failed') {
+        <button type="button" class="pill-btn" (click)="close()">Close</button>
+        <button type="button" class="pill-btn primary" (click)="beginCalibration()">
+          <svg lucideRotateCcw [size]="14" aria-hidden="true"></svg>
+          <span>Try again</span>
+        </button>
+      } @else {
+        <button type="button" class="pill-btn" (click)="beginCalibration()">
+          <svg lucideRotateCcw [size]="14" aria-hidden="true"></svg>
+          <span>Recalibrate</span>
+        </button>
+        <button type="button" class="pill-btn primary" (click)="close()">
+          <svg lucideCheck [size]="14" aria-hidden="true"></svg>
+          <span>Done</span>
+        </button>
+      }
+    </footer>
+  </section>
+</div>

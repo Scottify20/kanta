@@ -38,12 +38,12 @@
 }
 
 .badge {
-  padding: 0.16rem 0.58rem;
+  padding: 0.16rem 0.54rem;
   border-radius: 99rem;
   background: rgba(255, 255, 255, 0.1);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
   color: rgba(255, 255, 255, 0.8);
-  font-size: 0.69rem;
+  font-size: 0.67rem;
   font-weight: 650;
 
   &.word {
@@ -57,8 +57,8 @@
   }
 
   &.duet {
-    color: color-mix(in srgb, var(--cat-accent, #b9ace6) 90%, #ffffff);
-    background: color-mix(in srgb, var(--cat-accent, #b9ace6) 22%, transparent);
+    color: #fbcfe8;
+    background: rgba(244, 114, 182, 0.2);
   }
 }
 
@@ -265,7 +265,6 @@
   display: none;
 }
 
-/* Full pill segmented control matching QueueSheet & Library toolbar */
 .segmented {
   display: inline-flex;
   align-items: center;
@@ -302,15 +301,66 @@
   }
 }
 
+.candidates-wrap {
+  display: grid;
+  gap: 0.55rem;
+}
+
+.candidates-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding-inline: 0.12rem;
+}
+
+.candidates-count {
+  color: rgba(255, 255, 255, 0.68);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.link-btn {
+  padding: 0.12rem 0.35rem;
+  border: 0;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.74);
+  font: inherit;
+  font-size: 0.74rem;
+  font-weight: 600;
+  cursor: pointer;
+
+  &:hover:not(:disabled) {
+    color: #fff;
+    text-decoration: underline;
+  }
+
+  &:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+}
+
+.candidates-list {
+  display: grid;
+  gap: 0.48rem;
+}
+
 .candidate-box {
   display: grid;
-  gap: 0.75rem;
-  padding: 0.92rem 1rem;
-  border-radius: 1rem;
-  background: rgba(255, 255, 255, 0.09);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.22),
-    inset 0 0 0 1px color-mix(in srgb, var(--cat-accent, #b9ace6) 28%, transparent);
+  gap: 0.72rem;
+  padding: 0.78rem 0.92rem;
+  border-radius: 0.96rem;
+  background: rgba(255, 255, 255, 0.075);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.15);
+  transition: background-color 150ms ease, box-shadow 150ms ease;
+
+  &.is-expanded {
+    background: rgba(255, 255, 255, 0.1);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.24),
+      inset 0 0 0 1px rgba(255, 255, 255, 0.16);
+  }
 }
 
 .candidate-head {
@@ -319,22 +369,37 @@
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 0.6rem;
+}
 
-  p {
-    margin: 0;
-    color: rgba(255, 255, 255, 0.88);
-    font-size: 0.81rem;
+.candidate-meta {
+  display: grid;
+  gap: 0.16rem;
+  min-width: 0;
+}
 
-    strong {
-      color: #fff;
-    }
+.candidate-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.38rem;
+
+  strong {
+    color: #fff;
+    font-size: 0.85rem;
+    font-weight: 650;
   }
+}
+
+.candidate-sub {
+  color: rgba(255, 255, 255, 0.56);
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
 }
 
 .candidate-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.42rem;
+  gap: 0.4rem;
 }
 
 .preview-list {
@@ -387,6 +452,17 @@
   font-weight: 600;
   cursor: pointer;
   transition: background-color 150ms ease, transform 140ms var(--ease-spring-soft);
+
+  &.is-compact {
+    height: 1.98rem;
+    padding: 0 0.8rem;
+    font-size: 0.75rem;
+  }
+
+  &.is-active {
+    color: #fff;
+    background: rgba(255, 255, 255, 0.22);
+  }
 
   &:hover:not(:disabled) {
     color: #fff;

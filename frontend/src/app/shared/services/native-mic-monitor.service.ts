@@ -1,4 +1,5 @@
-import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
+import { DestroyRef, Injectable, NgZone, computed, inject, signal } from '@angular/core';
+import { Subject } from 'rxjs';
 
 export interface NativeAudioDeviceInfo {
   id: string;
@@ -21,6 +22,12 @@ export interface NativeMonitorStatus {
   renderPeriodFrames: number;
   estimatedRoundtripMs: number;
   lowLatencyShared: boolean;
+  inputChannels?: number;
+  underruns?: number;
+  overruns?: number;
+  peakLevel?: number;
+  driftPpm?: number;
+  gateOpen?: boolean;
   error: string | null;
 }
 
@@ -29,6 +36,8 @@ export interface NativeMonitorParams {
   monitorVolume: number;
   inputTrimDb: number;
   mixMatchDb: number;
+  /** 0 = Sum all channels, 1 = Ch 1 (Left), 2 = Ch 2 (Right) */
+  inputChannelMode: number;
 
   calEqEnabled: boolean;
   calLowEqDb: number;
@@ -66,7 +75,8 @@ const PREFER_NATIVE_KEY = 'kanta.mic.nativeMonitorEnabled';
 
 function getTauriInternals(): TauriInternals | null {
   if (typeof globalThis === 'undefined') return null;
-  const raw = (globalThis as unknown as { __TAURI_INTERNALS__?: TauriInternals }).__TAURI_INTERNALS__;
+  const raw = (globalThis as unknown as { __TAURI_INTERNALS__?: TauriInternals })
+    .__TAURI_INTERNALS__;
   return raw && typeof raw.invoke === 'function' ? raw : null;
 }
 
@@ -92,6 +102,7 @@ export function defaultNativeMonitorParams(): NativeMonitorParams {
     monitorVolume: 1.0,
     inputTrimDb: -8.0,
     mixMatchDb: 0.0,
+    inputChannelMode: 0,
 
     calEqEnabled: false,
     calLowEqDb: 0.0,
@@ -125,6 +136,7 @@ export function defaultNativeMonitorParams(): NativeMonitorParams {
 @Injectable({ providedIn: 'root' })
 export class NativeMicMonitorService {
   private readonly destroyRef = inject(DestroyRef);
+  private readonly ngZone = inject(NgZone);
 
   readonly isTauriRuntime = getTauriInternals() !== null;
   readonly supported = signal(false);
@@ -133,7 +145,12 @@ export class NativeMicMonitorService {
   readonly status = signal<NativeMonitorStatus | null>(null);
   readonly error = signal('');
 
+  /** Emits whenever the native Rust WASAPI stream drops unexpectedly (e.g. USB mic/speaker unplugged). */
+  readonly disconnected = new Subject<NativeMonitorStatus>();
+
   readonly canUseNative = computed(() => this.supported() && this.preferNative());
+
+  readonly inputChannels = computed(() => this.status()?.inputChannels ?? 0);
 
   readonly latencyBadgeText = computed(() => {
     const st = this.status();
@@ -142,16 +159,33 @@ export class NativeMicMonitorService {
     return st.lowLatencyShared ? `WASAPI ${ms}` : `Native ${ms}`;
   });
 
+  readonly healthSummary = computed(() => {
+    const st = this.status();
+    if (!this.running() || !st) return '';
+    const xruns = (st.underruns ?? 0) + (st.overruns ?? 0);
+    const drift = st.driftPpm ?? 0;
+    const parts: string[] = [];
+    if (st.sampleRate) parts.push(`${(st.sampleRate / 1000).toFixed(1)} kHz`);
+    if (st.inputChannels && st.inputChannels > 1) parts.push(`${st.inputChannels} ch`);
+    if (Math.abs(drift) >= 15) parts.push(`${drift > 0 ? '+' : ''}${drift} ppm`);
+    if (xruns > 0) parts.push(`${xruns} xruns`);
+    return parts.join(' · ');
+  });
+
   private lastParams: NativeMonitorParams = defaultNativeMonitorParams();
   private paramsInFlight = false;
   private queuedParams: NativeMonitorParams | null = null;
   private startSeq = 0;
+  private unlistenStatus: (() => void) | null = null;
 
   constructor() {
     if (this.isTauriRuntime) {
       void this.probeSupport();
+      void this.installDisconnectListener();
     }
     this.destroyRef.onDestroy(() => {
+      this.unlistenStatus?.();
+      this.unlistenStatus = null;
       void this.stop();
     });
   }
@@ -182,6 +216,19 @@ export class NativeMicMonitorService {
     }
   }
 
+  async refreshStatus(): Promise<NativeMonitorStatus | null> {
+    const tauri = getTauriInternals();
+    if (!tauri || !this.supported()) return null;
+    try {
+      const st = await tauri.invoke<NativeMonitorStatus>('mic_monitor_status');
+      this.status.set(st);
+      this.running.set(Boolean(st?.running));
+      return st;
+    } catch {
+      return null;
+    }
+  }
+
   async listDevices(): Promise<NativeAudioDeviceList> {
     const tauri = getTauriInternals();
     if (!tauri || !this.supported()) return { inputs: [], outputs: [] };
@@ -195,6 +242,7 @@ export class NativeMicMonitorService {
   async start(
     inputHint: string | null,
     outputHint: string | null,
+    captureMode: string = 'os-voice',
     initialParams?: Partial<NativeMonitorParams>,
   ): Promise<boolean> {
     const tauri = getTauriInternals();
@@ -212,6 +260,7 @@ export class NativeMicMonitorService {
       const st = await tauri.invoke<NativeMonitorStatus>('mic_monitor_start', {
         inputHint: inputHint?.trim() || null,
         outputHint: outputHint?.trim() || null,
+        captureMode,
         params: merged,
       });
       if (seq !== this.startSeq) {
@@ -258,7 +307,7 @@ export class NativeMicMonitorService {
     void this.flushParams(params);
   }
 
-  /** Immediately silences the Rust monitor output (used by Acoustic Feedback Guard). */
+  /** Immediately silences the Rust monitor output (used by Mute & Acoustic Feedback Guard). */
   hardMuteImmediate(): void {
     const muted: NativeMonitorParams = {
       ...this.lastParams,
@@ -270,6 +319,29 @@ export class NativeMicMonitorService {
     const tauri = getTauriInternals();
     if (!tauri) return;
     void tauri.invoke('mic_monitor_set_params', { params: muted }).catch(() => undefined);
+  }
+
+  private async installDisconnectListener(): Promise<void> {
+    try {
+      const { listen } = await import('@tauri-apps/api/event');
+      const unlisten = await listen<NativeMonitorStatus>('mic-monitor-status', (event) => {
+        const st = event.payload;
+        if (!st) return;
+        this.ngZone.run(() => {
+          this.status.set(st);
+          this.running.set(Boolean(st.running));
+          if (st.error) {
+            this.error.set(st.error);
+          }
+          if (!st.running && st.error) {
+            this.disconnected.next(st);
+          }
+        });
+      });
+      this.unlistenStatus = unlisten;
+    } catch {
+      // Event API unavailable in browser mode.
+    }
   }
 
   private async flushParams(params: NativeMonitorParams): Promise<void> {

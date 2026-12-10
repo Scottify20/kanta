@@ -1,8 +1,28 @@
 export type MicSensitivity = 'sensitive' | 'balanced' | 'strict';
 export type MicCaptureMode = 'studio' | 'os-voice' | 'denoise';
+export type MicInputChannelMode = 'sum' | 'left' | 'right';
 export type MicPermissionState = 'unknown' | 'granted' | 'denied' | 'error';
 export type MicCalibrationStage = 'idle' | 'room' | 'waiting-voice' | 'voice';
+export type MicCalibrationHint =
+  | 'idle'
+  | 'room-quiet'
+  | 'room-noisy'
+  | 'waiting-voice'
+  | 'good-level'
+  | 'too-quiet'
+  | 'clipping';
 export type VocalRegisterEstimate = 'chest' | 'mixed' | 'head';
+
+export interface MicCalibrationLiveTelemetry {
+  hint: MicCalibrationHint;
+  /** Normalized 0..1 levels for [Low 110-300Hz, Body 300-1.2kHz, Clarity 2.4-5.2kHz, Air 5.8-11kHz]. */
+  bands: readonly [number, number, number, number];
+  roomFloorDb: number | null;
+  voicedActive: boolean;
+  voicedSeconds: number;
+  targetVoicedSeconds: number;
+  clipped: boolean;
+}
 
 export interface MicDeviceOption {
   deviceId: string;
@@ -88,6 +108,7 @@ export const WORKLET_URL = '/mic-pitch-processor.js';
 export const MIC_DEVICE_KEY = 'kanta.mic.deviceId';
 export const MIC_SENSITIVITY_KEY = 'kanta.mic.sensitivity';
 export const MIC_CAPTURE_MODE_KEY = 'kanta.mic.captureMode';
+export const MIC_INPUT_CHANNEL_MODE_KEY = 'kanta.mic.inputChannelMode';
 export const MIC_AEC_KEY = 'kanta.mic.echoCancellation';
 export const MIC_MONITOR_ENABLED_KEY = 'kanta.mic.monitorEnabled';
 export const MIC_MONITOR_VOLUME_KEY = 'kanta.mic.monitorVolume';
@@ -131,6 +152,18 @@ export const SENSITIVITY_PRESETS: Record<MicSensitivity, SensitivityPreset> = {
   },
 };
 
+export function emptyCalibrationTelemetry(): MicCalibrationLiveTelemetry {
+  return {
+    hint: 'idle',
+    bands: [0, 0, 0, 0],
+    roomFloorDb: null,
+    voicedActive: false,
+    voicedSeconds: 0,
+    targetVoicedSeconds: 2.4,
+    clipped: false,
+  };
+}
+
 export function readStorage(key: string): string | null {
   try {
     return globalThis.localStorage?.getItem(key) ?? null;
@@ -164,6 +197,17 @@ export function readStoredCaptureMode(): MicCaptureMode {
   return raw === 'studio' || raw === 'os-voice' || raw === 'denoise' ? raw : 'os-voice';
 }
 
+export function readStoredInputChannelMode(): MicInputChannelMode {
+  const raw = readStorage(MIC_INPUT_CHANNEL_MODE_KEY);
+  return raw === 'left' || raw === 'right' || raw === 'sum' ? raw : 'sum';
+}
+
+export function inputChannelModeToNative(mode: MicInputChannelMode): number {
+  if (mode === 'left') return 1;
+  if (mode === 'right') return 2;
+  return 0;
+}
+
 export function buildProfileKey(deviceId: string, mode: MicCaptureMode): string {
   return `${deviceId || 'default'}::${mode}`;
 }
@@ -193,14 +237,22 @@ export function avgBandPower(
   fftSize: number,
   loHz: number,
   hiHz: number,
+  excludeCenterHz = 0,
+  excludeRatio = 0.14,
 ): number {
   const binHz = sampleRate / fftSize;
   const b0 = Math.max(1, Math.floor(loHz / binHz));
   const b1 = Math.min(freqDb.length - 1, Math.ceil(hiHz / binHz));
   if (b1 < b0) return 1e-12;
+  const exclLo = excludeCenterHz > 0 ? excludeCenterHz * (1 - excludeRatio) : 0;
+  const exclHi = excludeCenterHz > 0 ? excludeCenterHz * (1 + excludeRatio) : 0;
   let sumPow = 0;
   let count = 0;
   for (let i = b0; i <= b1; i++) {
+    if (excludeCenterHz > 0) {
+      const f = i * binHz;
+      if (f >= exclLo && f <= exclHi) continue;
+    }
     const db = freqDb[i];
     if (!Number.isFinite(db) || db <= -120) continue;
     sumPow += 10 ** (db / 10);
@@ -230,10 +282,6 @@ export function readFullBandStats(
   return { rms, rmsDb, peak };
 }
 
-/**
- * Estimates live vocal register (Chest / Mixed / Head) from harmonic spectral tilt (H1 - H2)
- * and upper harmonic density (2f..5f), optionally biased gently by pitch position.
- */
 export function estimateVocalRegister(
   analyser: AnalyserNode | null,
   freqBins: Float32Array<ArrayBuffer> | null,
@@ -268,12 +316,10 @@ export function estimateVocalRegister(
   const upperAvg = (h2 + h3 + h4 + h5) / 4;
   const upperRelDb = clamp(upperAvg - h1, -32, 12);
 
-  // Spectral chest score: strong H2..H5 relative to H1 indicates modal M1 chest resonance.
   const tiltChest = clamp((9 - h1MinusH2Db) / 16, 0, 1);
   const harmonicRichness = clamp((upperRelDb + 24) / 22, 0, 1);
   let chestWeight = tiltChest * 0.58 + harmonicRichness * 0.42;
 
-  // Gently blend pitch-relative context when the singer's sweet spot is known.
   if (comfortMidMidi != null && Number.isFinite(comfortMidMidi)) {
     const midi = hzToFractionalMidi(hz);
     const relSemitones = midi - comfortMidMidi;

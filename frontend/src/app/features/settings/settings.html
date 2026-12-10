@@ -34,52 +34,82 @@
     </header>
   </div>
 
-  <!-- Centered Sections + Snug Left-Side Navigation Rail -->
+  <!-- Centered Sections + Snug Left-Side Navigation Rail (with Horizontal Scroll Buttons on <= 960px) -->
   <div class="settings-workspace">
-    <nav
-      #navContainer
-      class="settings-nav"
-      role="tablist"
-      aria-label="Settings categories"
+    <div
+      class="settings-nav-shell"
+      [class.can-scroll-left]="navCanScrollLeft()"
+      [class.can-scroll-right]="navCanScrollRight()"
     >
-      <span
-        class="nav-indicator"
-        [class.is-ready]="indicator().ready"
-        [class.is-animated]="indicatorAnimated()"
-        [style.transform]="indicatorTransform()"
-        [style.width.px]="indicator().width"
-        [style.height.px]="indicator().height"
-        aria-hidden="true"
-      ></span>
-
-      @for (tab of tabs; track tab.id) {
+      @if (navCanScrollLeft()) {
         <button
-          #tabBtn
           type="button"
-          role="tab"
-          class="nav-tab"
-          [style.--item-accent]="tab.accent"
-          [class.active]="activeTab() === tab.id"
-          [attr.aria-selected]="activeTab() === tab.id"
-          (click)="selectTab(tab.id)"
+          class="nav-scroll-btn is-left"
+          aria-label="Scroll settings tabs left"
+          (click)="scrollNavBy(-1)"
         >
-          <span class="nav-icon" aria-hidden="true">
-            @switch (tab.id) {
-              @case ('audio') { <svg lucideVolume2 [size]="16"></svg> }
-              @case ('singers') { <svg lucideUsers [size]="16"></svg> }
-              @case ('lyrics') { <svg lucideMusic [size]="16"></svg> }
-              @case ('processing') { <svg lucideCpu [size]="16"></svg> }
-              @case ('library') { <svg lucideDatabase [size]="16"></svg> }
-              @case ('system') { <svg lucideShield [size]="16"></svg> }
-            }
-          </span>
-          <span class="nav-label">{{ tab.label }}</span>
-          @if (tab.id === 'library' && libraryTools.anyRunning()) {
-            <span class="nav-live-dot" aria-label="Background task running"></span>
-          }
+          <svg lucideChevronLeft [size]="16" aria-hidden="true"></svg>
         </button>
       }
-    </nav>
+
+      <nav
+        #navContainer
+        class="settings-nav"
+        role="tablist"
+        aria-label="Settings categories"
+      >
+        <span
+          class="nav-indicator"
+          [class.is-ready]="indicator().ready"
+          [class.is-animated]="indicatorAnimated()"
+          [style.transform]="indicatorTransform()"
+          [style.width.px]="indicator().width"
+          [style.height.px]="indicator().height"
+          aria-hidden="true"
+        ></span>
+
+        @for (tab of tabs; track tab.id) {
+          <button
+            #tabBtn
+            type="button"
+            role="tab"
+            class="nav-tab"
+            [style.--item-accent]="tab.accent"
+            [class.active]="activeTab() === tab.id"
+            [attr.aria-selected]="activeTab() === tab.id"
+            (click)="selectTab(tab.id)"
+          >
+            <span class="nav-icon" aria-hidden="true">
+              @switch (tab.id) {
+                @case ('audio') { <svg lucideVolume2 [size]="16"></svg> }
+                @case ('singers') { <svg lucideUsers [size]="16"></svg> }
+                @case ('lyrics') { <svg lucideMusic [size]="16"></svg> }
+                @case ('shortcuts') { <svg lucideKeyboard [size]="16"></svg> }
+                @case ('processing') { <svg lucideCpu [size]="16"></svg> }
+                @case ('library') { <svg lucideDatabase [size]="16"></svg> }
+                @case ('system') { <svg lucideShield [size]="16"></svg> }
+                @case ('about') { <svg lucideInfo [size]="16"></svg> }
+              }
+            </span>
+            <span class="nav-label">{{ tab.label }}</span>
+            @if (tab.id === 'library' && libraryTools.anyRunning()) {
+              <span class="nav-live-dot" aria-label="Background task running"></span>
+            }
+          </button>
+        }
+      </nav>
+
+      @if (navCanScrollRight()) {
+        <button
+          type="button"
+          class="nav-scroll-btn is-right"
+          aria-label="Scroll settings tabs right"
+          (click)="scrollNavBy(1)"
+        >
+          <svg lucideChevronRight [size]="16" aria-hidden="true"></svg>
+        </button>
+      }
+    </div>
 
     <!-- Horizontally Centered Active Tab Panel -->
     <div class="settings-panels">
@@ -153,21 +183,121 @@
               </div>
             </div>
 
-            <div class="list-row">
-              <div class="row-label">
-                <span>Guide vocal timbre</span>
-                <app-info-tip
-                  text="Applies to separated studio vocal stems when key-shifting. Original preserves the singer's natural vocal character; Deeper or Brighter shifts vocal formants."
-                />
+            <!-- Range-Aware Dynamic Vocal Pocket -->
+            <div class="list-row is-stacked">
+              <div class="row-head">
+                <div class="row-label-stack">
+                  <span class="row-label">
+                    <span>Vocal pocket (music carve)</span>
+                    <app-info-tip
+                      text="Gently carves space in the accompaniment around the active singer's vocal range plus 2.8 kHz presence so your voice stands out clearly without raising speaker feedback risk."
+                    />
+                  </span>
+                  <small class="row-hint">{{ vocalPocket.statusText() }}</small>
+                </div>
+
+                <div class="segmented" role="group" aria-label="Vocal pocket presets">
+                  @for (p of vocalPocket.presets; track p.id) {
+                    <button
+                      type="button"
+                      [appTooltip]="p.tip"
+                      [class.selected]="vocalPocket.activePreset() === p.id"
+                      (click)="vocalPocket.applyPreset(p.id)"
+                    >
+                      {{ p.label }}
+                    </button>
+                  }
+                </div>
               </div>
-              <div class="segmented" role="radiogroup" aria-label="Guide vocal timbre">
-                @for (opt of vocalTimbreOptions; track opt.value) {
+
+              <div class="pocket-controls-row">
+                <div class="slider-control is-wide">
+                  <input
+                    class="glass-slider"
+                    type="range"
+                    min="0"
+                    max="1"
+                    step="0.05"
+                    aria-label="Vocal pocket depth"
+                    [value]="vocalPocket.depth()"
+                    (input)="setVocalPocketDepth($event)"
+                  />
+                  <output class="value-chip">{{ vocalPocket.depthPercent() }}%</output>
+                </div>
+
+                <label
+                  class="pocket-dynamic-toggle"
+                  [class.is-dimmed]="vocalPocket.depth() <= 0.005"
+                  appTooltip="When enabled, deepens the carve automatically while the mic hears you singing and releases during instrumentals"
+                >
+                  <span>Dynamic</span>
+                  <input
+                    class="switch"
+                    type="checkbox"
+                    role="switch"
+                    [disabled]="vocalPocket.depth() <= 0.005"
+                    [checked]="vocalPocket.dynamic()"
+                    (change)="vocalPocket.setDynamic($any($event.target).checked)"
+                  />
+                </label>
+              </div>
+            </div>
+
+            <!-- Voice-Matched Lead & Backing Vocal Timbre -->
+            <div class="list-row is-stacked">
+              <div class="row-head">
+                <div class="row-label-stack">
+                  <span class="row-label">
+                    <span>Vocal timbre (lead &amp; backing)</span>
+                    <app-info-tip
+                      text="Shapes studio vocal stem formants across key shifts. Match automatically compares the active singer's calibrated voice against the song's vocal profile (100% on Lead Vocals, 45% blend on Backing Vocals), or drag the slider to fine-tune manually."
+                    />
+                  </span>
+                  <small class="row-hint">{{ vocalTimbreCaption() }}</small>
+                </div>
+
+                <div class="segmented" role="radiogroup" aria-label="Vocal timbre preset">
+                  @for (preset of vocalTimbre.presets; track preset.value) {
+                    <button
+                      type="button"
+                      [appTooltip]="preset.tip"
+                      [class.selected]="vocalTimbre.mode() === preset.value"
+                      (click)="vocalTimbre.setMode(preset.value)"
+                    >
+                      {{ preset.label }}
+                    </button>
+                  }
+                </div>
+              </div>
+
+              <div class="timbre-controls-row">
+                <div class="slider-control is-wide">
+                  <div class="slider-detent-wrap">
+                    <input
+                      class="glass-slider"
+                      type="range"
+                      [min]="vocalTimbre.minSemitones"
+                      [max]="vocalTimbre.maxSemitones"
+                      step="0.5"
+                      aria-label="Vocal formant shift in semitones"
+                      [value]="vocalTimbre.sliderValue()"
+                      (dblclick)="vocalTimbre.resetToMatch()"
+                      (input)="setVocalFormant($event)"
+                    />
+                    <span class="slider-center-detent" aria-hidden="true"></span>
+                  </div>
+                  <output class="value-chip">{{ vocalTimbre.formattedLead() }}</output>
+                </div>
+
+                @if (vocalTimbre.mode() === 'custom') {
                   <button
                     type="button"
-                    [class.selected]="playbackSettings.vocalTimbreMode() === opt.value"
-                    (click)="playbackSettings.setVocalTimbreMode(opt.value)"
+                    class="pill-btn"
+                    appTooltip="Return to automatic singer-matched vocal timbre"
+                    (click)="vocalTimbre.resetToMatch()"
                   >
-                    {{ opt.label }}
+                    <svg lucideRotateCcw [size]="13" aria-hidden="true"></svg>
+                    <span>Match</span>
                   </button>
                 }
               </div>
@@ -201,6 +331,26 @@
                 />
                 <output class="value-chip">{{ midiGainTrimLabel() }}</output>
               </div>
+            </div>
+
+            <div class="list-row">
+              <div class="row-label-stack">
+                <span class="row-label">
+                  <label for="settings-midi-auto-level">Auto loudness leveling</label>
+                  <app-info-tip
+                    text="Automatically balances MIDI playback loudness toward the -18 LUFS ReplayGain target and remembers each song's level."
+                  />
+                </span>
+                <small class="row-hint">Smoothly levels quiet or loud MIDIs without clipping.</small>
+              </div>
+              <input
+                id="settings-midi-auto-level"
+                class="switch"
+                type="checkbox"
+                role="switch"
+                [checked]="playbackSettings.midiAutoLevelEnabled()"
+                (change)="playbackSettings.setMidiAutoLevelEnabled($any($event.target).checked)"
+              />
             </div>
 
             <div class="list-row">
@@ -418,12 +568,194 @@
       <!-- TAB 3: LYRICS & DISPLAY -->
       @if (activeTab() === 'lyrics') {
         <div class="tab-content" role="tabpanel">
+          <app-settings-section [title]="'Interface & Display'" [flush]="true">
+            <svg section-icon lucideSlidersHorizontal [size]="19"></svg>
+
+            <div class="list-row">
+              <div class="row-label-stack">
+                <span class="row-label">
+                  <span>Interface scale</span>
+                  <app-info-tip
+                    text="Uniformly scales buttons, cards, sidebars, and labels together (80%–200%) so layouts stay balanced on laptops, monitors, and TVs. Karaoke lyrics scale independently in the player."
+                  />
+                </span>
+                <small class="row-hint">Adjusts overall UI density cleanly across all views.</small>
+              </div>
+              <div class="row-controls">
+                <div class="slider-control is-stepped">
+                  <button
+                    type="button"
+                    class="scale-step-btn"
+                    appTooltip="Decrease interface scale"
+                    aria-label="Decrease interface scale"
+                    [disabled]="!canDecreaseUiScale()"
+                    (click)="stepUiScale(-uiScaleStep)"
+                  >
+                    <svg lucideMinus [size]="13" aria-hidden="true"></svg>
+                  </button>
+                  <input
+                    class="glass-slider"
+                    type="range"
+                    [min]="uiScaleMin"
+                    [max]="uiScaleMax"
+                    [step]="uiScaleStep"
+                    aria-label="Interface scale"
+                    [value]="layout.uiScale()"
+                    (input)="setUiScale($event)"
+                  />
+                  <button
+                    type="button"
+                    class="scale-step-btn"
+                    appTooltip="Increase interface scale"
+                    aria-label="Increase interface scale"
+                    [disabled]="!canIncreaseUiScale()"
+                    (click)="stepUiScale(uiScaleStep)"
+                  >
+                    <svg lucidePlus [size]="13" aria-hidden="true"></svg>
+                  </button>
+                  <output class="value-chip">{{ uiScaleLabel() }}</output>
+                </div>
+                @if (uiScaleModified()) {
+                  <button
+                    type="button"
+                    class="pill-btn"
+                    appTooltip="Reset interface scale to 100%"
+                    (click)="resetUiScale()"
+                  >
+                    <svg lucideRotateCcw [size]="13" aria-hidden="true"></svg>
+                    <span>Reset</span>
+                  </button>
+                }
+              </div>
+            </div>
+
+            <div class="list-row">
+              <div class="row-label-stack">
+                <span class="row-label">
+                  <label for="settings-reduced-glass">Reduced glass</label>
+                  <app-info-tip
+                    text="Disables backdrop blur effects and freezes the idle aurora animation to cut integrated GPU usage on older laptops or party setups."
+                  />
+                </span>
+                <small class="row-hint">Low-power graphics mode for smoother playback on integrated GPUs.</small>
+              </div>
+              <input
+                id="settings-reduced-glass"
+                class="switch"
+                type="checkbox"
+                role="switch"
+                [checked]="layout.reducedGlass()"
+                (change)="layout.setReducedGlass($any($event.target).checked)"
+              />
+            </div>
+
+            @if (isTauriDesktop) {
+              <div class="list-row is-stacked">
+                <div class="row-head">
+                  <div class="row-label-stack">
+                    <span class="row-label">
+                      <span>UI graphics processor</span>
+                      <app-info-tip
+                        text="Choose whether WebView2 renders Kanta's interface on your integrated GPU (keeps dedicated VRAM free for AI stem separation) or your dedicated GPU (smoothest glass blur on 4K/high-refresh monitors). Takes effect after restarting Kanta."
+                      />
+                    </span>
+                    <small class="row-hint">
+                      {{
+                        uiGpuRestartRequired()
+                          ? 'Restart Kanta to apply your new UI graphics processor.'
+                          : uiGpuMode() === 'igpu'
+                            ? 'Using low-power integrated GPU to preserve dedicated VRAM.'
+                            : uiGpuMode() === 'dgpu'
+                              ? 'Using dedicated GPU for high-frame-rate blur & animations.'
+                              : 'Following Windows system graphics preference.'
+                      }}
+                    </small>
+                  </div>
+
+                  <div class="row-controls">
+                    <div class="segmented" role="radiogroup" aria-label="UI graphics processor">
+                      @for (opt of uiGpuOptions; track opt.value) {
+                        <button
+                          type="button"
+                          [appTooltip]="opt.tip"
+                          [disabled]="savingUiGpu()"
+                          [class.selected]="uiGpuMode() === opt.value"
+                          (click)="setUiGpuMode(opt.value)"
+                        >
+                          {{ opt.label }}
+                        </button>
+                      }
+                    </div>
+                  </div>
+                </div>
+
+                @if (uiGpuRestartRequired()) {
+                  <div class="restart-callout" role="status">
+                    <span>Restart required to switch WebView2 GPU adapter.</span>
+                    <button type="button" class="pill-btn primary" (click)="restartApp()">
+                      <svg lucideRefreshCw [size]="13" aria-hidden="true"></svg>
+                      <span>Restart Kanta</span>
+                    </button>
+                  </div>
+                }
+              </div>
+            }
+          </app-settings-section>
+
           <app-settings-section
             [title]="'Lyrics Sources'"
             tip="Providers are searched in priority order for studio audio tracks. Keep word-synced sources at the top for syllable timing; .kar files also supply native syllable lyrics."
           >
             <svg section-icon lucideMusic [size]="19"></svg>
             <app-settings-lyrics />
+          </app-settings-section>
+
+          <app-settings-section [title]="'Automatic Enrichment'" [flush]="true">
+            <svg section-icon lucideSparkles [size]="19"></svg>
+
+            <div class="list-row">
+              <div class="row-label-stack">
+                <span class="row-label">
+                  <label for="settings-auto-reflow-midi">Auto-reflow MIDI lyrics</label>
+                  <app-info-tip
+                    text="When playing or queuing standalone MIDI/KAR songs, fetches matching LRC/TTML lyrics in the background to fix line breaks, casing, and censorship while keeping MIDI timing."
+                  />
+                </span>
+                <small class="row-hint">
+                  Never delays playback longer than 3 seconds; updates lyrics live once ready.
+                </small>
+              </div>
+              <input
+                id="settings-auto-reflow-midi"
+                class="switch"
+                type="checkbox"
+                role="switch"
+                [checked]="playbackSettings.autoReflowMidiLyrics()"
+                (change)="playbackSettings.setAutoReflowMidiLyrics($any($event.target).checked)"
+              />
+            </div>
+
+            <div class="list-row">
+              <div class="row-label-stack">
+                <span class="row-label">
+                  <label for="settings-auto-enrich-meta">Auto-fetch missing covers &amp; tags</label>
+                  <app-info-tip
+                    text="Silently looks up missing album artwork and tags when a song is queued or played, updating Now Playing details, lyrics colors, and catalog entries without interrupting audio."
+                  />
+                </span>
+                <small class="row-hint">
+                  Runs quietly in the background and caches misses for 7 days.
+                </small>
+              </div>
+              <input
+                id="settings-auto-enrich-meta"
+                class="switch"
+                type="checkbox"
+                role="switch"
+                [checked]="playbackSettings.autoFetchMissingMetadata()"
+                (change)="playbackSettings.setAutoFetchMissingMetadata($any($event.target).checked)"
+              />
+            </div>
           </app-settings-section>
 
           <app-settings-section [title]="'Transliteration'" [flush]="true">
@@ -629,7 +961,20 @@
         </div>
       }
 
-      <!-- TAB 4: PROCESSING & OUTPUT -->
+      <!-- TAB 4: KEYBOARD SHORTCUTS -->
+      @if (activeTab() === 'shortcuts') {
+        <div class="tab-content" role="tabpanel">
+          <app-settings-section
+            [title]="'Keyboard Shortcuts'"
+            tip="View and customize shortcuts across Playback, Microphone & Voice FX, and Navigation. Saved automatically and included in Settings backups."
+          >
+            <svg section-icon lucideKeyboard [size]="19"></svg>
+            <app-settings-shortcuts />
+          </app-settings-section>
+        </div>
+      }
+
+      <!-- TAB 5: PROCESSING & OUTPUT -->
       @if (activeTab() === 'processing') {
         <div class="tab-content" role="tabpanel">
           <app-settings-section [title]="'Stem Separation'" [flush]="true">
@@ -702,16 +1047,19 @@
 
             <div class="list-row is-stacked">
               <div class="row-label">
-                <span>Stem format</span>
-                <app-info-tip text="Applies to newly separated audio stems. Opus 192k is perceptually transparent at ~40% smaller size than MP3 320k. MIDI/KAR tracks remain native (~40 KB)." />
+                <span>Max output quality</span>
+                <app-info-tip text="Sets the quality ceiling for newly separated stems and original copies. Lossless sources encode up to this format; lower-bitrate lossy sources automatically fall back to match their source quality without upscaling. MIDI/KAR tracks remain native (~40 KB)." />
               </div>
               <app-settings-option-group
-                label="Output audio format"
+                label="Maximum output audio quality"
                 [columns]="4"
                 [options]="qualityOptions()"
                 [selected]="outputQuality()"
                 (selectedChange)="setOutputQuality($event)"
               />
+              <small class="row-hint">
+                Acts as a maximum ceiling: lower-bitrate lossy sources automatically fall back to matching source quality and are never upscaled.
+              </small>
             </div>
 
             <div class="list-row">
@@ -829,15 +1177,18 @@
         </div>
       }
 
-      <!-- TAB 5: LIBRARY & BATCH TOOLS -->
+      <!-- TAB 6: LIBRARY & BATCH TOOLS -->
       @if (activeTab() === 'library') {
         <div class="tab-content" role="tabpanel">
           <app-settings-section
-            [title]="'Overview & Batch Tools'"
+            [title]="'Catalog & Batch Tools'"
             tip="Inspect catalog health, clean cached files, and run background batch analysis, lyrics, metadata, or MIDI/KAR archive imports."
           >
             <svg section-icon lucideDatabase [size]="19"></svg>
-            <app-library-analysis-panel (browseMidiArchive)="openPicker('midi_archive')" />
+            <app-library-analysis-panel
+              (browseMidiArchive)="openPicker('midi_archive')"
+              (browseMidiArchiveFile)="openArchiveFilePicker()"
+            />
           </app-settings-section>
 
           <app-settings-section
@@ -944,29 +1295,81 @@
           </app-settings-section>
 
           <app-settings-section
-            [title]="'Tag Separators'"
-            tip="Splits combined artist or genre tags into separate catalog entries. Press Enter to add."
+            [title]="'Tag Separators & Protected Names'"
+            tip="Splits combined artist or genre tags into separate catalog entries, while keeping protected band or duo names intact. Press Enter to add."
           >
             <svg section-icon lucideTags [size]="19"></svg>
             <app-delimiter-chips
-              label="Artists"
+              label="Artist separators"
               [values]="artistDelimiters()"
               [defaults]="defaultArtistDelimiters"
               (valuesChange)="setArtistDelimiters($event)"
             />
             <app-delimiter-chips
-              label="Genres"
+              label="Genre separators"
               [values]="genreDelimiters()"
               [defaults]="defaultGenreDelimiters"
               (valuesChange)="setGenreDelimiters($event)"
+            />
+            <app-delimiter-chips
+              label="Protected names (never split)"
+              hint="Keep custom artist, duo, or genre names containing &, /, +, or commas together. Common acts like Ben&Ben, AC/DC, and Earth, Wind & Fire are already protected."
+              placeholder="e.g. Band & Name — press Enter"
+              itemLabel="name"
+              [mono]="false"
+              [caseInsensitive]="true"
+              [allowClear]="true"
+              [maxItems]="128"
+              [maxLength]="128"
+              [values]="protectedNames()"
+              (valuesChange)="setProtectedNames($event)"
             />
           </app-settings-section>
         </div>
       }
 
-      <!-- TAB 6: BACKUP & SYSTEM -->
+      <!-- TAB 7: BACKUP & SYSTEM -->
       @if (activeTab() === 'system') {
         <div class="tab-content" role="tabpanel">
+          <app-settings-section [title]="'Local Data & Privacy'" [flush]="true">
+            <svg section-icon lucideLock [size]="19"></svg>
+
+            <div class="list-row is-stacked">
+              <div class="privacy-notice">
+                <strong>Your data stays inside Kanta</strong>
+                <p>
+                  Search picks, local playback activity, and singer profiles are stored exclusively
+                  on your device to rank search results faster, match song keys to your vocal range,
+                  and tailor recommendations (including optional music integrations you choose to
+                  connect). None of this activity is uploaded, tracked, or shared outside the app.
+                </p>
+              </div>
+            </div>
+
+            <div class="list-row">
+              <div class="row-label-stack">
+                <span class="row-label">
+                  <span>Search ranking history</span>
+                  <app-info-tip
+                    text="Kanta uses your local search picks and playback activity to surface your favorite songs and artists faster. Clearing resets search ranking back to default."
+                  />
+                </span>
+                <small class="row-hint">
+                  {{ searchHistory.hasHistory() ? 'Local ranking heuristics are active on this device.' : 'No local search ranking history stored.' }}
+                </small>
+              </div>
+              <button
+                type="button"
+                class="pill-btn danger"
+                [disabled]="!searchHistory.hasHistory()"
+                (click)="clearSearchHistory()"
+              >
+                <svg lucideTrash2 [size]="14" aria-hidden="true"></svg>
+                <span>Clear history</span>
+              </button>
+            </div>
+          </app-settings-section>
+
           <app-settings-section [title]="'Backup, Reset & Diagnostics'" [plain]="true">
             <svg section-icon lucideShield [size]="19"></svg>
             <app-backup-system-panel
@@ -975,6 +1378,16 @@
               (backupImported)="onBackupImported($event)"
               (settingsReset)="onSettingsReset($event)"
             />
+          </app-settings-section>
+        </div>
+      }
+
+      <!-- TAB 8: ABOUT KANTA -->
+      @if (activeTab() === 'about') {
+        <div class="tab-content" role="tabpanel">
+          <app-settings-section [title]="'About Kanta'" [plain]="true">
+            <svg section-icon lucideInfo [size]="19"></svg>
+            <app-about-panel [acceleratorLabel]="activeAcceleratorLabel()" />
           </app-settings-section>
         </div>
       }

@@ -14,7 +14,7 @@
     aria-label="Open navigation"
     (click)="openFromEdge()"
   >
-    <svg lucideChevronRight [size]="14" aria-hidden="true"></svg>
+    <svg class="edge-chevron" lucideChevronRight aria-hidden="true"></svg>
     @if (libraryTools.anyRunning()) {
       <span class="edge-batch-dot" aria-hidden="true"></span>
     }
@@ -30,9 +30,9 @@
         (click)="dismiss()"
       >
         <span class="nav-indicator" aria-hidden="true">
-          <svg lucideHome [size]="23"></svg>
+          <svg class="nav-icon" lucideDisc3></svg>
         </span>
-        <span class="nav-label">Home</span>
+        <span class="nav-label">Player</span>
       </a>
 
       <a
@@ -42,7 +42,7 @@
         (click)="dismiss()"
       >
         <span class="nav-indicator" aria-hidden="true">
-          <svg lucideLayoutGrid [size]="23"></svg>
+          <svg class="nav-icon" lucideLayoutGrid></svg>
         </span>
         <span class="nav-label">Catalog</span>
       </a>
@@ -54,7 +54,7 @@
         (click)="dismiss()"
       >
         <span class="nav-indicator" aria-hidden="true">
-          <svg lucideSettings [size]="23"></svg>
+          <svg class="nav-icon" lucideSettings></svg>
           @if (libraryTools.anyRunning()) {
             <span class="nav-batch-dot" aria-label="Batch job running"></span>
           }

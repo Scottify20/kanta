@@ -35,7 +35,6 @@ import { InfoTip } from '../../../../shared/components/info-tip/info-tip';
     .settings-group {
       display: grid;
       gap: 0.7rem;
-      margin-top: 0.8rem;
     }
 
     .group-header {
@@ -85,14 +84,18 @@ import { InfoTip } from '../../../../shared/components/info-tip/info-tip';
     }
 
     .group-surface {
+      position: relative;
+      isolation: isolate;
       display: grid;
       gap: 0.95rem;
       padding: 1.15rem 1.25rem;
       border: 0;
       border-radius: 1.25rem;
-      background: rgba(24, 29, 38, 0.52);
-      backdrop-filter: blur(26px) saturate(165%);
-      -webkit-backdrop-filter: blur(26px) saturate(165%);
+      overflow: clip;
+      transform: translateZ(0);
+      background: rgba(24, 29, 38, 0.54);
+      backdrop-filter: var(--glass-blur-override, blur(18px) saturate(155%));
+      -webkit-backdrop-filter: var(--glass-blur-override, blur(18px) saturate(155%));
       box-shadow:
         inset 0 1px 0 rgba(255, 255, 255, 0.16),
         inset 0 -1px 0 rgba(255, 255, 255, 0.04),
@@ -101,10 +104,12 @@ import { InfoTip } from '../../../../shared/components/info-tip/info-tip';
       &.is-flush {
         gap: 0;
         padding: 0;
-        overflow: hidden;
       }
 
       &.is-plain {
+        isolation: auto;
+        overflow: visible;
+        transform: none;
         padding: 0;
         background: transparent;
         backdrop-filter: none;

@@ -1,0 +1,105 @@
+@use './tokens';
+
+/* Unified borderless liquid-glass contour for all CDK popup panels */
+.kanta-popup-pane .popup-content {
+  @include tokens.liquid-glass-panel;
+  width: max-content;
+  max-width: min(28rem, calc(100vw - 2rem));
+  overflow: clip;
+  --popup-shift-y: -6px;
+  transform-origin: top center;
+  @include tokens.popup-enter;
+
+  &.is-hover-popup {
+    overflow: visible;
+  }
+
+  &[data-placement='below'][data-align='start'] {
+    transform-origin: top left;
+  }
+
+  &[data-placement='below'][data-align='end'] {
+    transform-origin: top right;
+  }
+
+  &[data-placement='above'] {
+    --popup-shift-y: 6px;
+    transform-origin: bottom center;
+
+    &[data-align='start'] {
+      transform-origin: bottom left;
+    }
+
+    &[data-align='end'] {
+      transform-origin: bottom right;
+    }
+  }
+
+  &.leaving {
+    @include tokens.popup-leave;
+    pointer-events: none;
+  }
+}
+
+/* Hover-triggered child submenu flyout overlay */
+.kanta-submenu-pane {
+  .submenu-flyout {
+    @include tokens.liquid-glass-panel;
+    min-width: 15.5rem;
+    max-width: min(22rem, calc(100vw - 2rem));
+    padding: 0.55rem;
+    overflow: clip;
+    transform-origin: top left;
+    animation: kanta-flyout-in-right 200ms var(--ease-spring-soft) both;
+
+    &.from-left {
+      transform-origin: top right;
+      animation-name: kanta-flyout-in-left;
+    }
+
+    &.is-leaving {
+      animation: kanta-flyout-out 130ms cubic-bezier(0.4, 0, 1, 1) forwards;
+      pointer-events: none;
+    }
+  }
+}
+
+@keyframes kanta-flyout-in-right {
+  from {
+    opacity: 0;
+    transform: translate3d(-8px, 0, 0) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes kanta-flyout-in-left {
+  from {
+    opacity: 0;
+    transform: translate3d(8px, 0, 0) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes kanta-flyout-out {
+  from {
+    opacity: 1;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.965);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kanta-popup-pane .popup-content,
+  .kanta-submenu-pane .submenu-flyout {
+    animation: none !important;
+  }
+}

@@ -1,6 +1,19 @@
 import { Overlay, OverlayRef } from '@angular/cdk/overlay';
 import { ComponentPortal } from '@angular/cdk/portal';
-import { Component, Directive, ElementRef, OnDestroy, effect, inject, input, signal } from '@angular/core';
+import {
+  Component,
+  DestroyRef,
+  Directive,
+  ElementRef,
+  OnDestroy,
+  effect,
+  inject,
+  input,
+  signal,
+} from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { NavigationStart, Router } from '@angular/router';
+import { filter } from 'rxjs';
 
 import { PopupHoverGroupService } from '../components/popup-panel/popup-panel';
 
@@ -15,16 +28,18 @@ export class TooltipBubble {
 
 const SHOW_DELAY_MS = 350;
 const LEAVE_MS = 120;
+const activeTooltips = new Set<Tooltip>();
 
 @Directive({
   selector: '[appTooltip]',
   host: {
     '(mouseenter)': 'schedule()',
-    '(focus)': 'schedule()',
+    '(focus)': 'onFocus()',
     '(mouseleave)': 'hide()',
     '(blur)': 'hide()',
-    '(click)': 'hide()',
-    '(dragstart)': 'hide()',
+    '(pointerdown)': 'hideImmediate()',
+    '(click)': 'hideImmediate()',
+    '(dragstart)': 'hideImmediate()',
   },
 })
 export class Tooltip implements OnDestroy {
@@ -34,17 +49,48 @@ export class Tooltip implements OnDestroy {
   private readonly overlay = inject(Overlay);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly hoverGroups = inject(PopupHoverGroupService);
+  private readonly router = inject(Router, { optional: true });
+  private readonly destroyRef = inject(DestroyRef);
+
   private overlayRef: OverlayRef | null = null;
   private showTimer: ReturnType<typeof setTimeout> | null = null;
   private leaveTimer: ReturnType<typeof setTimeout> | null = null;
   private bubble: TooltipBubble | null = null;
 
+  private readonly onWindowBlur = (): void => this.hideImmediate();
+
   constructor() {
     effect(() => {
-      if (this.hoverGroups.armedGroup() && this.isSuppressedByHoverGroup()) {
-        this.hide();
+      const nextText = this.appTooltip();
+      if (!nextText) {
+        this.hideImmediate();
+      } else if (this.bubble && this.overlayRef?.hasAttached()) {
+        this.bubble.text.set(nextText);
       }
     });
+
+    effect(() => {
+      if (this.hoverGroups.armedGroup() && this.isSuppressedByHoverGroup()) {
+        this.hideImmediate();
+      }
+    });
+
+    this.router?.events
+      .pipe(
+        filter((event): event is NavigationStart => event instanceof NavigationStart),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe(() => this.hideImmediate());
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener('blur', this.onWindowBlur);
+    }
+  }
+
+  onFocus(): void {
+    if (this.host.nativeElement.matches(':focus-visible')) {
+      this.schedule();
+    }
   }
 
   schedule(): void {
@@ -74,14 +120,34 @@ export class Tooltip implements OnDestroy {
     this.bubble?.leaving.set(true);
     this.leaveTimer = setTimeout(() => {
       this.leaveTimer = null;
-      this.overlayRef?.detach();
+      this.detachNow();
     }, LEAVE_MS);
   }
 
-  ngOnDestroy(): void {
+  hideImmediate(): void {
+    if (this.showTimer) {
+      clearTimeout(this.showTimer);
+      this.showTimer = null;
+    }
     this.cancelLeave();
-    if (this.showTimer) clearTimeout(this.showTimer);
+    this.detachNow();
+  }
+
+  ngOnDestroy(): void {
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('blur', this.onWindowBlur);
+    }
+    this.hideImmediate();
     this.overlayRef?.dispose();
+    this.overlayRef = null;
+  }
+
+  private detachNow(): void {
+    activeTooltips.delete(this);
+    if (this.overlayRef?.hasAttached()) {
+      this.overlayRef.detach();
+    }
+    this.bubble = null;
   }
 
   private isSuppressedByHoverGroup(): boolean {
@@ -102,14 +168,35 @@ export class Tooltip implements OnDestroy {
   }
 
   private show(): void {
+    const el = this.host.nativeElement;
+    if (!el.isConnected || el.getClientRects().length === 0) return;
+    const text = this.appTooltip();
+    if (!text) return;
+
+    for (const other of activeTooltips) {
+      if (other !== this) other.hideImmediate();
+    }
+
     const above = this.tooltipPosition() === 'above';
     const positions = [
-      { originX: 'center', originY: above ? 'top' : 'bottom', overlayX: 'center', overlayY: above ? 'bottom' : 'top', offsetY: above ? -8 : 8 },
-      { originX: 'center', originY: above ? 'bottom' : 'top', overlayX: 'center', overlayY: above ? 'top' : 'bottom', offsetY: above ? 8 : -8 },
+      {
+        originX: 'center',
+        originY: above ? 'top' : 'bottom',
+        overlayX: 'center',
+        overlayY: above ? 'bottom' : 'top',
+        offsetY: above ? -8 : 8,
+      },
+      {
+        originX: 'center',
+        originY: above ? 'bottom' : 'top',
+        overlayX: 'center',
+        overlayY: above ? 'top' : 'bottom',
+        offsetY: above ? 8 : -8,
+      },
     ] as const;
     const strategy = this.overlay
       .position()
-      .flexibleConnectedTo(this.host.nativeElement)
+      .flexibleConnectedTo(el)
       .withPositions([...positions])
       .withPush(true)
       .withViewportMargin(8);
@@ -119,7 +206,8 @@ export class Tooltip implements OnDestroy {
       panelClass: 'kanta-tooltip-pane',
     });
     const ref = this.overlayRef.attach(new ComponentPortal(TooltipBubble));
-    ref.instance.text.set(this.appTooltip());
+    ref.instance.text.set(text);
     this.bubble = ref.instance;
+    activeTooltips.add(this);
   }
 }

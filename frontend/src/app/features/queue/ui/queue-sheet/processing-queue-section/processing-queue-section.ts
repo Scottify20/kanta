@@ -80,7 +80,9 @@ export class ProcessingQueueSection {
 
   readonly canMoveSelectedUp = computed(() => {
     const selected = this.selectedTaskIds();
-    const firstIdx = this.queuedItems().findIndex((item) => selected.has(item.task_id));
+    const firstIdx = this.queuedItems().findIndex(
+      (item) => selected.has(item.task_id) && this.canDragProcessing(item),
+    );
     return firstIdx > 0;
   });
 
@@ -89,7 +91,7 @@ export class ProcessingQueueSection {
     const queued = this.queuedItems();
     let lastIdx = -1;
     for (let i = queued.length - 1; i >= 0; i--) {
-      if (selected.has(queued[i].task_id)) {
+      if (selected.has(queued[i].task_id) && this.canDragProcessing(queued[i])) {
         lastIdx = i;
         break;
       }
@@ -180,7 +182,7 @@ export class ProcessingQueueSection {
   }
 
   canSelect(item: QueueItem): boolean {
-    return (item.status === 'pending' || item.status === 'paused') && !this.isUpload(item);
+    return item.status === 'pending' || item.status === 'paused' || this.isUpload(item);
   }
 
   canDragProcessing(item: QueueItem): boolean {
@@ -223,7 +225,6 @@ export class ProcessingQueueSection {
   }
 
   handleContextMenu(item: QueueItem, event: MouseEvent, actions: QueueItemActions): void {
-    if (this.isUpload(item)) return;
     if (this.canSelect(item) && !this.selectedTaskIds().has(item.task_id)) {
       this.selectedTaskIds.set(new Set([item.task_id]));
       this.anchorId = item.task_id;
@@ -250,13 +251,23 @@ export class ProcessingQueueSection {
     const queued = [...this.queuedItems()];
     if (direction === 'up') {
       for (let i = 1; i < queued.length; i++) {
-        if (selected.has(queued[i].task_id) && !selected.has(queued[i - 1].task_id)) {
+        if (
+          selected.has(queued[i].task_id) &&
+          this.canDragProcessing(queued[i]) &&
+          !selected.has(queued[i - 1].task_id) &&
+          this.canDragProcessing(queued[i - 1])
+        ) {
           [queued[i - 1], queued[i]] = [queued[i], queued[i - 1]];
         }
       }
     } else {
       for (let i = queued.length - 2; i >= 0; i--) {
-        if (selected.has(queued[i].task_id) && !selected.has(queued[i + 1].task_id)) {
+        if (
+          selected.has(queued[i].task_id) &&
+          this.canDragProcessing(queued[i]) &&
+          !selected.has(queued[i + 1].task_id) &&
+          this.canDragProcessing(queued[i + 1])
+        ) {
           [queued[i], queued[i + 1]] = [queued[i + 1], queued[i]];
         }
       }
@@ -266,13 +277,15 @@ export class ProcessingQueueSection {
 
   pauseSelectedItems(): void {
     for (const item of this.selectedItems()) {
-      if (item.status === 'pending' || item.status === 'processing') this.pause.emit(item);
+      if (!this.isUpload(item) && (item.status === 'pending' || item.status === 'processing')) {
+        this.pause.emit(item);
+      }
     }
   }
 
   resumeSelectedItems(): void {
     for (const item of this.selectedItems()) {
-      if (item.status === 'paused') this.resume.emit(item);
+      if (!this.isUpload(item) && item.status === 'paused') this.resume.emit(item);
     }
   }
 

@@ -10,7 +10,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 
 from app.services import model_registry, separator as separator_service
-from app.services.hardware import system_resources
+from app.services.hardware import get_torch_import_error, system_resources
 from app.services.settings import (
     get_inference_device,
     get_karaoke_model,
@@ -65,6 +65,10 @@ def delete_model(model_id: str) -> dict[str, Any]:
 def _download_model_sync(task_id: str, model_id: str) -> None:
     task = tasks_db[task_id]
     try:
+        root_torch_err = get_torch_import_error()
+        if root_torch_err:
+            raise RuntimeError(f"PyTorch failed to initialize at startup: {root_torch_err}")
+
         task.update({"status": "processing", "progress": 10, "step": f"Downloading {model_id}..."})
         model_dir = get_model_dir()
         model_dir.mkdir(parents=True, exist_ok=True)
@@ -78,8 +82,12 @@ def _download_model_sync(task_id: str, model_id: str) -> None:
             "step": f"Downloaded {model_id}.",
         })
     except Exception as exc:
-        logger.warning("[Models] Failed to download %s: %s", model_id, exc)
-        task.update({"status": "failed", "step": "Download failed.", "error": str(exc)})
+        root_torch_err = get_torch_import_error()
+        err_msg = str(exc)
+        if root_torch_err and "only be initialized once" in err_msg:
+            err_msg = f"PyTorch failed to initialize at startup: {root_torch_err}"
+        logger.exception("[Models] Failed to download %s: %s", model_id, err_msg)
+        task.update({"status": "failed", "step": "Download failed.", "error": err_msg})
     finally:
         _active_downloads.pop(model_id, None)
 

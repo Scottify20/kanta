@@ -39,6 +39,7 @@ import { Tooltip } from '../../../../shared/directives/tooltip';
 import { songCover, songKey } from '../../../../shared/services/library.service';
 import { LyricsService } from '../../../../shared/services/lyrics';
 import { LyricsSizeService } from '../../../../shared/services/lyrics-size.service';
+import { PlaybackTransportService } from '../../../../shared/services/playback-transport.service';
 import { PopupStateService } from '../../../../shared/services/popup-state.service';
 import { findPlaybackStems } from '../../../../shared/services/playback-actions.service';
 import { SongsService, songArtist, songTitle } from '../../../../shared/services/songs.service';
@@ -48,13 +49,15 @@ import { LyricsStage } from '../lyrics-stage/lyrics-stage';
 import {
   GestureKind,
   MiniLyricsWindowService,
-  PILL_HEIGHT,
   WINDOW_PRESETS,
   WindowPreset,
 } from './mini-lyrics-window.service';
 
 const MORPH_DURATION_MS = 280;
 const MORPH_EASING = 'cubic-bezier(0.22, 1, 0.36, 1)';
+
+/** Preserves pill/card preference across route switches when MiniLyrics unmounts on the Player view. */
+let persistedMinimized = false;
 
 @Component({
   selector: 'app-mini-lyrics',
@@ -85,6 +88,7 @@ export class MiniLyrics {
   readonly playerVisible = input(false);
 
   readonly audio = inject(AudioPlayerService);
+  readonly transport = inject(PlaybackTransportService);
   readonly lyrics = inject(LyricsService);
   readonly size = inject(LyricsSizeService);
   readonly window = inject(MiniLyricsWindowService);
@@ -104,7 +108,7 @@ export class MiniLyrics {
   private morphSeq = 0;
   private morphAnimations: Animation[] = [];
 
-  readonly minimized = signal(false);
+  readonly minimized = signal(persistedMinimized);
   readonly morphing = signal(false);
   private readonly morphStageSize = signal<{ width: number; height: number } | null>(null);
 
@@ -163,16 +167,22 @@ export class MiniLyrics {
     return `${st > 0 ? '+' : ''}${st} st`;
   });
 
-  readonly time = computed(() =>
-    Math.max(0, this.audio.currentTime() - this.lyrics.offsetMs() / 1000),
+  readonly activeLyricsOffsetMs = computed(() =>
+    this.audio.playbackMode() === 'midi' && !!this.song()?.midi_lyrics_url
+      ? 0
+      : this.lyrics.offsetMs(),
   );
 
-  readonly progressRatio = computed(() => {
-    const duration = this.audio.duration();
-    if (!duration || duration <= 0) return 0;
-    const raw = Math.max(0, Math.min(1, this.audio.currentTime() / duration));
-    return Math.round(raw * 200) / 200;
-  });
+  readonly time = computed(() =>
+    Math.max(0, this.audio.currentTime() - this.activeLyricsOffsetMs() / 1000),
+  );
+
+  /** Mirrors PlayerDock's exact transport playing & progress state (including lead-in & announcements). */
+  readonly isPlaying = this.transport.isPlaying;
+  readonly isTransitioning = computed(
+    () => this.transport.transitioning() || this.audio.midiLoading(),
+  );
+  readonly progressRatio = this.transport.progressRatio;
 
   readonly displayFrame = computed(() =>
     this.window.resolveDisplayFrame(this.minimized(), this.layout.queueOpen()),
@@ -183,30 +193,60 @@ export class MiniLyrics {
     return `translate3d(${Math.round(frame.x)}px, ${Math.round(frame.y)}px, 0)`;
   });
 
-  readonly visible = computed(() => {
-    if (this.playerVisible()) return false;
-    const taskId = this.songs.currentQueueTaskId();
-    if (!taskId) return false;
-    const track = this.selectedTrack();
-    if (!track || track.task_id !== taskId || track.status !== 'completed') return false;
-    if (this.audio.transitioning()) return true;
-
+  private readonly isCurrentMediaLoaded = computed(() => {
     const song = this.song();
-    const stems = song ? findPlaybackStems(song.stems) : null;
+    if (!song) return false;
+    if (this.audio.playbackMode() === 'midi') {
+      return !!song.midi_url && this.audio.hasLoadedMidi(song.midi_url);
+    }
+    const stems = findPlaybackStems(song.stems);
     return (
       !!stems &&
-      this.audio.playbackStarted() &&
       this.audio.hasLoadedSources({
         vocals: stems.vocals.url,
         instrumental: stems.instrumental.url,
-        master: song?.master,
+        master: song.master,
       })
     );
   });
 
-  readonly canResume = computed(() => this.selectedTrack()?.status === 'completed');
+  readonly visible = computed(() => {
+    if (this.playerVisible()) return false;
+
+    const taskId = this.songs.currentQueueTaskId();
+    const track = this.selectedTrack();
+    const song = this.song();
+
+    if (taskId) {
+      if (!track || track.task_id !== taskId || track.status !== 'completed') return false;
+    } else if (!song) {
+      return false;
+    }
+
+    if (
+      this.isTransitioning() ||
+      this.transport.leadInActive() ||
+      this.transport.announcementActive()
+    ) {
+      return true;
+    }
+    return (
+      this.isCurrentMediaLoaded() &&
+      (this.audio.playbackStarted() || this.isPlaying() || this.transport.currentSeconds() > 0)
+    );
+  });
+
+  readonly canTogglePlayback = computed(
+    () =>
+      !this.transport.processing() &&
+      (this.selectedTrack()?.status === 'completed' ||
+        this.isCurrentMediaLoaded() ||
+        this.transport.leadInActive() ||
+        this.transport.announcementActive()),
+  );
 
   readonly hasNext = computed(() => {
+    if (this.transport.isBound()) return this.transport.hasNext();
     const items = this.playableQueue();
     const taskId = this.songs.currentQueueTaskId();
     if (!taskId) return false;
@@ -225,26 +265,33 @@ export class MiniLyrics {
       }
     });
 
-    // Keep right-edge anchor synced with the collapsed pill's intrinsic width outside morphs.
+    // Keep right-edge anchor synced with the collapsed pill's real intrinsic width whenever content, UI scale, or morph settles.
     effect((onCleanup) => {
-      if (!this.visible() || !this.minimized()) return;
+      if (!this.visible() || !this.minimized() || this.morphing()) return;
+      this.title();
+      this.artist();
+      this.keyShiftLabel();
+      this.window.pillHeight();
       const el = this.cardEl()?.nativeElement;
       if (!el || typeof ResizeObserver === 'undefined') return;
 
       const syncWidth = (): void => {
         if (!el.isConnected || !this.minimized() || this.morphing()) return;
         const w = Math.ceil(el.getBoundingClientRect().width);
-        if (w > 0) this.ngZone.run(() => this.window.setMeasuredPillWidth(w));
+        if (w > 0 && w !== this.window.measuredPillWidth()) {
+          this.ngZone.run(() => this.window.setMeasuredPillWidth(w));
+        }
       };
 
       const observer = new ResizeObserver(syncWidth);
       this.ngZone.runOutsideAngular(() => observer.observe(el));
-      if (!this.morphing()) syncWidth();
+      afterNextRender(() => syncWidth(), { injector: this.injector });
 
       onCleanup(() => observer.disconnect());
     });
 
     this.destroyRef.onDestroy(() => {
+      this.closeDisplayPopup();
       this.cancelMorph();
     });
   }
@@ -270,47 +317,58 @@ export class MiniLyrics {
 
   toggleMinimized(): void {
     this.closeDisplayPopup();
-    this.runCardMorph(() => this.minimized.update((current) => !current));
+    this.runCardMorph(() => {
+      this.minimized.update((current) => {
+        persistedMinimized = !current;
+        return persistedMinimized;
+      });
+    });
   }
 
   playNext(): void {
     if (!this.hasNext()) return;
-    this.audio.trackNavigation.next('next');
+    void this.transport.playNext().catch((error: unknown) => {
+      console.error('Could not skip to next track:', error);
+      this.toast.error('Could not advance to the next track.');
+    });
   }
 
-  async resume(): Promise<void> {
-    if (this.audio.isPlaying()) return;
-    if (this.audio.transitioning()) {
-      this.audio.playbackCommand.next('play');
-      return;
-    }
-    const track = this.selectedTrack();
-    if (!track || track.status !== 'completed') return;
+  async togglePlayback(): Promise<void> {
+    if (!this.canTogglePlayback()) return;
     try {
-      const song = this.song();
-      const stems = song ? findPlaybackStems(song.stems) : null;
-      if (
-        this.songs.currentQueueTaskId() === track.task_id &&
-        stems &&
-        this.audio.hasLoadedSources({
-          vocals: stems.vocals.url,
-          instrumental: stems.instrumental.url,
-          master: song?.master,
-        })
-      ) {
+      if (this.transport.isBound()) {
+        await this.transport.togglePlayback();
+        return;
+      }
+      if (this.audio.isPlaying()) {
+        this.audio.pause();
+        return;
+      }
+      const track = this.selectedTrack();
+      if (this.isCurrentMediaLoaded()) {
         await this.audio.play();
-      } else {
+      } else if (track && track.status === 'completed') {
         this.songs.requestQueueTrack(track);
       }
     } catch (error) {
-      console.error('Could not resume playback:', error);
-      this.toast.error('Could not resume playback.');
+      console.error('Could not toggle playback:', error);
+      this.toast.error('Could not update playback.');
     }
   }
 
   startGesture(event: PointerEvent, kind: GestureKind): void {
     this.cancelMorph();
-    if (this.window.startGesture(event, kind, this.minimized(), this.layout.queueOpen())) {
+    const card = this.cardEl()?.nativeElement;
+    const liveWidth = card ? Math.ceil(card.getBoundingClientRect().width) : undefined;
+    if (
+      this.window.startGesture(
+        event,
+        kind,
+        this.minimized(),
+        this.layout.queueOpen(),
+        liveWidth,
+      )
+    ) {
       this.closeDisplayPopup();
     }
   }
@@ -322,10 +380,6 @@ export class MiniLyrics {
     }
   }
 
-  /**
-   * Captures exact current geometry (including mid-flight interrupts), flushes state,
-   * and launches a pre-paint WAAPI morph via afterNextRender so there is zero frame snap.
-   */
   private runCardMorph(mutate: () => void): void {
     const posBefore = this.positionerEl()?.nativeElement ?? null;
     const cardBefore = this.cardEl()?.nativeElement ?? null;
@@ -345,7 +399,7 @@ export class MiniLyrics {
       const nextFrame = this.displayFrame();
       this.morphStageSize.set({
         width: Math.round(nextFrame.width),
-        height: Math.max(120, Math.round(nextFrame.height - PILL_HEIGHT)),
+        height: Math.max(120, Math.round(nextFrame.height - this.window.pillHeight())),
       });
     } else {
       this.morphStageSize.set(null);
@@ -452,6 +506,13 @@ export class MiniLyrics {
     this.morphAnimations = [];
     this.morphStageSize.set(null);
     this.morphing.set(false);
+    if (this.minimized()) {
+      const cardEl = this.cardEl()?.nativeElement;
+      if (cardEl?.isConnected) {
+        const w = Math.ceil(cardEl.getBoundingClientRect().width);
+        if (w > 0) this.window.setMeasuredPillWidth(w);
+      }
+    }
   }
 
   private cancelAnimationsOnly(): void {

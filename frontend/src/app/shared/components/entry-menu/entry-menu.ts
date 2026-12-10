@@ -20,7 +20,9 @@ import {
 import {
   LucideChevronRight,
   LucideDisc,
+  LucideFileText,
   LucideFolderOpen,
+  LucideImage,
   LucideLayers,
   LucideListMusic,
   LucideListPlus,
@@ -30,6 +32,7 @@ import {
   LucideShuffle,
   LucideSkipForward,
   LucideSparkles,
+  LucideTag,
   LucideTrash2,
   LucideUser,
   LucideX,
@@ -49,6 +52,9 @@ export type EntryAction =
   | 'shuffle'
   | 'play-next'
   | 'queue'
+  | 'fetch-lyrics'
+  | 'fetch-metadata'
+  | 'fetch-covers'
   | 'analyze'
   | 'upgrade-stems'
   | 'edit'
@@ -77,7 +83,9 @@ const SUBMENU_LEAVE_ANIM_MS = 130;
     ContextMenu,
     LucideChevronRight,
     LucideDisc,
+    LucideFileText,
     LucideFolderOpen,
+    LucideImage,
     LucideLayers,
     LucideListMusic,
     LucideListPlus,
@@ -87,6 +95,7 @@ const SUBMENU_LEAVE_ANIM_MS = 130;
     LucideShuffle,
     LucideSkipForward,
     LucideSparkles,
+    LucideTag,
     LucideTrash2,
     LucideUser,
     LucideX,

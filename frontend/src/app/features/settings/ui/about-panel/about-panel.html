@@ -1,0 +1,192 @@
+<!-- Hero App Identity Card (Placeholder Icon & Description) -->
+<section class="glass-card hero-card">
+  <div class="hero-top">
+    <!-- Placeholder App Icon (swap with final logo SVG/PNG when ready) -->
+    <div class="app-icon-tile" appTooltip="Placeholder app icon — replace with final Kanta logo">
+      <svg width="42" height="42" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="kanta-about-grad" x1="6" y1="6" x2="42" y2="42" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#6fd3e3" />
+            <stop offset="52%" stop-color="#b6a8e6" />
+            <stop offset="100%" stop-color="#e59dc0" />
+          </linearGradient>
+        </defs>
+        <g fill="url(#kanta-about-grad)">
+          <rect x="8" y="19" width="4.2" height="10" rx="2.1" />
+          <rect x="15" y="13" width="4.2" height="22" rx="2.1" />
+          <rect x="21.9" y="8" width="4.2" height="32" rx="2.1" />
+          <rect x="28.8" y="14" width="4.2" height="20" rx="2.1" />
+          <rect x="35.8" y="19" width="4.2" height="10" rx="2.1" />
+        </g>
+      </svg>
+    </div>
+
+    <div class="hero-copy">
+      <div class="hero-title-row">
+        <h3>Kanta</h3>
+        <span class="version-pill">{{ versionDisplay() }}</span>
+        <span class="build-pill">{{ buildBadge() }}</span>
+      </div>
+      <p class="hero-tagline">Your personal karaoke stage</p>
+      <p class="hero-desc">
+        Local-first karaoke and vocal practice suite featuring AI stem separation, word-synced
+        lyrics, low-latency vocal monitoring, and intelligent key matching.
+      </p>
+    </div>
+  </div>
+
+  <div class="hero-actions">
+    <button
+      type="button"
+      class="pill-btn primary"
+      (click)="openExternal(links.repo)"
+    >
+      <svg lucideCode [size]="14" aria-hidden="true"></svg>
+      <span>GitHub Repository</span>
+      <svg lucideExternalLink [size]="12" class="ext-icon" aria-hidden="true"></svg>
+    </button>
+
+    <button
+      type="button"
+      class="pill-btn"
+      appTooltip="Replay the boot splash screen animation"
+      (click)="previewSplash()"
+    >
+      <svg lucidePlay [size]="13" aria-hidden="true"></svg>
+      <span>Preview splash</span>
+    </button>
+
+    <button
+      type="button"
+      class="pill-btn"
+      appTooltip="Copy app version and environment info for bug reports"
+      (click)="copyDiagnostics()"
+    >
+      @if (copiedDiagnostics()) {
+        <svg lucideCheck [size]="14" aria-hidden="true"></svg>
+        <span>Copied</span>
+      } @else {
+        <svg lucideCopy [size]="13" aria-hidden="true"></svg>
+        <span>Copy info</span>
+      }
+    </button>
+  </div>
+</section>
+
+<!-- Creator Credits Card -->
+<section class="glass-card">
+  <header class="card-head">
+    <span class="card-label">Created by</span>
+    <span class="muted-tag">Independent Project</span>
+  </header>
+
+  <div class="creator-row">
+    <div class="creator-avatar">
+      @if (!avatarFailed()) {
+        <img
+          [src]="creatorAvatarSrc"
+          alt="Scottify20 profile picture"
+          (error)="avatarFailed.set(true)"
+        />
+      } @else {
+        <span>SF</span>
+      }
+    </div>
+
+    <div class="creator-copy">
+      <strong>Scottify20</strong>
+      <span>Creator &amp; Lead Developer</span>
+      <small>Built for effortless home karaoke, vocal practice, and party nights.</small>
+    </div>
+
+    <button
+      type="button"
+      class="pill-btn"
+      (click)="openExternal(links.creatorProfile)"
+    >
+      <span>GitHub</span>
+      <svg lucideExternalLink [size]="12" class="ext-icon" aria-hidden="true"></svg>
+    </button>
+  </div>
+</section>
+
+<!-- Build, Runtime & Placeholder Metadata Grid -->
+<section class="glass-card is-flush">
+  <div class="spec-grid">
+    <div class="spec-cell">
+      <span>Version</span>
+      <strong>{{ versionDisplay() }}</strong>
+    </div>
+    <div class="spec-cell">
+      <span>Runtime</span>
+      <strong>{{ runtimeDisplay() }}</strong>
+    </div>
+    <div class="spec-cell">
+      <span>Platform</span>
+      <strong>{{ platformDisplay() }}</strong>
+    </div>
+    <div class="spec-cell">
+      <span>App ID</span>
+      <code>{{ runtimeInfo().identifier }}</code>
+    </div>
+    <div class="spec-cell">
+      <span>License</span>
+      <strong>MIT <em class="placeholder-tag">Placeholder</em></strong>
+    </div>
+    <div class="spec-cell">
+      <span>Audio Engine</span>
+      <strong>WASAPI + Web Audio</strong>
+    </div>
+  </div>
+</section>
+
+<!-- Links, Support Placeholders & Open-Source Acknowledgments -->
+<section class="glass-card is-flush">
+  <button type="button" class="link-row" (click)="openExternal(links.releases)">
+    <span class="link-row-copy">
+      <svg lucideInfo [size]="15" class="row-icon" aria-hidden="true"></svg>
+      <span>
+        <strong>Release notes &amp; updates</strong>
+        <small>Check for new builds on GitHub Releases</small>
+      </span>
+    </span>
+    <svg lucideExternalLink [size]="14" class="trailing-icon" aria-hidden="true"></svg>
+  </button>
+
+  <button type="button" class="link-row" (click)="openExternal(links.issues)">
+    <span class="link-row-copy">
+      <svg lucideBug [size]="15" class="row-icon" aria-hidden="true"></svg>
+      <span>
+        <strong>Report an issue or request a feature</strong>
+        <small>github.com/Scottify20/kanta/issues</small>
+      </span>
+    </span>
+    <svg lucideExternalLink [size]="14" class="trailing-icon" aria-hidden="true"></svg>
+  </button>
+
+  <div class="link-row is-placeholder">
+    <span class="link-row-copy">
+      <svg lucideMail [size]="15" class="row-icon" aria-hidden="true"></svg>
+      <span>
+        <strong>Website &amp; contact</strong>
+        <small>Placeholder — add project website, Discord, or support email later</small>
+      </span>
+    </span>
+    <span class="placeholder-pill">Placeholder</span>
+  </div>
+
+  <div class="stack-block">
+    <div class="stack-head">
+      <svg lucideShield [size]="14" aria-hidden="true"></svg>
+      <span>Powered by open-source software</span>
+    </div>
+    <div class="stack-chips">
+      @for (lib of stack; track lib.name) {
+        <span class="stack-chip" [appTooltip]="lib.role">{{ lib.name }}</span>
+      }
+    </div>
+    <small class="copyright-note">
+      Copyright © 2026 Scottify20 · Local-first software — no telemetry, no accounts required.
+    </small>
+  </div>
+</section>

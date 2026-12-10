@@ -1,10 +1,13 @@
-import { inject, Injectable } from '@angular/core';
+import { inject, Injectable, NgZone } from '@angular/core';
 import { Overlay, OverlayRef } from '@angular/cdk/overlay';
 import { ComponentPortal } from '@angular/cdk/portal';
+
 import { PartySessionService, QueueSingerAssignment } from './party-session.service';
 import { SongManifest } from './songs.service';
 import { DuetAnalyzerService } from './duet-analyzer.service';
 import { SongAssignmentDialog } from '../components/song-assignment-dialog/song-assignment-dialog';
+
+export type AssignmentDialogMode = 'add' | 'edit';
 
 export interface AnchorPoint {
   x: number;
@@ -13,11 +16,22 @@ export interface AnchorPoint {
 
 export type AssignmentAnchor = HTMLElement | MouseEvent | AnchorPoint | null | undefined;
 
+export interface ResolveAssignmentOptions {
+  mode?: AssignmentDialogMode;
+  turnAfterSingerId?: string | null;
+}
+
+interface InitialAssignmentResolution {
+  assignment: QueueSingerAssignment;
+  highlightedPart: 'primary' | 'secondary' | null;
+}
+
 @Injectable({ providedIn: 'root' })
 export class SongAssignmentService {
   private readonly party = inject(PartySessionService);
   private readonly duetAnalyzer = inject(DuetAnalyzerService);
   private readonly overlay = inject(Overlay);
+  private readonly ngZone = inject(NgZone);
 
   /** Snapshots a stable viewport anchor point before async work or multi-song batch loops. */
   captureAnchor(anchor?: AssignmentAnchor): AnchorPoint | null {
@@ -30,7 +44,8 @@ export class SongAssignmentService {
     }
 
     if ('clientX' in anchor) {
-      const isDrop = anchor.type === 'drop' || (typeof DragEvent !== 'undefined' && anchor instanceof DragEvent);
+      const isDrop =
+        anchor.type === 'drop' || (typeof DragEvent !== 'undefined' && anchor instanceof DragEvent);
       if (!isDrop) {
         const target =
           anchor.target instanceof Element
@@ -54,7 +69,11 @@ export class SongAssignmentService {
     return null;
   }
 
-  async resolveAssignment(
+  /**
+   * Resolves a singer assignment, returning `null` if the user cancels the dialog
+   * (via Cancel button, Escape, or backdrop click) so the caller can abort queueing or keep existing state.
+   */
+  async resolveAssignmentOrCancel(
     song: SongManifest,
     isDuet: boolean,
     anchor?: AssignmentAnchor,
@@ -62,7 +81,8 @@ export class SongAssignmentService {
     batchTotal = 1,
     forcePrompt = false,
     customInitial?: QueueSingerAssignment,
-  ): Promise<QueueSingerAssignment> {
+    options?: ResolveAssignmentOptions,
+  ): Promise<QueueSingerAssignment | null> {
     const capturedPoint = this.captureAnchor(anchor);
     const roster = this.party.roster();
 
@@ -75,54 +95,116 @@ export class SongAssignmentService {
       }
     }
 
-    let initialAssignment: QueueSingerAssignment;
+    const resolved = await this.buildInitialAssignment(
+      song,
+      isDuet,
+      customInitial,
+      options?.turnAfterSingerId,
+    );
+    const dialogMode: AssignmentDialogMode =
+      options?.mode ?? (forcePrompt && customInitial ? 'edit' : 'add');
+
+    return this.showPromptDialog(
+      song,
+      isDuet,
+      resolved.assignment,
+      dialogMode,
+      resolved.highlightedPart,
+      anchor,
+      capturedPoint,
+      batchIndex,
+      batchTotal,
+    );
+  }
+
+  /** Non-nullable variant that falls back to the initial assignment when cancelled. */
+  async resolveAssignment(
+    song: SongManifest,
+    isDuet: boolean,
+    anchor?: AssignmentAnchor,
+    batchIndex = 1,
+    batchTotal = 1,
+    forcePrompt = false,
+    customInitial?: QueueSingerAssignment,
+    options?: ResolveAssignmentOptions,
+  ): Promise<QueueSingerAssignment> {
+    const resolved = await this.buildInitialAssignment(
+      song,
+      isDuet,
+      customInitial,
+      options?.turnAfterSingerId,
+    );
+    const result = await this.resolveAssignmentOrCancel(
+      song,
+      isDuet,
+      anchor,
+      batchIndex,
+      batchTotal,
+      forcePrompt,
+      resolved.assignment,
+      options,
+    );
+    return result ?? resolved.assignment;
+  }
+
+  private async buildInitialAssignment(
+    song: SongManifest,
+    isDuet: boolean,
+    customInitial?: QueueSingerAssignment,
+    turnAfterSingerId?: string | null,
+  ): Promise<InitialAssignmentResolution> {
     if (customInitial) {
-      initialAssignment = customInitial;
-    } else {
-      const fitSinger = this.party.singerForFitSorting();
-      const validFitSingerId = fitSinger && roster.some((s) => s.id === fitSinger.id) ? fitSinger.id : null;
-      let initialPrimaryId = validFitSingerId ?? this.party.activeSingerId() ?? roster[0]?.id ?? null;
-      let initialSecondaryId: string | null = null;
-      if (isDuet) {
-        try {
-          const duetMatch = await Promise.race([
-            this.duetAnalyzer.analyzeDuetParts(song, roster),
-            new Promise<{ part1SingerId: null; part2SingerId: null }>((resolve) =>
-              setTimeout(() => resolve({ part1SingerId: null, part2SingerId: null }), 1200),
-            ),
-          ]);
-          if (validFitSingerId) {
-            initialPrimaryId = validFitSingerId;
-            if (duetMatch.part2SingerId && duetMatch.part2SingerId !== validFitSingerId) {
-              initialSecondaryId = duetMatch.part2SingerId;
-            } else if (duetMatch.part1SingerId && duetMatch.part1SingerId !== validFitSingerId) {
-              initialSecondaryId = duetMatch.part1SingerId;
-            }
-          } else {
-            if (duetMatch.part1SingerId) initialPrimaryId = duetMatch.part1SingerId;
-            if (duetMatch.part2SingerId) initialSecondaryId = duetMatch.part2SingerId;
-          }
-        } catch {}
-      }
-      initialAssignment = {
-        primarySingerId: initialPrimaryId,
-        secondarySingerId: initialSecondaryId,
-        prioritySingerId: null,
-      };
+      return { assignment: customInitial, highlightedPart: null };
     }
 
-    return this.showPromptDialog(song, isDuet, initialAssignment, anchor, capturedPoint, batchIndex, batchTotal);
+    const roster = this.party.roster();
+    const fitSinger = this.party.singerForFitSorting();
+    const validFitSingerId =
+      fitSinger && roster.some((s) => s.id === fitSinger.id) ? fitSinger.id : null;
+    const nextTurnId = this.party.suggestNextTurnSingerId(turnAfterSingerId);
+    const preferredAnchorId = validFitSingerId ?? nextTurnId;
+
+    if (isDuet && roster.length > 0) {
+      try {
+        const duetMatch = await this.duetAnalyzer.analyzeDuetParts(
+          song,
+          roster,
+          preferredAnchorId,
+        );
+        return {
+          assignment: {
+            primarySingerId: duetMatch.part1SingerId,
+            secondarySingerId: duetMatch.part2SingerId,
+            prioritySingerId: null,
+          },
+          highlightedPart: duetMatch.matchedByVoice ? duetMatch.anchorPart : null,
+        };
+      } catch {
+        // Fallback to default solo suggestion.
+      }
+    }
+
+    return {
+      assignment: {
+        primarySingerId: preferredAnchorId,
+        secondarySingerId: null,
+        prioritySingerId: null,
+      },
+      highlightedPart: validFitSingerId ? 'primary' : null,
+    };
   }
 
   private showPromptDialog(
     song: SongManifest,
     isDuet: boolean,
     initial: QueueSingerAssignment,
+    mode: AssignmentDialogMode,
+    highlightedPart: 'primary' | 'secondary' | null,
     anchor?: AssignmentAnchor,
     capturedPoint?: AnchorPoint | null,
     batchIndex = 1,
     batchTotal = 1,
-  ): Promise<QueueSingerAssignment> {
+  ): Promise<QueueSingerAssignment | null> {
     return new Promise((resolve) => {
       let positionStrategy;
 
@@ -164,26 +246,36 @@ export class SongAssignmentService {
       componentRef.setInput('song', song);
       componentRef.setInput('isDuet', isDuet);
       componentRef.setInput('initialAssignment', initial);
+      componentRef.setInput('mode', mode);
+      componentRef.setInput('highlightedPart', highlightedPart);
       componentRef.setInput('batchIndex', batchIndex);
       componentRef.setInput('batchTotal', batchTotal);
 
       let rafId: number | null = null;
-      const resizeObserver = new ResizeObserver(() => {
-        if (!overlayRef) return;
-        if (rafId !== null) cancelAnimationFrame(rafId);
-        rafId = requestAnimationFrame(() => {
-          rafId = null;
-          overlayRef?.updatePosition();
+      let resizeObserver: ResizeObserver | null = null;
+      if (typeof ResizeObserver !== 'undefined') {
+        this.ngZone.runOutsideAngular(() => {
+          resizeObserver = new ResizeObserver(() => {
+            if (!overlayRef || rafId !== null) return;
+            rafId = requestAnimationFrame(() => {
+              rafId = null;
+              overlayRef?.updatePosition();
+            });
+          });
+          resizeObserver.observe(overlayRef!.overlayElement);
         });
-      });
-      resizeObserver.observe(overlayRef.overlayElement);
+      }
 
-      const cleanup = (result: QueueSingerAssignment): void => {
+      let settled = false;
+      const cleanup = (result: QueueSingerAssignment | null): void => {
+        if (settled) return;
+        settled = true;
         if (rafId !== null) {
           cancelAnimationFrame(rafId);
           rafId = null;
         }
-        resizeObserver.disconnect();
+        resizeObserver?.disconnect();
+        resizeObserver = null;
         if (overlayRef) {
           overlayRef.dispose();
           overlayRef = null;
@@ -192,8 +284,9 @@ export class SongAssignmentService {
       };
 
       componentRef.instance.confirmed.subscribe((assignment) => cleanup(assignment));
-      componentRef.instance.dismissed.subscribe((assignment) => cleanup(assignment));
-      overlayRef.backdropClick().subscribe(() => componentRef.instance.dismiss());
+      componentRef.instance.cancelled.subscribe(() => cleanup(null));
+      componentRef.instance.dismissed.subscribe(() => cleanup(null));
+      overlayRef.backdropClick().subscribe(() => componentRef.instance.cancel());
     });
   }
 }

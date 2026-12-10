@@ -48,12 +48,14 @@ export class LyricsStage {
   readonly coverAlt = input('Current album cover');
   readonly lyrics = input<Lyric[] | null>(null);
   readonly lyricsLoading = input(false);
+  readonly syncingLyrics = input(false);
   readonly processing = input(false);
   readonly processingProgress = input(0);
   readonly hideArt = input(false);
   readonly announcing = input(false);
   readonly prePlayClock = input<PrePlayClock | null>(null);
   readonly tempo = input(1);
+  readonly offsetMs = input<number | null>(null);
   readonly idleReset = input(false);
   readonly currentTime = input(0);
   readonly playing = input(false);

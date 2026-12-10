@@ -150,4 +150,16 @@
       }
     </div>
   }
+
+  @if ((isOver() || layout.dragKind() === 'files') && items().length > 0) {
+    <div class="processing-drop-overlay" [class.is-active]="isOver()" aria-hidden="true">
+      <div class="drop-overlay-card">
+        <span class="drop-icon">
+          <svg lucideFolderPlus [size]="24"></svg>
+        </span>
+        <strong>Drop to add to processing</strong>
+        <span>Audio files, MIDI/KAR, archives, or folders</span>
+      </div>
+    </div>
+  }
 </article>

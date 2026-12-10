@@ -1,17 +1,52 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 
+import type { LibraryTab, LyricsFilter, SortMode } from '../../features/library/data/library-entries';
 import { QueueService } from '../../features/queue/data-access/queue.service';
-import type { QueueItem } from '../../features/queue/interfaces/queue.models';
+import { readCachedSongs, writeCachedSongs } from '../util/library-cache';
+import {
+  DEFAULT_ARTIST_DELIMITER_LIST,
+  DEFAULT_GENRE_DELIMITER_LIST,
+  canonicalArtistKey,
+  isAlbumPlaceholder,
+  metadataValueKey,
+  preferArtistDisplayName,
+  splitMetadataValues,
+} from '../util/metadata-delimiters';
+import { LibraryPagedStore } from './library-paged-store';
+import {
+  applySearchHeuristics as rankSearchHits,
+  buildLocalSearchIndex,
+  searchLocalCatalog,
+} from './library-search.util';
+import {
+  AlbumEntry,
+  ArtistEntry,
+  CatalogLanguage,
+  GenreEntry,
+  PAGE_SIZE,
+  PAGED_MODE_THRESHOLD,
+  PagedSongsQuery,
+  ProcessingQueueMap,
+  SearchFilters,
+  SearchHit,
+  SearchKindFilter,
+  SearchSourceFilter,
+  SongRef,
+  canonicalAlbumKey,
+  hasCompleteStems,
+  songCover,
+  songKey,
+} from './library-types';
 import { PlaylistsService } from './playlists.service';
+import { SearchHistoryService } from './search-history.service';
 import { SettingsService } from './settings.service';
-import { ToastService } from './toast.service';
 import {
   AlbumSummary,
   ArtistSummary,
   GenreSummary,
+  SearchCatalogFilters,
   SongManifest,
-  SongsPageParams,
   SongsService,
   hasVocalRange,
   hasVocalStem,
@@ -19,140 +54,106 @@ import {
   songArtist,
   songTitle,
 } from './songs.service';
-import type { LibraryTab, LyricsFilter, SortMode } from '../../features/library/data/library-entries';
-import {
-  DEFAULT_ARTIST_DELIMITER_LIST,
-  DEFAULT_GENRE_DELIMITER_LIST,
-  metadataValueKey,
-  splitMetadataValues,
-} from '../util/metadata-delimiters';
-import { readCachedSongs, writeCachedSongs } from '../util/library-cache';
+import { ToastService } from './toast.service';
 
-export type ProcessingQueueMap = Map<string, QueueItem>;
+export {
+  PAGED_MODE_THRESHOLD,
+  canonicalAlbumKey,
+  songCover,
+  songKey,
+};
+export type {
+  AlbumEntry,
+  ArtistEntry,
+  CatalogLanguage,
+  GenreEntry,
+  PagedSongsQuery,
+  ProcessingQueueMap,
+  SearchFilters,
+  SearchHit,
+  SearchKindFilter,
+  SearchSourceFilter,
+  SongRef,
+};
 
-export interface SongRef {
-  artist: string;
-  album: string;
-  title: string;
-  is_duet?: boolean;
+export interface ReplacedSongsBatch {
+  seq: number;
+  pairs: readonly { previous: SongRef; updated: SongManifest }[];
+  facetsDirty: boolean;
 }
 
-export interface AlbumEntry {
-  key: string;
-  artist: string;
-  album: string;
-  displayArtist: string;
-  displayAlbum: string;
-  coverUrl: string | null;
-  songs: SongManifest[];
-}
-
-export interface ArtistEntry {
-  key: string;
-  artist: string;
-  displayArtist: string;
-  coverUrl: string | null;
-  albums: AlbumEntry[];
-  songs: SongManifest[];
-}
-
-export interface GenreEntry {
-  key: string;
-  displayGenre: string;
-  coverUrls: string[];
-  songs: SongManifest[];
-}
-
-export interface SearchHit {
-  kind: 'song' | 'album' | 'artist' | 'playlist';
-  key: string;
-  title: string;
-  subtitle: string;
-  coverUrl: string | null;
-  songs: SongManifest[];
-  songCount?: number;
-  artistRaw?: string;
-  playlistId?: string;
-}
-
-export interface PagedSongsQuery {
-  sort: string;
-  lyricsFilter: string;
-  sourceFilter: string;
-  singerMinHz?: number | null;
-  singerMaxHz?: number | null;
-}
-
-interface PagedBucket<T> {
-  total: number;
-  initialized: boolean;
-  items: Map<number, T>;
-  loadedPages: Set<number>;
-  inflightPages: Set<number>;
-}
-
-/** Above this threshold, the catalog switches automatically to SQLite windowed pagination + FTS5 search. */
-export const PAGED_MODE_THRESHOLD = 2000;
-const PAGE_SIZE = 150;
-
-const normalize = (value: string): string =>
-  value
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase();
-
-export const songKey = (song: SongRef): string => `${song.artist}\u0000${song.album}\u0000${song.title}`;
-export const songCover = (song: SongManifest): string | null =>
-  song.cover_url
-  ?? (song.covers.find((cover) => /\.(?:jpe?g|png|webp|gif|bmp|avif|svg)$/i.test(cover.name)) ?? song.covers[0])?.url
-  ?? null;
-
-const hasCompleteStems = (song: SongManifest): boolean =>
-  song.stems.some((f) => /\(vocals\)\.[a-z0-9]+$/i.test(f.name)) &&
-  song.stems.some((f) => /\(instrumental\)\.[a-z0-9]+$/i.test(f.name));
+const SCAN_POLL_INITIAL_MS = 1200;
+const SCAN_POLL_STEADY_MS = 1600;
 
 @Injectable({ providedIn: 'root' })
 export class LibraryService {
   private readonly songsService = inject(SongsService);
   private readonly playlistsService = inject(PlaylistsService);
   private readonly settingsService = inject(SettingsService);
+  private readonly searchHistory = inject(SearchHistoryService);
   private readonly queueService = inject(QueueService);
   private readonly toast = inject(ToastService);
+
+  private readonly pagedStore = new LibraryPagedStore(this.songsService, (isScanning) => {
+    if (isScanning) this.noteBackendScanning();
+  });
 
   readonly songs = signal<SongManifest[]>([]);
   /** Automatically enabled when catalog size exceeds 2,000 songs to keep RAM & load times tiny at 100k+. */
   readonly pagedMode = signal(false);
   readonly totalSongsCount = signal(0);
-  /** Bumped whenever any server-paged bucket or group-songs cache changes. */
-  readonly pagedVersion = signal(0);
-  readonly loadingPage = signal(false);
+  readonly pagedVersion = this.pagedStore.pagedVersion;
+  readonly loadingPage = this.pagedStore.loadingPage;
 
-  private readonly knownSongs = signal(new Map() as Map<string, SongManifest>);
-  readonly songByKey = computed(() => {
-    if (!this.pagedMode()) {
-      return new Map(this.songs().map((song) => [songKey(song), song]));
+  private readonly serverLanguages = signal<CatalogLanguage[]>([]);
+  private languagesLoaded = false;
+  private languagesInflight: Promise<CatalogLanguage[]> | null = null;
+
+  readonly catalogLanguages = computed<CatalogLanguage[]>(() => {
+    if (this.pagedMode()) return this.serverLanguages();
+    const counts = new Map<string, number>();
+    for (const song of this.songs()) {
+      const lang = song.language?.trim();
+      if (!lang) continue;
+      counts.set(lang, (counts.get(lang) ?? 0) + 1);
     }
-    return this.knownSongs();
+    if (!counts.size && this.serverLanguages().length) {
+      return this.serverLanguages();
+    }
+    return [...counts.entries()]
+      .map(([language, count]) => ({ language, count }))
+      .sort((a, b) => b.count - a.count || a.language.localeCompare(b.language));
   });
 
-  /** Live map of songs currently queued/processing in the separation pipeline, keyed by songKey(). */
-  readonly processingByKey = signal(new Map() as ProcessingQueueMap);
+  readonly songByKey = computed(() =>
+    this.pagedMode()
+      ? this.pagedStore.knownSongs()
+      : new Map(this.songs().map((song) => [songKey(song), song])),
+  );
+
+  readonly processingByKey = signal<ProcessingQueueMap>(new Map());
   readonly loaded = signal(false);
+  /** True only during initial cold load before any items exist to render. */
   readonly loading = signal(false);
+  /** True while quietly hydrating or refreshing catalog data in the background with items already visible. */
+  readonly refreshing = signal(false);
+  /** True while the backend is scanning newly attached or unindexed music folders in the background. */
+  readonly scanning = signal(false);
+  /** Emitted whenever single or batch metadata edits replace songs so open collection views sync live. */
+  readonly lastReplacedBatch = signal<ReplacedSongsBatch | null>(null);
+
   readonly sorts = signal<Record<LibraryTab, SortMode>>({
-    songs: 'az', genres: 'az', albums: 'az', artists: 'az', playlists: 'az',
+    songs: 'az',
+    genres: 'az',
+    albums: 'az',
+    artists: 'az',
+    playlists: 'az',
   });
   readonly activeTab = signal<LibraryTab>('songs');
   readonly lyricsFilter = signal<LyricsFilter>('all');
+  readonly languageFilter = signal<string>('all');
   readonly pendingOpen = signal<string | null>(null);
   readonly refreshSeq = signal(0);
-
-  private readonly songBuckets = new Map<string, PagedBucket<SongManifest>>();
-  private readonly albumBuckets = new Map<string, PagedBucket<AlbumSummary>>();
-  private readonly artistBuckets = new Map<string, PagedBucket<ArtistSummary>>();
-  private readonly genreBuckets = new Map<string, PagedBucket<GenreSummary>>();
-  private readonly groupSongsCache = new Map<string, SongManifest[]>();
-  private readonly groupSongsInflight = new Map<string, Promise<SongManifest[]>>();
 
   private inflight: Promise<void> | null = null;
   private pendingForceReload = false;
@@ -161,14 +162,22 @@ export class LibraryService {
   private readonly vocalRangeRequests = new Map<string, Promise<SongManifest | null>>();
   private lastSeenCompletedSeq: number | null = null;
   private readonly knownTasksById = new Map<string, SongRef>();
-  private activePageRequests = 0;
+  private scanPollTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastKnownEtag = '';
+  private lastKnownTotal = -1;
+  private replaceBatchSeq = 0;
 
   constructor() {
     this.cacheHydration = this.hydrateFromCache();
     this.settingsService.getSettings().subscribe({
       next: (settings) => {
-        this.settingsService.artistDelimiters.set(settings.artist_delimiters ?? DEFAULT_ARTIST_DELIMITER_LIST);
-        this.settingsService.genreDelimiters.set(settings.genre_delimiters ?? DEFAULT_GENRE_DELIMITER_LIST);
+        this.settingsService.artistDelimiters.set(
+          settings.artist_delimiters ?? DEFAULT_ARTIST_DELIMITER_LIST,
+        );
+        this.settingsService.genreDelimiters.set(
+          settings.genre_delimiters ?? DEFAULT_GENRE_DELIMITER_LIST,
+        );
+        this.settingsService.setProtectedNamesLocal(settings.protected_names ?? []);
       },
       error: (error: unknown) => console.error('Could not load metadata delimiters:', error),
     });
@@ -204,11 +213,8 @@ export class LibraryService {
         const completedId = snapshot.last_completed?.task_id;
         const target = completedId ? this.knownTasksById.get(completedId) : undefined;
         if (completedId) this.knownTasksById.delete(completedId);
-        if (target) {
-          void this.syncProcessedSongs([target]);
-        } else {
-          void this.load(true);
-        }
+        if (target) void this.syncProcessedSongs([target]);
+        else void this.load(true);
       }
     });
   }
@@ -227,21 +233,40 @@ export class LibraryService {
 
   readonly albums = computed<AlbumEntry[]>(() => {
     if (this.pagedMode()) return [];
-    const groups = new Map<string, AlbumEntry>();
+    const delimiters = this.settingsService.artistDelimiters();
+    const protectedNames = this.settingsService.protectedNames();
+    const groups = new Map<string, AlbumEntry & { hasAlbumArtist: boolean }>();
+
     for (const song of this.songs()) {
-      const key = `${song.artist}\u0000${song.album}`;
+      const albName = songAlbum(song);
+      if (metadataValueKey(albName) === 'midi karaoke') continue;
+      if (song.is_midi_only && isAlbumPlaceholder(albName)) continue;
+
+      const key = canonicalAlbumKey(song, delimiters);
+      const explicitAlbumArtist = song.album_artist?.trim() || '';
+      const primaryArtist =
+        splitMetadataValues(songArtist(song), delimiters, 'artist', protectedNames)[0] ??
+        songArtist(song);
+      const displayArtistCandidate = explicitAlbumArtist || primaryArtist;
+
       let entry = groups.get(key);
       if (!entry) {
         entry = {
           key,
           artist: song.artist,
           album: song.album,
-          displayArtist: songArtist(song),
-          displayAlbum: songAlbum(song),
+          displayArtist: displayArtistCandidate,
+          displayAlbum: albName,
           coverUrl: null,
           songs: [],
+          hasAlbumArtist: !!explicitAlbumArtist,
         };
         groups.set(key, entry);
+      } else if (explicitAlbumArtist && !entry.hasAlbumArtist) {
+        entry.displayArtist = explicitAlbumArtist;
+        entry.hasAlbumArtist = true;
+      } else if (!entry.hasAlbumArtist) {
+        entry.displayArtist = preferArtistDisplayName(entry.displayArtist, displayArtistCandidate);
       }
       entry.songs.push(song);
       entry.coverUrl ??= songCover(song);
@@ -251,39 +276,78 @@ export class LibraryService {
 
   readonly artists = computed<ArtistEntry[]>(() => {
     if (this.pagedMode()) return [];
-    const groups = new Map<string, ArtistEntry>();
-    for (const album of this.albums()) {
-      const albumsByArtist = new Map<string, AlbumEntry>();
-      for (const song of album.songs) {
-        for (const artistName of splitMetadataValues(songArtist(song), this.settingsService.artistDelimiters())) {
-          const key = metadataValueKey(artistName);
-          let entry = groups.get(key);
-          if (!entry) {
-            entry = { key, artist: song.artist, displayArtist: artistName, coverUrl: null, albums: [], songs: [] };
-            groups.set(key, entry);
-          }
-          entry.songs.push(song);
-          entry.coverUrl ??= songCover(song);
+    const delimiters = this.settingsService.artistDelimiters();
+    const protectedNames = this.settingsService.protectedNames();
+    const groups = new Map<string, { entry: ArtistEntry; albumsByNorm: Map<string, AlbumEntry> }>();
 
-          let artistAlbum = albumsByArtist.get(key);
-          if (!artistAlbum) {
-            artistAlbum = { ...album, displayArtist: artistName, coverUrl: songCover(song), songs: [] };
-            albumsByArtist.set(key, artistAlbum);
-            entry.albums.push(artistAlbum);
-          }
-          artistAlbum.songs.push(song);
+    for (const song of this.songs()) {
+      const albName = songAlbum(song);
+      const albNormKey = metadataValueKey(albName) || 'unknown album';
+      const songArtists = splitMetadataValues(songArtist(song), delimiters, 'artist', protectedNames);
+
+      for (const artistName of songArtists.length ? songArtists : [songArtist(song)]) {
+        const key = canonicalArtistKey(artistName) || 'unknown artist';
+        let bucket = groups.get(key);
+        if (!bucket) {
+          bucket = {
+            entry: {
+              key,
+              artist: song.artist,
+              displayArtist: artistName,
+              coverUrl: null,
+              albums: [],
+              songs: [],
+            },
+            albumsByNorm: new Map(),
+          };
+          groups.set(key, bucket);
+        } else {
+          bucket.entry.displayArtist = preferArtistDisplayName(
+            bucket.entry.displayArtist,
+            artistName,
+          );
         }
+
+        bucket.entry.songs.push(song);
+        bucket.entry.coverUrl ??= songCover(song);
+
+        let artistAlbum = bucket.albumsByNorm.get(albNormKey);
+        if (!artistAlbum) {
+          artistAlbum = {
+            key: canonicalAlbumKey(song, delimiters),
+            artist: song.artist,
+            album: song.album,
+            displayArtist: bucket.entry.displayArtist,
+            displayAlbum: albName,
+            coverUrl: null,
+            songs: [],
+          };
+          bucket.albumsByNorm.set(albNormKey, artistAlbum);
+          bucket.entry.albums.push(artistAlbum);
+        }
+        artistAlbum.songs.push(song);
+        artistAlbum.coverUrl ??= songCover(song);
       }
     }
-    return [...groups.values()];
+
+    return [...groups.values()].map(({ entry }) => {
+      entry.albums.sort((a, b) => {
+        const aUnk = isAlbumPlaceholder(a.displayAlbum) ? 1 : 0;
+        const bUnk = isAlbumPlaceholder(b.displayAlbum) ? 1 : 0;
+        if (aUnk !== bUnk) return aUnk - bUnk;
+        return a.displayAlbum.localeCompare(b.displayAlbum, undefined, { sensitivity: 'base' });
+      });
+      return entry;
+    });
   });
 
   readonly genres = computed<GenreEntry[]>(() => {
     if (this.pagedMode()) return [];
     const grouped = new Map<string, { displayGenre: string; songs: SongManifest[] }>();
     const delimiters = this.settingsService.genreDelimiters();
+    const protectedNames = this.settingsService.protectedNames();
     for (const song of this.songs()) {
-      const labels = splitMetadataValues(song.genre, delimiters);
+      const labels = splitMetadataValues(song.genre, delimiters, 'genre', protectedNames);
       for (const label of labels.length ? labels : ['Unknown genre']) {
         const key = metadataValueKey(label);
         const group = grouped.get(key);
@@ -294,37 +358,26 @@ export class LibraryService {
     return [...grouped.entries()].map(([key, { displayGenre, songs }]) => ({
       key,
       displayGenre,
-      coverUrls: [...new Set(songs.map(songCover).filter((cover): cover is string => !!cover))].slice(0, 4),
+      coverUrls: [
+        ...new Set(songs.map(songCover).filter((cover): cover is string => !!cover)),
+      ].slice(0, 4),
       songs,
     }));
   });
 
-  private readonly index = computed(() => ({
-    songs: this.songs().map((song) => ({
-      song,
-      text: normalize(`${songTitle(song)} ${songArtist(song)} ${songAlbum(song)}`),
-      title: normalize(songTitle(song)),
-    })),
-    albums: this.albums().map((album) => ({
-      album,
-      text: normalize(`${album.displayAlbum} ${album.displayArtist}`),
-      title: normalize(album.displayAlbum),
-    })),
-    artists: this.artists().map((artist) => ({
-      artist,
-      text: normalize(artist.displayArtist),
-      title: normalize(artist.displayArtist),
-    })),
-  }));
+  private readonly localSearchIndex = computed(() =>
+    buildLocalSearchIndex(this.songs(), this.albums(), this.artists()),
+  );
 
   load(force = false): Promise<void> {
     if (this.loaded() && !force) return Promise.resolve();
+    if (force) this.languagesLoaded = false;
     if (this.inflight) {
       if (force) this.pendingForceReload = true;
       return this.inflight;
     }
 
-    this.inflight = this.runLoad().finally(() => {
+    this.inflight = this.runLoad(false).finally(() => {
       this.inflight = null;
       if (this.pendingForceReload) {
         this.pendingForceReload = false;
@@ -334,261 +387,116 @@ export class LibraryService {
     return this.inflight;
   }
 
-  // ---------------------------------------------------------------------------
-  // Server-Paged Windowed Accessors (used automatically when pagedMode() === true)
-  // ---------------------------------------------------------------------------
+  async loadCatalogLanguages(force = false): Promise<CatalogLanguage[]> {
+    if (this.languagesLoaded && !force) return this.serverLanguages();
+    if (this.languagesInflight && !force) return this.languagesInflight;
 
-  private songsQueryKey(q: PagedSongsQuery): string {
-    const minH = q.singerMinHz ? Math.round(q.singerMinHz) : 0;
-    const maxH = q.singerMaxHz ? Math.round(q.singerMaxHz) : 0;
-    return `${q.sort}|${q.lyricsFilter}|${q.sourceFilter}|${minH}|${maxH}`;
-  }
-
-  private getOrCreateBucket<T>(map: Map<string, PagedBucket<T>>, key: string): PagedBucket<T> {
-    let bucket = map.get(key);
-    if (!bucket) {
-      bucket = {
-        total: 0,
-        initialized: false,
-        items: new Map(),
-        loadedPages: new Set(),
-        inflightPages: new Set(),
-      };
-      map.set(key, bucket);
-    }
-    return bucket;
-  }
-
-  getPagedSongsMeta(query: PagedSongsQuery): { total: number; initialized: boolean } {
-    this.pagedVersion();
-    const bucket = this.songBuckets.get(this.songsQueryKey(query));
-    return bucket
-      ? { total: bucket.total, initialized: bucket.initialized }
-      : { total: 0, initialized: false };
-  }
-
-  getPagedSongsSlice(query: PagedSongsQuery, start: number, end: number): SongManifest[] {
-    this.pagedVersion();
-    const bucket = this.songBuckets.get(this.songsQueryKey(query));
-    if (!bucket) return [];
-    const out: SongManifest[] = [];
-    for (let i = Math.max(0, start); i < end; i++) {
-      const item = bucket.items.get(i);
-      if (item) out.push(item);
-    }
-    return out;
-  }
-
-  ensureSongsWindow(query: PagedSongsQuery, start: number, end: number): void {
-    const key = this.songsQueryKey(query);
-    const bucket = this.getOrCreateBucket(this.songBuckets, key);
-    const firstPage = Math.max(0, Math.floor(Math.max(0, start) / PAGE_SIZE));
-    const lastPage = Math.max(firstPage, Math.floor(Math.max(0, end) / PAGE_SIZE));
-
-    for (let page = firstPage; page <= lastPage; page++) {
-      if (bucket.loadedPages.has(page) || bucket.inflightPages.has(page)) continue;
-      if (bucket.initialized && page * PAGE_SIZE >= bucket.total) continue;
-      bucket.inflightPages.add(page);
-      this.trackPageRequest(1);
-      const params: SongsPageParams = {
-        offset: page * PAGE_SIZE,
-        limit: PAGE_SIZE,
-        sort: query.sort,
-        lyrics_filter: query.lyricsFilter,
-        source_filter: query.sourceFilter,
-        singer_min_hz: query.singerMinHz,
-        singer_max_hz: query.singerMaxHz,
-      };
-      this.songsService.getSongsPage(params).subscribe({
-        next: (res) => {
-          bucket.inflightPages.delete(page);
-          bucket.loadedPages.add(page);
-          bucket.initialized = true;
-          bucket.total = res.total;
-          res.items.forEach((song, idx) => bucket.items.set(res.offset + idx, song));
-          this.mergeKnownSongs(res.items);
-          this.pagedVersion.update((v) => v + 1);
-          this.trackPageRequest(-1);
-        },
-        error: () => {
-          bucket.inflightPages.delete(page);
-          this.trackPageRequest(-1);
-        },
+    const req = firstValueFrom(this.songsService.getCatalogLanguages())
+      .then(({ languages }) => {
+        const list = Array.isArray(languages) ? languages : [];
+        this.serverLanguages.set(list);
+        this.languagesLoaded = true;
+        return list;
+      })
+      .catch(() => this.serverLanguages())
+      .finally(() => {
+        this.languagesInflight = null;
       });
-    }
+    this.languagesInflight = req;
+    return req;
+  }
+
+  // Server-paged window & multi-selection delegates
+  getPagedSongsMeta(query: PagedSongsQuery): { total: number; initialized: boolean } {
+    return this.pagedStore.getSongsMeta(query);
+  }
+  getPagedSongsSlice(query: PagedSongsQuery, start: number, end: number): SongManifest[] {
+    return this.pagedStore.getSongsSlice(query, start, end);
+  }
+  getLoadedPagedSongAt(query: PagedSongsQuery, index: number): SongManifest | undefined {
+    return this.pagedStore.getLoadedSongAt(query, index);
+  }
+  getLoadedPagedSongsAtIndices(query: PagedSongsQuery, indices: Iterable<number>): SongManifest[] {
+    return this.pagedStore.getLoadedSongsAtIndices(query, indices);
+  }
+  loadPagedSongsAtIndices(
+    query: PagedSongsQuery,
+    indices: readonly number[],
+  ): Promise<SongManifest[]> {
+    return this.pagedStore.loadSongsAtIndices(query, indices);
+  }
+  isPagedSongsWindowLoading(query: PagedSongsQuery, start: number, end: number): boolean {
+    return this.pagedStore.isSongsWindowLoading(query, start, end);
+  }
+  ensureSongsWindow(query: PagedSongsQuery, start: number, end: number): void {
+    this.pagedStore.ensureSongsWindow(query, start, end);
   }
 
   getPagedAlbumsMeta(sort: string): { total: number; initialized: boolean } {
-    this.pagedVersion();
-    const bucket = this.albumBuckets.get(sort);
-    return bucket
-      ? { total: bucket.total, initialized: bucket.initialized }
-      : { total: 0, initialized: false };
+    return this.pagedStore.getAlbumsMeta(sort);
   }
-
   getPagedAlbumsSlice(sort: string, start: number, end: number): AlbumSummary[] {
-    this.pagedVersion();
-    const bucket = this.albumBuckets.get(sort);
-    if (!bucket) return [];
-    const out: AlbumSummary[] = [];
-    for (let i = Math.max(0, start); i < end; i++) {
-      const item = bucket.items.get(i);
-      if (item) out.push(item);
-    }
-    return out;
+    return this.pagedStore.getAlbumsSlice(sort, start, end);
   }
-
+  getLoadedPagedAlbumsAtIndices(sort: string, indices: Iterable<number>): AlbumSummary[] {
+    return this.pagedStore.getLoadedAlbumsAtIndices(sort, indices);
+  }
+  loadPagedAlbumsAtIndices(sort: string, indices: readonly number[]): Promise<AlbumSummary[]> {
+    return this.pagedStore.loadAlbumsAtIndices(sort, indices);
+  }
+  isPagedAlbumsWindowLoading(sort: string, start: number, end: number): boolean {
+    return this.pagedStore.isAlbumsWindowLoading(sort, start, end);
+  }
   ensureAlbumsWindow(sort: string, start: number, end: number): void {
-    const bucket = this.getOrCreateBucket(this.albumBuckets, sort);
-    const firstPage = Math.max(0, Math.floor(Math.max(0, start) / PAGE_SIZE));
-    const lastPage = Math.max(firstPage, Math.floor(Math.max(0, end) / PAGE_SIZE));
-    for (let page = firstPage; page <= lastPage; page++) {
-      if (bucket.loadedPages.has(page) || bucket.inflightPages.has(page)) continue;
-      if (bucket.initialized && page * PAGE_SIZE >= bucket.total) continue;
-      bucket.inflightPages.add(page);
-      this.trackPageRequest(1);
-      this.songsService.getAlbumsPage(page * PAGE_SIZE, PAGE_SIZE, sort).subscribe({
-        next: (res) => {
-          bucket.inflightPages.delete(page);
-          bucket.loadedPages.add(page);
-          bucket.initialized = true;
-          bucket.total = res.total;
-          res.items.forEach((item, idx) => bucket.items.set(res.offset + idx, item));
-          this.pagedVersion.update((v) => v + 1);
-          this.trackPageRequest(-1);
-        },
-        error: () => {
-          bucket.inflightPages.delete(page);
-          this.trackPageRequest(-1);
-        },
-      });
-    }
+    this.pagedStore.ensureAlbumsWindow(sort, start, end);
   }
 
   getPagedArtistsMeta(sort: string): { total: number; initialized: boolean } {
-    this.pagedVersion();
-    const bucket = this.artistBuckets.get(sort);
-    return bucket
-      ? { total: bucket.total, initialized: bucket.initialized }
-      : { total: 0, initialized: false };
+    return this.pagedStore.getArtistsMeta(sort);
   }
-
   getPagedArtistsSlice(sort: string, start: number, end: number): ArtistSummary[] {
-    this.pagedVersion();
-    const bucket = this.artistBuckets.get(sort);
-    if (!bucket) return [];
-    const out: ArtistSummary[] = [];
-    for (let i = Math.max(0, start); i < end; i++) {
-      const item = bucket.items.get(i);
-      if (item) out.push(item);
-    }
-    return out;
+    return this.pagedStore.getArtistsSlice(sort, start, end);
   }
-
+  getLoadedPagedArtistsAtIndices(sort: string, indices: Iterable<number>): ArtistSummary[] {
+    return this.pagedStore.getLoadedArtistsAtIndices(sort, indices);
+  }
+  loadPagedArtistsAtIndices(sort: string, indices: readonly number[]): Promise<ArtistSummary[]> {
+    return this.pagedStore.loadArtistsAtIndices(sort, indices);
+  }
+  isPagedArtistsWindowLoading(sort: string, start: number, end: number): boolean {
+    return this.pagedStore.isArtistsWindowLoading(sort, start, end);
+  }
   ensureArtistsWindow(sort: string, start: number, end: number): void {
-    const bucket = this.getOrCreateBucket(this.artistBuckets, sort);
-    const firstPage = Math.max(0, Math.floor(Math.max(0, start) / PAGE_SIZE));
-    const lastPage = Math.max(firstPage, Math.floor(Math.max(0, end) / PAGE_SIZE));
-    for (let page = firstPage; page <= lastPage; page++) {
-      if (bucket.loadedPages.has(page) || bucket.inflightPages.has(page)) continue;
-      if (bucket.initialized && page * PAGE_SIZE >= bucket.total) continue;
-      bucket.inflightPages.add(page);
-      this.trackPageRequest(1);
-      this.songsService.getArtistsPage(page * PAGE_SIZE, PAGE_SIZE, sort).subscribe({
-        next: (res) => {
-          bucket.inflightPages.delete(page);
-          bucket.loadedPages.add(page);
-          bucket.initialized = true;
-          bucket.total = res.total;
-          res.items.forEach((item, idx) => bucket.items.set(res.offset + idx, item));
-          this.pagedVersion.update((v) => v + 1);
-          this.trackPageRequest(-1);
-        },
-        error: () => {
-          bucket.inflightPages.delete(page);
-          this.trackPageRequest(-1);
-        },
-      });
-    }
+    this.pagedStore.ensureArtistsWindow(sort, start, end);
   }
 
   getPagedGenresMeta(sort: string): { total: number; initialized: boolean } {
-    this.pagedVersion();
-    const bucket = this.genreBuckets.get(sort);
-    return bucket
-      ? { total: bucket.total, initialized: bucket.initialized }
-      : { total: 0, initialized: false };
+    return this.pagedStore.getGenresMeta(sort);
   }
-
   getPagedGenresSlice(sort: string, start: number, end: number): GenreSummary[] {
-    this.pagedVersion();
-    const bucket = this.genreBuckets.get(sort);
-    if (!bucket) return [];
-    const out: GenreSummary[] = [];
-    for (let i = Math.max(0, start); i < end; i++) {
-      const item = bucket.items.get(i);
-      if (item) out.push(item);
-    }
-    return out;
+    return this.pagedStore.getGenresSlice(sort, start, end);
   }
-
+  getLoadedPagedGenresAtIndices(sort: string, indices: Iterable<number>): GenreSummary[] {
+    return this.pagedStore.getLoadedGenresAtIndices(sort, indices);
+  }
+  loadPagedGenresAtIndices(sort: string, indices: readonly number[]): Promise<GenreSummary[]> {
+    return this.pagedStore.loadGenresAtIndices(sort, indices);
+  }
+  isPagedGenresWindowLoading(sort: string, start: number, end: number): boolean {
+    return this.pagedStore.isGenresWindowLoading(sort, start, end);
+  }
   ensureGenresWindow(sort: string, start: number, end: number): void {
-    const bucket = this.getOrCreateBucket(this.genreBuckets, sort);
-    const firstPage = Math.max(0, Math.floor(Math.max(0, start) / PAGE_SIZE));
-    const lastPage = Math.max(firstPage, Math.floor(Math.max(0, end) / PAGE_SIZE));
-    for (let page = firstPage; page <= lastPage; page++) {
-      if (bucket.loadedPages.has(page) || bucket.inflightPages.has(page)) continue;
-      if (bucket.initialized && page * PAGE_SIZE >= bucket.total) continue;
-      bucket.inflightPages.add(page);
-      this.trackPageRequest(1);
-      this.songsService.getGenresPage(page * PAGE_SIZE, PAGE_SIZE, sort).subscribe({
-        next: (res) => {
-          bucket.inflightPages.delete(page);
-          bucket.loadedPages.add(page);
-          bucket.initialized = true;
-          bucket.total = res.total;
-          res.items.forEach((item, idx) => bucket.items.set(res.offset + idx, item));
-          this.pagedVersion.update((v) => v + 1);
-          this.trackPageRequest(-1);
-        },
-        error: () => {
-          bucket.inflightPages.delete(page);
-          this.trackPageRequest(-1);
-        },
-      });
-    }
+    this.pagedStore.ensureGenresWindow(sort, start, end);
   }
 
   getCachedGroupSongs(kind: 'album' | 'artist' | 'genre', key: string): SongManifest[] | null {
-    this.pagedVersion();
-    return this.groupSongsCache.get(`${kind}:${key}`) ?? null;
+    return this.pagedStore.getCachedGroupSongs(kind, key);
   }
-
-  async loadGroupSongs(
-    kind: 'album' | 'artist' | 'genre',
-    key: string,
-    force = false,
-  ): Promise<SongManifest[]> {
-    const cacheKey = `${kind}:${key}`;
-    if (!force) {
-      const hit = this.groupSongsCache.get(cacheKey);
-      if (hit) return hit;
-    }
-    const existing = this.groupSongsInflight.get(cacheKey);
-    if (existing) return existing;
-
-    const req = firstValueFrom(this.songsService.getGroupSongs(kind, key))
-      .then((songs) => {
-        this.groupSongsCache.set(cacheKey, songs);
-        this.mergeKnownSongs(songs);
-        this.pagedVersion.update((v) => v + 1);
-        return songs;
-      })
-      .finally(() => {
-        this.groupSongsInflight.delete(cacheKey);
-      });
-    this.groupSongsInflight.set(cacheKey, req);
-    return req;
+  loadGroupSongs(kind: 'album' | 'artist' | 'genre', key: string, force = false): Promise<SongManifest[]> {
+    return this.pagedStore.loadGroupSongs(kind, key, force);
+  }
+  clearPagedCaches(): void {
+    this.pagedStore.clear();
   }
 
   async resolveSongManifests(refs: readonly SongRef[]): Promise<SongManifest[]> {
@@ -610,25 +518,41 @@ export class LibraryService {
       ),
     );
     const resolved = fetched.filter((m): m is SongManifest => !!m);
-    if (resolved.length) {
-      this.mergeKnownSongs(resolved);
-    }
+    if (resolved.length) this.pagedStore.mergeKnownSongs(resolved);
     const updatedMap = this.songByKey();
     return refs
       .map((ref) => updatedMap.get(songKey(ref)))
       .filter((song): song is SongManifest => !!song);
   }
 
-  /** Sub-10 ms SQLite FTS5 server search across 100,000+ songs, albums, artists, and playlists. */
-  async searchServer(query: string, limit = 15): Promise<SearchHit[]> {
+  async searchServer(query: string, limit = 24, filters?: SearchFilters): Promise<SearchHit[]> {
     const trimmed = query.trim();
     if (!trimmed) return [];
-    const res = await firstValueFrom(this.songsService.searchCatalog(trimmed, limit));
-    if (res.songs.length) {
-      this.mergeKnownSongs(res.songs);
-    }
 
-    const songHits: SearchHit[] = res.songs.slice(0, 6).map((song) => ({
+    const kind = filters?.kind ?? 'all';
+    const singer = filters?.singer ?? null;
+    const apiFilters: SearchCatalogFilters = {
+      kind,
+      source: filters?.source ?? 'all',
+      word_sync: Boolean(filters?.wordSync),
+      duets: Boolean(filters?.duets),
+      natural_fit: Boolean(filters?.naturalFit),
+      language: filters?.language && filters.language !== 'all' ? filters.language : undefined,
+      singer_min_hz: singer?.minHz ?? null,
+      singer_max_hz: singer?.maxHz ?? null,
+      singer_tessitura_max_hz: singer?.tessituraMaxHz ?? null,
+    };
+
+    const fetchLimit = Math.min(60, Math.max(limit, 36));
+    const res = await firstValueFrom(this.songsService.searchCatalog(trimmed, fetchLimit, apiFilters));
+    if (res.songs.length) this.pagedStore.mergeKnownSongs(res.songs);
+
+    const songCap = kind === 'songs' ? limit : 16;
+    const artistCap = kind === 'artists' ? limit : 6;
+    const albumCap = kind === 'albums' ? limit : 6;
+    const playlistCap = kind === 'playlists' ? limit : 4;
+
+    const songHits: SearchHit[] = res.songs.slice(0, songCap).map((song) => ({
       kind: 'song',
       key: `song:${songKey(song)}`,
       title: songTitle(song),
@@ -638,7 +562,7 @@ export class LibraryService {
       songCount: 1,
     }));
 
-    const artistHits: SearchHit[] = res.artists.slice(0, 4).map((artist) => ({
+    const artistHits: SearchHit[] = res.artists.slice(0, artistCap).map((artist) => ({
       kind: 'artist',
       key: `artist:${artist.key}`,
       title: artist.display_artist,
@@ -649,9 +573,9 @@ export class LibraryService {
       artistRaw: artist.artist,
     }));
 
-    const albumHits: SearchHit[] = res.albums.slice(0, 4).map((album) => ({
+    const albumHits: SearchHit[] = res.albums.slice(0, albumCap).map((album) => ({
       kind: 'album',
-      key: `album:${album.artist}\u0000${album.album}`,
+      key: `album:${album.key ?? `${album.artist}\u0000${album.album}`}`,
       title: album.display_album,
       subtitle: `Album • ${album.display_artist}`,
       coverUrl: album.cover_url,
@@ -661,7 +585,7 @@ export class LibraryService {
 
     const knownMap = this.songByKey();
     const allPlaylists = this.playlistsService.playlists();
-    const playlistHits: SearchHit[] = res.playlists.slice(0, 3).map((pl) => {
+    const playlistHits: SearchHit[] = res.playlists.slice(0, playlistCap).map((pl) => {
       const fullPl = allPlaylists.find((p) => p.id === pl.id);
       const members = fullPl
         ? fullPl.songs
@@ -680,12 +604,125 @@ export class LibraryService {
       };
     });
 
-    return [...songHits, ...artistHits, ...albumHits, ...playlistHits].slice(0, limit);
+    return [...songHits, ...artistHits, ...albumHits, ...playlistHits];
   }
 
-  // ---------------------------------------------------------------------------
-  // Sync, Rescan & Mutations
-  // ---------------------------------------------------------------------------
+  applySearchHeuristics(
+    rawQuery: string,
+    hits: readonly SearchHit[],
+    kind: SearchKindFilter = 'all',
+    limit = 24,
+  ): SearchHit[] {
+    return rankSearchHits(
+      rawQuery,
+      hits,
+      (q, hit) => this.searchHistory.boostFor(q, hit),
+      kind,
+      limit,
+    );
+  }
+
+  search(query: string, limit = 24, filters?: SearchFilters): SearchHit[] {
+    if (this.pagedMode()) return [];
+    return searchLocalCatalog(
+      query,
+      this.localSearchIndex(),
+      this.songByKey(),
+      this.playlistsService.playlists(),
+      (q, hit) => this.searchHistory.boostFor(q, hit),
+      limit,
+      filters,
+    );
+  }
+
+  replaceSong(previous: SongRef, updated: SongManifest): void {
+    this.replaceSongsBatch([{ previous, updated }]);
+  }
+
+  replaceSongsBatch(pairs: readonly { previous: SongRef; updated: SongManifest }[]): void {
+    if (!pairs.length) return;
+
+    const currentMap = this.songByKey();
+    const byOldKey = new Map<string, SongManifest>();
+    let facetsDirty = false;
+    let languagesDirty = false;
+
+    for (const { previous, updated } of pairs) {
+      const oldK = songKey(previous);
+      const newK = songKey(updated);
+      byOldKey.set(oldK, updated);
+      if (oldK !== newK) facetsDirty = true;
+      const existing = currentMap.get(oldK);
+      if (
+        !existing ||
+        existing.display_title !== updated.display_title ||
+        existing.display_artist !== updated.display_artist ||
+        existing.display_album !== updated.display_album ||
+        existing.album_artist !== updated.album_artist ||
+        existing.genre !== updated.genre ||
+        existing.year !== updated.year ||
+        existing.cover_url !== updated.cover_url
+      ) {
+        facetsDirty = true;
+      }
+      if (!existing || existing.language !== updated.language) {
+        languagesDirty = true;
+      }
+    }
+
+    if (languagesDirty) this.languagesLoaded = false;
+
+    if (this.pagedMode()) {
+      this.pagedStore.replaceSongsBatch(pairs, byOldKey, facetsDirty);
+    } else {
+      this.songs.update((songs) => {
+        const consumed = new Set<string>();
+        const next = songs.map((song) => {
+          const k = songKey(song);
+          const replacement = byOldKey.get(k);
+          if (!replacement) return song;
+          consumed.add(k);
+          return replacement;
+        });
+        for (const [k, replacement] of byOldKey.entries()) {
+          if (!consumed.has(k)) next.push(replacement);
+        }
+        return next;
+      });
+      this.totalSongsCount.set(this.songs().length);
+      void writeCachedSongs(this.songs());
+    }
+
+    this.lastReplacedBatch.set({
+      seq: ++this.replaceBatchSeq,
+      pairs,
+      facetsDirty,
+    });
+  }
+
+  promoteSongCleanup(removedMidi: SongRef, updatedStudio: SongManifest): void {
+    const oldMidiKey = songKey(removedMidi);
+    const studioKey = songKey(updatedStudio);
+
+    if (this.pagedMode()) {
+      this.pagedStore.promoteCleanup(oldMidiKey, studioKey, updatedStudio);
+      this.totalSongsCount.update((n) => Math.max(0, n - 1));
+    } else {
+      this.songs.update((songs) =>
+        songs
+          .filter((s) => songKey(s) !== oldMidiKey)
+          .map((s) => (songKey(s) === studioKey ? updatedStudio : s)),
+      );
+      this.totalSongsCount.set(this.songs().length);
+      void writeCachedSongs(this.songs());
+    }
+
+    this.lastReplacedBatch.set({
+      seq: ++this.replaceBatchSeq,
+      pairs: [{ previous: removedMidi, updated: updatedStudio }],
+      facetsDirty: true,
+    });
+  }
 
   async syncProcessedSongs(targets: readonly SongRef[]): Promise<void> {
     await this.cacheHydration;
@@ -710,14 +747,10 @@ export class LibraryService {
       }),
     );
 
-    if (freshManifests.size > 0) {
-      this.upsertManifests([...freshManifests.values()]);
-    }
+    if (freshManifests.size > 0) this.upsertManifests([...freshManifests.values()]);
 
     await this.load(true);
-    if (freshManifests.size > 0) {
-      this.upsertManifests([...freshManifests.values()], true);
-    }
+    if (freshManifests.size > 0) this.upsertManifests([...freshManifests.values()], true);
 
     if (retryTargets.length > 0) {
       setTimeout(() => {
@@ -733,15 +766,12 @@ export class LibraryService {
           }),
         ).then((manifests) => {
           const resolved = manifests.filter((m): m is SongManifest => !!m);
-          if (resolved.length > 0) {
-            this.upsertManifests(resolved, true);
-          }
+          if (resolved.length > 0) this.upsertManifests(resolved, true);
         });
       }, 900);
     }
   }
 
-  /** Forces an incremental disk rescan into kanta.db and reloads the active view. */
   async refreshFromDisk(): Promise<void> {
     this.refreshSeq.update((v) => v + 1);
     const toastId = this.toast.show('Scanning library…', 'info', null, {
@@ -752,6 +782,7 @@ export class LibraryService {
     try {
       const { total_songs } = await firstValueFrom(this.songsService.rescanLibrary());
       this.clearPagedCaches();
+      this.languagesLoaded = false;
       await this.load(true);
       this.playlistsService.refresh();
       this.toast.update(
@@ -779,16 +810,11 @@ export class LibraryService {
     }
   }
 
-  /** Immediately removes deleted songs from local/paged state and IndexedDB cache. */
   removeSongs(targets: readonly SongRef[]): void {
     if (!targets.length) return;
     const keys = new Set(targets.map(songKey));
     if (this.pagedMode()) {
-      this.knownSongs.update((cur) => {
-        const next = new Map(cur);
-        for (const k of keys) next.delete(k);
-        return next;
-      });
+      this.pagedStore.deleteKnownKeys(keys);
       this.totalSongsCount.update((n) => Math.max(0, n - keys.size));
       this.clearPagedCaches();
       return;
@@ -798,40 +824,12 @@ export class LibraryService {
     void writeCachedSongs(this.songs());
   }
 
-  /** Immediately patches a single song across local/paged caches and IndexedDB. */
   patchSong(target: SongRef, patch: Partial<SongManifest>): void {
     const key = songKey(target);
     if (this.pagedMode()) {
-      let changed = false;
-      this.knownSongs.update((cur) => {
-        const existing = cur.get(key);
-        if (!existing) return cur;
-        changed = true;
-        const next = new Map(cur);
-        next.set(key, { ...existing, ...patch });
-        return next;
-      });
-      for (const bucket of this.songBuckets.values()) {
-        for (const [idx, song] of bucket.items.entries()) {
-          if (songKey(song) === key) {
-            bucket.items.set(idx, { ...song, ...patch });
-            changed = true;
-          }
-        }
-      }
-      for (const [gKey, list] of this.groupSongsCache.entries()) {
-        if (list.some((s) => songKey(s) === key)) {
-          this.groupSongsCache.set(
-            gKey,
-            list.map((s) => (songKey(s) === key ? { ...s, ...patch } : s)),
-          );
-          changed = true;
-        }
-      }
-      if (changed) this.pagedVersion.update((v) => v + 1);
+      this.pagedStore.patchSong(key, patch);
       return;
     }
-
     let changed = false;
     this.songs.update((songs) =>
       songs.map((song) => {
@@ -840,40 +838,94 @@ export class LibraryService {
         return { ...song, ...patch };
       }),
     );
-    if (changed) {
-      void writeCachedSongs(this.songs());
+    if (changed) void writeCachedSongs(this.songs());
+  }
+
+  async requestVocalRangeAnalysis(song: SongManifest, force = false): Promise<SongManifest | null> {
+    if ((!force && hasVocalRange(song)) || !hasVocalStem(song)) return song;
+    const key = songKey(song);
+    const pending = this.vocalRangeRequests.get(key);
+    if (pending) return pending;
+    const analysis = this.vocalRangeAnalysisQueue.then(() =>
+      this.songsService.analyzeSongVocalRange(song, force),
+    );
+    this.vocalRangeAnalysisQueue = analysis.then(
+      () => undefined,
+      () => undefined,
+    );
+    const request = analysis
+      .then((updated) => {
+        if (updated) {
+          if (this.pagedMode()) {
+            this.patchSong(song, updated);
+          } else {
+            this.songs.update((songs) =>
+              songs.map((existing) => (songKey(existing) === key ? updated : existing)),
+            );
+            void writeCachedSongs(this.songs());
+          }
+        }
+        return updated;
+      })
+      .catch((error: unknown) => {
+        console.error(`Could not analyze vocal range for "${songTitle(song)}":`, error);
+        this.toast.error(`Could not analyze vocal range for "${songTitle(song)}".`);
+        throw error;
+      })
+      .finally(() => this.vocalRangeRequests.delete(key));
+    this.vocalRangeRequests.set(key, request);
+    return request;
+  }
+
+  private noteBackendScanning(): void {
+    this.scanning.set(true);
+    if (this.scanPollTimer === null) {
+      this.scheduleScanPoll(SCAN_POLL_INITIAL_MS);
     }
   }
 
-  clearPagedCaches(): void {
-    this.songBuckets.clear();
-    this.albumBuckets.clear();
-    this.artistBuckets.clear();
-    this.genreBuckets.clear();
-    this.groupSongsCache.clear();
-    this.pagedVersion.update((v) => v + 1);
+  private scheduleScanPoll(delayMs: number): void {
+    if (this.scanPollTimer !== null) clearTimeout(this.scanPollTimer);
+    this.scanPollTimer = setTimeout(() => {
+      this.scanPollTimer = null;
+      void this.pollScanStatus();
+    }, delayMs);
   }
 
-  private mergeKnownSongs(list: readonly SongManifest[]): void {
-    if (!list.length) return;
-    this.knownSongs.update((cur) => {
-      const next = new Map(cur);
-      for (const song of list) {
-        next.set(songKey(song), song);
+  private async pollScanStatus(): Promise<void> {
+    try {
+      const status = await firstValueFrom(this.songsService.getLibraryStatus());
+      const changed =
+        status.etag !== this.lastKnownEtag || status.total_songs !== this.lastKnownTotal;
+
+      this.lastKnownEtag = status.etag;
+      this.lastKnownTotal = status.total_songs;
+
+      if (changed && !this.inflight) {
+        this.inflight = this.runLoad(true).finally(() => {
+          this.inflight = null;
+        });
+        await this.inflight;
       }
-      return next;
-    });
-  }
 
-  private trackPageRequest(delta: number): void {
-    this.activePageRequests = Math.max(0, this.activePageRequests + delta);
-    this.loadingPage.set(this.activePageRequests > 0);
+      if (status.scanning) {
+        this.scanning.set(true);
+        this.scheduleScanPoll(SCAN_POLL_STEADY_MS);
+      } else {
+        this.scanning.set(false);
+        if (status.total_songs !== this.totalSongsCount() && !this.inflight) {
+          void this.load(true);
+        }
+      }
+    } catch {
+      this.scanning.set(false);
+    }
   }
 
   private upsertManifests(manifests: readonly SongManifest[], preferCompleteOnly = false): void {
     if (!manifests.length) return;
     if (this.pagedMode()) {
-      this.mergeKnownSongs(manifests);
+      this.pagedStore.mergeKnownSongs(manifests);
       this.clearPagedCaches();
       return;
     }
@@ -906,42 +958,53 @@ export class LibraryService {
     }
   }
 
-  private async runLoad(): Promise<void> {
+  private async runLoad(quiet = false): Promise<void> {
     await this.cacheHydration;
 
     const previousByKey = new Map(this.songs().map((song) => [songKey(song), song]));
-    const showSpinner = this.songs().length === 0 && !this.pagedMode();
-    if (showSpinner) this.loading.set(true);
+    const hasExistingItems =
+      this.songs().length > 0 || (this.pagedMode() && this.totalSongsCount() > 0);
+
+    if (!quiet && !hasExistingItems) {
+      this.loading.set(true);
+    } else {
+      this.refreshing.set(true);
+    }
 
     try {
-      // Probe page 0 via SQLite (<10 ms) to decide between local full-RAM mode and 100k paged mode.
       const firstPage = await firstValueFrom(
         this.songsService.getSongsPage({ offset: 0, limit: PAGE_SIZE, sort: 'az' }),
       );
       this.totalSongsCount.set(firstPage.total);
+      this.lastKnownEtag = firstPage.etag ?? '';
+      this.lastKnownTotal = firstPage.total;
+
+      if (firstPage.scanning) {
+        this.noteBackendScanning();
+      } else {
+        this.scanning.set(false);
+      }
 
       if (firstPage.total > PAGED_MODE_THRESHOLD) {
         this.pagedMode.set(true);
         this.songs.set([]);
-        this.clearPagedCaches();
-        const defaultKey = this.songsQueryKey({
-          sort: 'az',
-          lyricsFilter: 'all',
-          sourceFilter: 'all',
-        });
-        const bucket = this.getOrCreateBucket(this.songBuckets, defaultKey);
-        bucket.total = firstPage.total;
-        bucket.initialized = true;
-        bucket.loadedPages.add(0);
-        firstPage.items.forEach((song, idx) => bucket.items.set(idx, song));
-        this.mergeKnownSongs(firstPage.items);
+        this.pagedStore.seedDefaultSongsPage(firstPage.total, firstPage.items);
         this.loaded.set(true);
-        this.pagedVersion.update((v) => v + 1);
+        void this.loadCatalogLanguages(true);
         return;
       }
 
-      // Small/medium library (<= 2,000 songs): load full list cleanly into RAM + IndexedDB.
       this.pagedMode.set(false);
+
+      // Paint page 1 immediately on a cold cache so the user never waits for the full catalog payload.
+      if (this.songs().length === 0 && firstPage.items.length > 0) {
+        this.songs.set(firstPage.items);
+        this.loading.set(false);
+        if (firstPage.total > firstPage.items.length) {
+          this.refreshing.set(true);
+        }
+      }
+
       const fresh =
         firstPage.total <= firstPage.items.length
           ? firstPage.items
@@ -957,140 +1020,7 @@ export class LibraryService {
       void writeCachedSongs(merged);
     } finally {
       this.loading.set(false);
+      this.refreshing.set(false);
     }
-  }
-
-  async requestVocalRangeAnalysis(song: SongManifest, force = false): Promise<SongManifest | null> {
-    if ((!force && hasVocalRange(song)) || !hasVocalStem(song)) return song;
-    const key = songKey(song);
-    const pending = this.vocalRangeRequests.get(key);
-    if (pending) return pending;
-    const analysis = this.vocalRangeAnalysisQueue.then(() =>
-      this.songsService.analyzeSongVocalRange(song, force),
-    );
-    this.vocalRangeAnalysisQueue = analysis.then(() => undefined, () => undefined);
-    const request = analysis
-      .then((updated) => {
-        if (updated) {
-          if (this.pagedMode()) {
-            this.patchSong(song, updated);
-          } else {
-            this.songs.update((songs) =>
-              songs.map((existing) => (songKey(existing) === key ? updated : existing)),
-            );
-            void writeCachedSongs(this.songs());
-          }
-        }
-        return updated;
-      })
-      .catch((error: unknown) => {
-        console.error(`Could not analyze vocal range for "${songTitle(song)}":`, error);
-        this.toast.error(`Could not analyze vocal range for "${songTitle(song)}".`);
-        throw error;
-      })
-      .finally(() => this.vocalRangeRequests.delete(key));
-    this.vocalRangeRequests.set(key, request);
-    return request;
-  }
-
-  search(query: string, limit = 8): SearchHit[] {
-    if (this.pagedMode()) return [];
-    const q = normalize(query.trim());
-    if (!q) return [];
-    const index = this.index();
-    const rank = (text: string, title: string): number => {
-      if (title.startsWith(q)) return 0;
-      if (title.includes(q)) return 1;
-      return text.includes(q) ? 2 : -1;
-    };
-    const collect = <T extends { text: string; title: string }>(items: T[]): { item: T; score: number }[] =>
-      items
-        .map((item) => ({ item, score: rank(item.text, item.title) }))
-        .filter((hit) => hit.score >= 0)
-        .sort((a, b) => a.score - b.score);
-
-    const songIndex = this.songByKey();
-    const playlists = this.playlistsService.playlists().map((playlist) => {
-      const name = normalize(playlist.name);
-      return { playlist, text: name, title: name };
-    });
-
-    const songs = collect(index.songs);
-    const artists = collect(index.artists);
-    const albums = collect(index.albums);
-    const matchedPlaylists = collect(playlists);
-
-    const songHits = songs.map(({ item }): SearchHit => ({
-      kind: 'song',
-      key: `song:${songKey(item.song)}`,
-      title: songTitle(item.song),
-      subtitle: `${songArtist(item.song)} • ${songAlbum(item.song)}`,
-      coverUrl: songCover(item.song),
-      songs: [item.song],
-      songCount: 1,
-    }));
-    const artistHits = artists.map(({ item }): SearchHit => ({
-      kind: 'artist',
-      key: `artist:${item.artist.key}`,
-      title: item.artist.displayArtist,
-      subtitle: `Artist • ${item.artist.songs.length} ${item.artist.songs.length === 1 ? 'song' : 'songs'}`,
-      coverUrl: item.artist.coverUrl,
-      songs: item.artist.songs,
-      songCount: item.artist.songs.length,
-    }));
-    const albumHits = albums.map(({ item }): SearchHit => ({
-      kind: 'album',
-      key: `album:${item.album.key}`,
-      title: item.album.displayAlbum,
-      subtitle: `Album • ${item.album.displayArtist}`,
-      coverUrl: item.album.coverUrl,
-      songs: item.album.songs,
-      songCount: item.album.songs.length,
-    }));
-    const playlistHits = matchedPlaylists.map(({ item }): SearchHit => {
-      const members = item.playlist.songs
-        .map((ref) => songIndex.get(songKey(ref)))
-        .filter((song): song is SongManifest => !!song);
-      return {
-        kind: 'playlist',
-        key: `playlist:${item.playlist.id}`,
-        title: item.playlist.name,
-        subtitle: `Playlist • ${item.playlist.song_count} ${item.playlist.song_count === 1 ? 'song' : 'songs'}`,
-        coverUrl: item.playlist.cover_urls[0] ?? null,
-        songs: members,
-        songCount: item.playlist.song_count,
-        playlistId: item.playlist.id,
-      };
-    });
-
-    const stronglyMatchedCollectionKeys = new Set([
-      ...artists.filter(({ score }) => score < 2).map(({ item }) => `artist:${item.artist.key}`),
-      ...albums.filter(({ score }) => score < 2).map(({ item }) => `album:${item.album.key}`),
-    ]);
-    const prioritizedCollections = [
-      ...artistHits.filter((hit) => stronglyMatchedCollectionKeys.has(hit.key)).slice(0, 3),
-      ...albumHits.filter((hit) => stronglyMatchedCollectionKeys.has(hit.key)).slice(0, 3),
-    ];
-    const prioritizedCollectionKeys = new Set(prioritizedCollections.map(({ key }) => key));
-
-    const titleMatches = songs.filter(({ score }) => score < 2).length;
-    const groups: { hits: SearchHit[]; matches: number; cap: number; order: number }[] = [
-      { hits: songHits, matches: titleMatches, cap: 5, order: 0 },
-      { hits: artistHits, matches: artists.length, cap: 3, order: 1 },
-      { hits: albumHits, matches: albums.length, cap: 3, order: 2 },
-      { hits: playlistHits, matches: playlistHits.length, cap: 3, order: 3 },
-    ];
-    const leading = groups
-      .filter((group) => group.order > 0 && group.matches > titleMatches)
-      .sort((a, b) => b.matches - a.matches || a.order - b.order);
-    const rest = groups.filter((group) => !leading.includes(group));
-    return [
-      ...prioritizedCollections,
-      ...[...leading, ...rest].flatMap((group) =>
-        group.hits
-          .filter((hit) => !prioritizedCollectionKeys.has(hit.key))
-          .slice(0, Math.min(group.cap, limit)),
-      ),
-    ];
   }
 }

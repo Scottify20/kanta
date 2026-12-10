@@ -108,13 +108,14 @@ export function buildAnnouncementSingers(
     avatar: profile.avatar,
   });
 
-  const primary =
-    (taskId ? party.queueSinger(taskId, 'primary') : null) ??
-    party.currentSinger() ??
-    party.activeSinger();
-  const secondary =
-    (taskId ? party.queueSinger(taskId, 'secondary') : null) ??
-    (isDuet ? party.currentDuetSinger() : null);
+  const hasExplicit = !!taskId && party.hasExplicitQueueAssignment(taskId);
+  const primary = hasExplicit
+    ? party.queueSinger(taskId, 'primary')
+    : (taskId ? party.queueSinger(taskId, 'primary') : null) ?? party.currentSinger();
+  const secondary = hasExplicit
+    ? party.queueSinger(taskId, 'secondary')
+    : (taskId ? party.queueSinger(taskId, 'secondary') : null) ??
+      (isDuet ? party.currentDuetSinger() : null);
 
   const list: AnnouncementSinger[] = [];
   if (primary) list.push(toSinger(primary));

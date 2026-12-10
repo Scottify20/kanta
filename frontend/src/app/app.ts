@@ -4,10 +4,13 @@ import {
   DOCUMENT,
   ElementRef,
   HostListener,
+  NgZone,
   OnDestroy,
   computed,
+  effect,
   inject,
   signal,
+  untracked,
   viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
@@ -37,20 +40,29 @@ import { ToastHost } from './shared/components/toast-host/toast-host';
 import { SetupModal } from './shared/components/setup-modal/setup-modal';
 import { Sidebar } from './shared/components/sidebar/sidebar';
 import { AudioPlayerService } from './shared/services/audio-player.service';
+import { ClientLogBridgeService } from './shared/services/client-log-bridge.service';
 import { DevLogsService } from './shared/services/dev-logs.service';
 import { FullscreenService } from './shared/services/fullscreen.service';
 import { KANTA_DRAG_TYPE, LayoutService } from './shared/services/layout.service';
 import { OverlayScrollbarService } from './shared/services/overlay-scrollbar.service';
 import { autoScrollDuringDrag } from './shared/util/drag-autoscroll';
 import { EntryActionsService } from './shared/services/entry-actions.service';
-import { LibraryService } from './shared/services/library.service';
+import { LibraryService, SongRef, songKey } from './shared/services/library.service';
 import { LyricsColorService } from './shared/services/lyrics-color.service';
 import { LyricsDisplayService } from './shared/services/lyrics-display.service';
+import { MicPitchService } from './shared/services/mic-pitch.service';
 import { PartySessionService } from './shared/services/party-session.service';
 import { PlaybackSettingsService } from './shared/services/playback-settings.service';
+import { PlaybackTransportService } from './shared/services/playback-transport.service';
+import { PlaylistsService } from './shared/services/playlists.service';
 import { SetupService } from './shared/services/setup.service';
 import { SettingsService } from './shared/services/settings.service';
+import { ShortcutsService } from './shared/services/shortcuts.service';
 import { SongManifest, SongsService } from './shared/services/songs.service';
+import { SplashScreenService } from './shared/services/splash-screen.service';
+import { VocalPocketService } from './shared/services/vocal-pocket.service';
+import { VocalTimbreService } from './shared/services/vocal-timbre.service';
+import { VoiceFxEngineService } from './shared/services/voice-fx-engine.service';
 import { QueueItem } from './features/queue/interfaces/queue.models';
 import { PopupStateService } from './shared/services/popup-state.service';
 import { ToastService } from './shared/services/toast.service';
@@ -93,11 +105,21 @@ export class App implements OnDestroy {
   readonly entryActions = inject(EntryActionsService);
   readonly library = inject(LibraryService);
 
+  private readonly clientLogs = inject(ClientLogBridgeService);
   private readonly devLogs = inject(DevLogsService);
   private readonly partySession = inject(PartySessionService);
   private readonly playbackSettings = inject(PlaybackSettingsService);
+  private readonly transport = inject(PlaybackTransportService);
+  private readonly playlists = inject(PlaylistsService);
   private readonly lyricsColors = inject(LyricsColorService);
   private readonly lyricsDisplay = inject(LyricsDisplayService);
+  private readonly micPitch = inject(MicPitchService);
+  private readonly voiceFx = inject(VoiceFxEngineService);
+  private readonly vocalPocket = inject(VocalPocketService);
+  private readonly vocalTimbre = inject(VocalTimbreService);
+  private readonly shortcuts = inject(ShortcutsService);
+  private readonly splash = inject(SplashScreenService);
+  private readonly ngZone = inject(NgZone);
 
   private readonly router = inject(Router);
   private readonly route = toSignal(
@@ -115,6 +137,8 @@ export class App implements OnDestroy {
   private readonly fullscreen = inject(FullscreenService);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly document = inject(DOCUMENT);
+  private readonly isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+  private lastKeepAwake = false;
   private cursorHideTimer: ReturnType<typeof setTimeout> | null = null;
   private dragScrollRaf: number | null = null;
   private lastDragEvent: DragEvent | null = null;
@@ -131,6 +155,19 @@ export class App implements OnDestroy {
       this.resetIdleCursorTimer();
     }
   };
+  private readonly onSuppressNativeTooltip = (event: Event): void => {
+    let node = event.target instanceof Element ? event.target : null;
+    while (node && node !== this.document.documentElement) {
+      if (node.hasAttribute('title')) {
+        const val = node.getAttribute('title');
+        if (val !== null) {
+          node.setAttribute('data-suppressed-title', val);
+        }
+        node.removeAttribute('title');
+      }
+      node = node.parentElement;
+    }
+  };
   private readonly onDocumentDragOver = (event: DragEvent): void => {
     const types = event.dataTransfer?.types ?? [];
     const isSongs = types.includes(KANTA_DRAG_TYPE);
@@ -138,7 +175,7 @@ export class App implements OnDestroy {
     if (!isSongs && !isFiles) return;
     event.preventDefault();
     if (!this.layout.dragActive()) {
-      this.layout.beginDrag([], isSongs ? 'songs' : 'files');
+      this.ngZone.run(() => this.layout.beginDrag([], isSongs ? 'songs' : 'files'));
     }
     this.lastDragEvent = event;
     if (this.dragScrollRaf === null) {
@@ -161,7 +198,7 @@ export class App implements OnDestroy {
         event.clientX >= window.innerWidth ||
         event.clientY >= window.innerHeight);
     if (leftWindow) {
-      this.onDragFinished();
+      this.ngZone.run(() => this.onDragFinished());
     }
   };
 
@@ -181,13 +218,50 @@ export class App implements OnDestroy {
   readonly logsWindow = typeof location !== 'undefined' && location.pathname.startsWith('/logs');
 
   constructor() {
-    this.document.addEventListener('pointermove', this.onCursorPointerMove, { passive: true });
-    this.document.addEventListener('pointerdown', this.onCursorInput, { passive: true });
-    this.document.addEventListener('keydown', this.onCursorInput);
-    this.document.addEventListener('visibilitychange', this.onCursorVisibilityChange);
-    this.document.addEventListener('dragover', this.onDocumentDragOver);
-    this.document.addEventListener('dragleave', this.onDocumentDragLeave);
-    this.resetIdleCursorTimer();
+    // Keep VocalPocketService and VocalTimbreService instantiated globally.
+    void this.vocalPocket;
+    void this.vocalTimbre;
+
+    // Prevent Windows display dimming / sleep during active karaoke playback.
+    if (!this.logsWindow && this.isTauri) {
+      effect(() => {
+        const keepAwake = this.transport.isPlaying();
+        untracked(() => {
+          if (keepAwake === this.lastKeepAwake) return;
+          this.lastKeepAwake = keepAwake;
+          this.syncKeepAwake(keepAwake);
+        });
+      });
+    }
+
+    // Keep high-frequency DOM listeners outside NgZone so pointer movement never wakes change detection.
+    this.ngZone.runOutsideAngular(() => {
+      this.document.addEventListener('pointermove', this.onCursorPointerMove, { passive: true });
+      this.document.addEventListener('pointerdown', this.onCursorInput, { passive: true });
+      this.document.addEventListener('keydown', this.onCursorInput);
+      this.document.addEventListener('visibilitychange', this.onCursorVisibilityChange);
+      this.document.addEventListener('dragover', this.onDocumentDragOver);
+      this.document.addEventListener('dragleave', this.onDocumentDragLeave);
+      this.resetIdleCursorTimer();
+
+      if (!this.logsWindow) {
+        this.document.addEventListener('mouseover', this.onSuppressNativeTooltip, {
+          capture: true,
+          passive: true,
+        });
+        this.document.addEventListener('focusin', this.onSuppressNativeTooltip, {
+          capture: true,
+          passive: true,
+        });
+      }
+    });
+
+    if (!this.logsWindow) {
+      this.clientLogs.install();
+      this.splash.armBootDismiss();
+    } else {
+      this.splash.dismissBootSplash();
+    }
 
     // Hydrate backend preferences once Python finishes booting (skipped in the standalone /logs popup).
     if (!this.logsWindow) {
@@ -195,16 +269,22 @@ export class App implements OnDestroy {
         .getSettings()
         .pipe(
           retry({ count: 15, delay: 1500 }),
-          catchError(() => EMPTY),
+          catchError(() => {
+            this.splash.dismissBootSplash();
+            return EMPTY;
+          }),
           takeUntilDestroyed(),
         )
         .subscribe((appSettings) => {
           const ui = appSettings.ui ?? appSettings.ui_defaults;
+          this.layout.hydrateUiScaleFromBackend(ui);
+          this.shortcuts.hydrateFromBackend(ui);
           this.playbackSettings.hydrateFromBackend(ui);
           this.partySession.hydrateUiFromBackend(ui);
           this.lyricsColors.hydrateFromBackend(ui);
           this.lyricsDisplay.hydrateFromBackend(ui);
           this.audioPlayer.hydrateFromBackend(ui);
+          this.splash.dismissBootSplash();
         });
     }
 
@@ -214,11 +294,21 @@ export class App implements OnDestroy {
         takeUntilDestroyed(),
       )
       .subscribe((event) => {
+        if (!this.logsWindow) {
+          this.clientLogs.debug('router', `Route → ${event.urlAfterRedirects || '/'}`, 'ui');
+        }
         if (!this.isLibraryRoute(event.urlAfterRedirects)) {
           const content = this.contentElement()?.nativeElement;
           if (content) content.scrollTop = 0;
         }
       });
+  }
+
+  private syncKeepAwake(enabled: boolean): void {
+    if (!this.isTauri) return;
+    void import('@tauri-apps/api/core')
+      .then(({ invoke }) => invoke('set_keep_awake', { enabled }))
+      .catch(() => undefined);
   }
 
   private resetIdleCursorTimer(): void {
@@ -239,6 +329,10 @@ export class App implements OnDestroy {
   }
 
   ngOnDestroy(): void {
+    if (this.lastKeepAwake) {
+      this.lastKeepAwake = false;
+      this.syncKeepAwake(false);
+    }
     this.clearIdleCursorTimer();
     if (this.dragScrollRaf !== null) {
       cancelAnimationFrame(this.dragScrollRaf);
@@ -252,6 +346,10 @@ export class App implements OnDestroy {
     this.document.removeEventListener('visibilitychange', this.onCursorVisibilityChange);
     this.document.removeEventListener('dragover', this.onDocumentDragOver);
     this.document.removeEventListener('dragleave', this.onDocumentDragLeave);
+    if (!this.logsWindow) {
+      this.document.removeEventListener('mouseover', this.onSuppressNativeTooltip, true);
+      this.document.removeEventListener('focusin', this.onSuppressNativeTooltip, true);
+    }
   }
 
   private isLibraryRoute(url: string): boolean {
@@ -269,6 +367,13 @@ export class App implements OnDestroy {
       return;
     }
     event.preventDefault();
+    const hasOpenModal = Boolean(
+      this.document.querySelector('[aria-modal="true"], app-metadata-editor'),
+    );
+    if (hasOpenModal) {
+      this.contextMenu.set(null);
+      return;
+    }
     this.popups.closeAll();
     const target = event.target instanceof Element ? event.target.closest('input, textarea') : null;
     const candidate =
@@ -376,25 +481,131 @@ export class App implements OnDestroy {
   }
 
   @HostListener('document:keydown', ['$event'])
-  onPlaybackShortcut(event: KeyboardEvent): void {
-    const target = event.target as HTMLElement | null;
+  onGlobalShortcuts(event: KeyboardEvent): void {
     if (
       this.logsWindow ||
-      event.code !== 'Space' ||
       event.repeat ||
       event.defaultPrevented ||
-      event.ctrlKey ||
-      event.metaKey ||
-      event.altKey ||
-      event.shiftKey ||
-      target?.isContentEditable ||
-      target?.closest('input, textarea, select, button, a, [role="button"], [role="slider"]')
-    )
+      this.shortcuts.isRecording() ||
+      this.shortcuts.isBypassed()
+    ) {
       return;
+    }
+
+    if (this.shortcuts.matches('webview-find', event)) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      void this.shortcuts.triggerWebViewFind();
+      return;
+    }
+
+    const target = event.target as HTMLElement | null;
+    const isTyping = Boolean(
+      target?.isContentEditable || target?.closest('input, textarea, select'),
+    );
+    const hasModifier = event.ctrlKey || event.metaKey || event.altKey;
+
+    if (!isTyping || hasModifier) {
+      if (this.shortcuts.matches('nav-player', event)) {
+        event.preventDefault();
+        this.layout.closeSidebar();
+        void this.router.navigateByUrl('/');
+        return;
+      }
+      if (this.shortcuts.matches('nav-library', event)) {
+        event.preventDefault();
+        this.layout.closeSidebar();
+        void this.router.navigateByUrl('/library');
+        return;
+      }
+      if (this.shortcuts.matches('nav-settings', event)) {
+        event.preventDefault();
+        this.layout.closeSidebar();
+        void this.router.navigateByUrl('/settings');
+        return;
+      }
+    }
+
+    if (isTyping) return;
+
+    const hasModal = Boolean(
+      this.document.querySelector('[aria-modal="true"], app-metadata-editor'),
+    );
+
+    if (!hasModal) {
+      if (this.shortcuts.matches('toggle-sidebar', event)) {
+        event.preventDefault();
+        this.layout.toggleSidebar();
+        return;
+      }
+      if (this.shortcuts.matches('toggle-queue', event)) {
+        event.preventDefault();
+        this.layout.toggleQueue();
+        return;
+      }
+      if (this.shortcuts.matches('mic-mute', event)) {
+        event.preventDefault();
+        this.micPitch.toggleMute(true);
+        return;
+      }
+      if (this.shortcuts.matches('toggle-mic-monitor', event)) {
+        event.preventDefault();
+        const next = !this.micPitch.monitorEnabled();
+        void this.micPitch.setMonitorEnabled(next);
+        this.toast.toggle('mic-monitor', next ? 'Live monitor on' : 'Live monitor off', {
+          icon: 'headphones',
+          accentColor: next ? '#71cfa9' : '#94a3b8',
+        });
+        return;
+      }
+      if (this.shortcuts.matches('toggle-voice-fx', event)) {
+        event.preventDefault();
+        const next = !this.voiceFx.masterEnabled();
+        this.voiceFx.setMasterEnabled(next);
+        this.toast.toggle('voice-fx', next ? 'Voice FX on' : 'Voice FX bypassed', {
+          icon: 'sparkles',
+          accentColor: next ? '#b6a8e6' : '#94a3b8',
+        });
+        return;
+      }
+      if (this.shortcuts.matches('toggle-auto-key', event)) {
+        event.preventDefault();
+        const next = !this.partySession.autoAdjustKey();
+        this.partySession.setAutoAdjustKey(next);
+        this.toast.toggle('auto-key', next ? 'Auto key match on' : 'Auto key match off', {
+          icon: 'sliders',
+          accentColor: next ? '#6fd3e3' : '#94a3b8',
+        });
+        return;
+      }
+      if (this.shortcuts.matches('toggle-lyrics-script', event)) {
+        event.preventDefault();
+        const next =
+          this.lyricsDisplay.mode() === 'transliteration' ? 'original' : 'transliteration';
+        this.lyricsDisplay.setMode(next);
+        this.toast.toggle(
+          'lyrics-script',
+          next === 'transliteration' ? 'Lyrics: Romanized' : 'Lyrics: Original script',
+          {
+            icon: 'languages',
+            accentColor: '#b6a8e6',
+          },
+        );
+        return;
+      }
+    }
+
+    if (
+      !this.shortcuts.matches('play-pause', event) ||
+      target?.closest('button, a, [role="button"], [role="slider"]')
+    ) {
+      return;
+    }
+
     if (this.audioPlayer.isPlaying()) {
       event.preventDefault();
       this.audioPlayer.pause();
-    } else if (this.audioPlayer.hasStems) {
+    } else if (this.audioPlayer.hasMedia) {
       event.preventDefault();
       void this.audioPlayer.play().catch((error) => console.error('Playback failed:', error));
     } else {
@@ -438,23 +649,72 @@ export class App implements OnDestroy {
     void this.router.navigateByUrl('/');
   }
 
-  onMetadataSaved(song: SongManifest): void {
+  onMetadataSaved(updated: SongManifest): void {
     const previous = this.entryActions.editingSong();
+    const renamed =
+      !!previous &&
+      (previous.artist !== updated.artist ||
+        previous.album !== updated.album ||
+        previous.title !== updated.title);
+    const coverChanged = !!previous && previous.cover_url !== updated.cover_url;
+
     if (previous) {
-      this.library.songs.update((songs) =>
-        songs.map((entry) =>
-          entry.artist === previous.artist &&
-          entry.album === previous.album &&
-          entry.title === previous.title
-            ? song
-            : entry,
-        ),
-      );
+      this.library.replaceSong(previous, updated);
+    } else {
+      this.library.replaceSong(updated, updated);
     }
-    this.entryActions.editingSong.set(song);
-    this.library.load(true).catch((error: unknown) => {
-      console.error('Could not refresh library after saving metadata:', error);
-      this.toast.error('Metadata saved, but the library could not be refreshed.');
-    });
+    this.entryActions.editingSongs.set([updated]);
+
+    const active = this.songs.currentSong();
+    const matchKey = songKey(previous ?? updated);
+    if (active && (songKey(active) === matchKey || songKey(active) === songKey(updated))) {
+      this.songs.setNowPlaying(updated, this.songs.currentQueueTaskId());
+    }
+
+    if (renamed || coverChanged) {
+      this.playlists.refresh();
+    }
+  }
+
+  onBatchMetadataSaved(event: {
+    pairs: { previous: SongRef; updated: SongManifest }[];
+  }): void {
+    if (!event.pairs.length) return;
+    this.library.replaceSongsBatch(event.pairs);
+
+    const byOld = new Map(event.pairs.map((p) => [songKey(p.previous), p.updated]));
+    this.entryActions.editingSongs.update((list) =>
+      list.map((song) => byOld.get(songKey(song)) ?? song),
+    );
+
+    const active = this.songs.currentSong();
+    if (active) {
+      const replacement = byOld.get(songKey(active));
+      if (replacement) {
+        this.songs.setNowPlaying(replacement, this.songs.currentQueueTaskId());
+      }
+    }
+
+    const anyPlaylistImpact = event.pairs.some(
+      ({ previous, updated }) =>
+        previous.artist !== updated.artist ||
+        previous.album !== updated.album ||
+        previous.title !== updated.title ||
+        ('cover_url' in previous && (previous as SongManifest).cover_url !== updated.cover_url),
+    );
+    if (anyPlaylistImpact) {
+      this.playlists.refresh();
+    }
+  }
+
+  onMidiPromoted(event: { removed: SongRef; studio: SongManifest }): void {
+    this.library.promoteSongCleanup(event.removed, event.studio);
+    this.entryActions.editingSongs.set([event.studio]);
+
+    const active = this.songs.currentSong();
+    if (active && songKey(active) === songKey(event.removed)) {
+      this.songs.setNowPlaying(event.studio, this.songs.currentQueueTaskId());
+    }
+    this.playlists.refresh();
   }
 }

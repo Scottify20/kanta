@@ -85,11 +85,16 @@
   background: rgba(255, 255, 255, 0.065);
 }
 
-/* Live Microphone Check & Calibration Section */
 .mic-block,
 .processing-block {
   display: grid;
   gap: 0.68rem;
+}
+
+.channel-routing-field {
+  display: grid;
+  gap: 0.42rem;
+  padding-top: 0.1rem;
 }
 
 .mic-top {
@@ -110,6 +115,7 @@
 .row-label {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 0.38rem;
   min-width: 0;
   color: rgba(255, 255, 255, 0.92);
@@ -133,9 +139,11 @@
   display: inline-flex;
   align-items: center;
   padding: 0.12rem 0.5rem;
+  border: 0;
   border-radius: 99rem;
   background: rgba(255, 255, 255, 0.09);
   color: rgba(255, 255, 255, 0.78);
+  font: inherit;
   font-size: 0.7rem;
   font-weight: 650;
   font-variant-numeric: tabular-nums;
@@ -143,6 +151,15 @@
 }
 
 .live-chip {
+  &.is-clickable-chip {
+    cursor: pointer;
+
+    &:hover {
+      background: rgba(239, 68, 68, 0.4);
+      color: #fff;
+    }
+  }
+
   &.is-singing {
     background: color-mix(in srgb, var(--cat-accent, #34d399) 22%, transparent);
     color: color-mix(in srgb, var(--cat-accent, #34d399) 75%, #ffffff);
@@ -210,11 +227,6 @@
 
     &:hover:not(:disabled) {
       background: color-mix(in srgb, var(--cat-accent, #ffffff) 32%, rgba(255, 255, 255, 0.16));
-    }
-
-    &.is-active {
-      background: rgba(245, 194, 107, 0.26);
-      color: #fef3c7;
     }
   }
 
@@ -303,7 +315,6 @@
   }
 }
 
-/* Feedback Auto-Mute Alert Banner */
 .feedback-banner {
   display: grid;
   gap: 0.48rem;
@@ -391,92 +402,6 @@
   }
 }
 
-/* Calibration Status & Progress Banner */
-.status-banner {
-  display: grid;
-  gap: 0.42rem;
-  padding: 0.62rem 0.82rem;
-  border-radius: 0.82rem;
-  background: rgba(255, 255, 255, 0.065);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1);
-  color: rgba(255, 255, 255, 0.88);
-  font-size: 0.77rem;
-  line-height: 1.4;
-
-  &.is-calibrating {
-    background: color-mix(in srgb, var(--cat-accent, #71cfa9) 16%, rgba(255, 255, 255, 0.07));
-    box-shadow: inset 0 1px 0 color-mix(in srgb, var(--cat-accent, #71cfa9) 34%, rgba(255, 255, 255, 0.16));
-  }
-
-  &.is-warn {
-    background: rgba(245, 194, 107, 0.15);
-    color: #fde68a;
-  }
-}
-
-.cal-stage-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-
-  output {
-    color: #fff;
-    font-size: 0.74rem;
-    font-weight: 650;
-    font-variant-numeric: tabular-nums;
-  }
-}
-
-.cal-stage-pill {
-  padding: 0.08rem 0.48rem;
-  border-radius: 99rem;
-  background: rgba(255, 255, 255, 0.16);
-  color: #fff;
-  font-size: 0.66rem;
-  font-weight: 700;
-  letter-spacing: 0.03em;
-  text-transform: uppercase;
-}
-
-.status-copy {
-  margin: 0;
-}
-
-.cal-progress-track {
-  display: block;
-  width: 100%;
-  height: 0.3rem;
-  border-radius: 99rem;
-  background: rgba(255, 255, 255, 0.15);
-  overflow: hidden;
-}
-
-.cal-progress-fill {
-  display: block;
-  width: 100%;
-  height: 100%;
-  border-radius: inherit;
-  background: #fff;
-  transform-origin: left center;
-  will-change: transform, opacity;
-
-  &.is-waiting {
-    animation: cal-pulse 1.1s ease-in-out infinite;
-  }
-}
-
-@keyframes cal-pulse {
-  0%,
-  100% {
-    opacity: 0.45;
-  }
-  50% {
-    opacity: 1;
-  }
-}
-
-/* Per-Mode Calibrated Profile Card */
 .calibration-card {
   display: grid;
   gap: 0.52rem;
@@ -556,7 +481,6 @@
   cursor: pointer;
 }
 
-/* Capture Mode Sliding Segmented Control */
 .mode-segment {
   position: relative;
   display: grid;
@@ -567,6 +491,25 @@
   background: rgba(255, 255, 255, 0.07);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1);
   isolation: isolate;
+
+  &.is-compact {
+    border-radius: 0.78rem;
+    padding: 0.18rem;
+
+    .mode-indicator {
+      top: 0.18rem;
+      bottom: 0.18rem;
+      left: 0.18rem;
+      width: calc((100% - 0.36rem - 0.44rem) / 3);
+      border-radius: 0.6rem;
+    }
+
+    button {
+      height: 1.92rem;
+      border-radius: 0.6rem;
+      font-size: 0.76rem;
+    }
+  }
 
   .mode-indicator {
     position: absolute;
@@ -618,7 +561,6 @@
   }
 }
 
-/* Gain Staging Sliders */
 .sliders-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -812,7 +754,6 @@ input.switch.is-compact {
   }
 }
 
-/* Switches Stack */
 .toggles-stack {
   display: grid;
   gap: 0.82rem;
@@ -828,6 +769,11 @@ input.switch.is-compact {
   justify-content: space-between;
   gap: 0.75rem;
   cursor: pointer;
+
+  &.is-disabled-row {
+    opacity: 0.56;
+    cursor: default;
+  }
 }
 
 .toggle-copy {
@@ -885,6 +831,63 @@ input.switch.is-compact {
   }
 }
 
+.duck-drawer-shell {
+  display: grid;
+}
+
+.drawer-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  width: 100%;
+  padding: 0.58rem 0.78rem;
+  border: 0;
+  border-radius: 0.82rem;
+  background: rgba(255, 255, 255, 0.045);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.82);
+  font: inherit;
+  font-size: 0.81rem;
+  font-weight: 560;
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease;
+
+  &:hover,
+  &.is-open {
+    background: rgba(255, 255, 255, 0.085);
+    color: #fff;
+  }
+}
+
+.drawer-toggle-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.48rem;
+}
+
+.chevron-icon {
+  flex: none;
+  color: rgba(255, 255, 255, 0.6);
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+
+  &.is-rotated {
+    transform: rotate(180deg);
+    color: #fff;
+  }
+}
+
+.duck-drawer-body {
+  display: grid;
+  gap: 0.78rem;
+  padding: 0.72rem 0.2rem 0.15rem;
+}
+
+.duck-field {
+  display: grid;
+  gap: 0.4rem;
+}
+
 @media (max-width: 580px) {
   .devices-grid,
   .sliders-grid,
@@ -899,7 +902,7 @@ input.switch.is-compact {
   .mode-indicator,
   .slider-fill,
   .slider-track,
-  .cal-progress-fill.is-waiting {
+  .chevron-icon {
     animation: none;
     transition: none;
   }

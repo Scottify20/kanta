@@ -3,10 +3,12 @@ import {
   Component,
   DestroyRef,
   ElementRef,
+  NgZone,
   computed,
   effect,
   inject,
   signal,
+  untracked,
   viewChild,
   viewChildren,
 } from '@angular/core';
@@ -14,6 +16,8 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import {
   LucideCheck,
+  LucideChevronLeft,
+  LucideChevronRight,
   LucideCpu,
   LucideDatabase,
   LucideEye,
@@ -21,17 +25,24 @@ import {
   LucideFileAudio,
   LucideFolderOpen,
   LucideHardDrive,
+  LucideInfo,
+  LucideKeyboard,
   LucideKeyRound,
   LucideLanguages,
   LucideLayers,
+  LucideLock,
   LucideMic,
+  LucideMinus,
   LucideMusic,
   LucidePalette,
+  LucidePlus,
+  LucideRefreshCw,
   LucideRotateCcw,
   LucideShield,
   LucideSlidersHorizontal,
   LucideSparkles,
   LucideTags,
+  LucideTrash2,
   LucideUsers,
   LucideVolume2,
 } from '@lucide/angular';
@@ -40,6 +51,13 @@ import { InfoTip } from '../../shared/components/info-tip/info-tip';
 import { Select, SelectOption } from '../../shared/components/select/select';
 import { Tooltip } from '../../shared/directives/tooltip';
 import { AudioPlayerService, MAX_VOLUME_BOOST_DB } from '../../shared/services/audio-player.service';
+import {
+  LayoutService,
+  UI_SCALE_DEFAULT,
+  UI_SCALE_MAX,
+  UI_SCALE_MIN,
+  UI_SCALE_STEP,
+} from '../../shared/services/layout.service';
 import { LibraryService } from '../../shared/services/library.service';
 import {
   AlbumAccentCount,
@@ -53,11 +71,9 @@ import {
   MidiKaraokePlayerService,
 } from '../../shared/services/midi-karaoke-player.service';
 import { PartySessionService } from '../../shared/services/party-session.service';
-import {
-  PlaybackSettingsService,
-  VocalTimbreMode,
-} from '../../shared/services/playback-settings.service';
+import { PlaybackSettingsService } from '../../shared/services/playback-settings.service';
 import { PlaylistsService } from '../../shared/services/playlists.service';
+import { SearchHistoryService } from '../../shared/services/search-history.service';
 import {
   AnnouncementIntroMode,
   AppSettings,
@@ -72,13 +88,17 @@ import {
   SettingsService,
   VocalModelInfo,
 } from '../../shared/services/settings.service';
+import { ShortcutsService } from '../../shared/services/shortcuts.service';
 import { SongsService } from '../../shared/services/songs.service';
 import { ToastService } from '../../shared/services/toast.service';
+import { VocalPocketService } from '../../shared/services/vocal-pocket.service';
+import { VocalTimbreService } from '../../shared/services/vocal-timbre.service';
 import {
   DEFAULT_ARTIST_DELIMITER_LIST,
   DEFAULT_GENRE_DELIMITER_LIST,
 } from '../../shared/util/metadata-delimiters';
 import { LibraryToolsService } from './data-access/library-tools.service';
+import { AboutPanel } from './ui/about-panel/about-panel';
 import { AudioDeviceControls } from './ui/audio-device-controls/audio-device-controls';
 import { BackupSystemPanel } from './ui/backup-system-panel/backup-system-panel';
 import { DelimiterChips } from './ui/delimiter-chips/delimiter-chips';
@@ -92,11 +112,28 @@ import {
   SettingsOptionGroup,
 } from './ui/settings-option-group/settings-option-group';
 import { SettingsSection } from './ui/settings-section/settings-section';
+import { SettingsShortcuts } from './ui/settings-shortcuts/settings-shortcuts';
 import { SingerProfilesPanel } from './ui/singer-profiles-panel/singer-profiles-panel';
 import { SoundFontManager } from './ui/soundfont-manager/soundfont-manager';
 import { StorageDevices } from './ui/storage-devices/storage-devices';
 
-export type SettingsTabId = 'audio' | 'singers' | 'lyrics' | 'processing' | 'library' | 'system';
+export type SettingsTabId =
+  | 'audio'
+  | 'singers'
+  | 'lyrics'
+  | 'shortcuts'
+  | 'processing'
+  | 'library'
+  | 'system'
+  | 'about';
+
+export type UiGpuMode = 'auto' | 'igpu' | 'dgpu';
+
+interface UiGpuModeState {
+  configured: UiGpuMode;
+  active: UiGpuMode;
+  restartRequired: boolean;
+}
 
 interface SettingsTabDef {
   id: SettingsTabId;
@@ -116,9 +153,29 @@ const SETTINGS_TABS: readonly SettingsTabDef[] = [
   { id: 'audio', label: 'Audio & Playback', accent: '#6fd3e3' },
   { id: 'singers', label: 'Singers & Party', accent: '#e59dc0' },
   { id: 'lyrics', label: 'Lyrics & Display', accent: '#b6a8e6' },
+  { id: 'shortcuts', label: 'Shortcuts', accent: '#f0a672' },
   { id: 'processing', label: 'Processing', accent: '#e5c260' },
   { id: 'library', label: 'Library & Batch', accent: '#71cfa9' },
   { id: 'system', label: 'Backup & System', accent: '#8cb6e8' },
+  { id: 'about', label: 'About', accent: '#9bb8f5' },
+];
+
+const UI_GPU_OPTIONS: readonly { value: UiGpuMode; label: string; tip: string }[] = [
+  {
+    value: 'igpu',
+    label: 'Integrated',
+    tip: 'Forces low-power integrated GPU for the UI, keeping dedicated VRAM free for AI stem separation.',
+  },
+  {
+    value: 'dgpu',
+    label: 'Dedicated',
+    tip: 'Forces high-performance dedicated GPU for smoother glass blur & animations on 4K/high-Hz displays.',
+  },
+  {
+    value: 'auto',
+    label: 'Auto',
+    tip: 'Lets Windows Graphics Settings decide which GPU renders the UI.',
+  },
 ];
 
 let rememberedSettingsTab: SettingsTabId = 'audio';
@@ -131,6 +188,7 @@ let rememberedSettingsTab: SettingsTabId = 'audio';
     InfoTip,
     Select,
     Tooltip,
+    AboutPanel,
     AudioDeviceControls,
     BackupSystemPanel,
     DelimiterChips,
@@ -141,10 +199,13 @@ let rememberedSettingsTab: SettingsTabId = 'audio';
     SettingsLyrics,
     SettingsOptionGroup,
     SettingsSection,
+    SettingsShortcuts,
     SingerProfilesPanel,
     SoundFontManager,
     StorageDevices,
     LucideCheck,
+    LucideChevronLeft,
+    LucideChevronRight,
     LucideCpu,
     LucideDatabase,
     LucideEye,
@@ -152,17 +213,24 @@ let rememberedSettingsTab: SettingsTabId = 'audio';
     LucideFileAudio,
     LucideFolderOpen,
     LucideHardDrive,
+    LucideInfo,
+    LucideKeyboard,
     LucideKeyRound,
     LucideLanguages,
     LucideLayers,
+    LucideLock,
     LucideMic,
+    LucideMinus,
     LucideMusic,
     LucidePalette,
+    LucidePlus,
+    LucideRefreshCw,
     LucideRotateCcw,
     LucideShield,
     LucideSlidersHorizontal,
     LucideSparkles,
     LucideTags,
+    LucideTrash2,
     LucideUsers,
     LucideVolume2,
   ],
@@ -171,11 +239,16 @@ let rememberedSettingsTab: SettingsTabId = 'audio';
 })
 export class Settings {
   protected readonly audioPlayer = inject(AudioPlayerService);
+  protected readonly vocalPocket = inject(VocalPocketService);
+  protected readonly vocalTimbre = inject(VocalTimbreService);
+  protected readonly layout = inject(LayoutService);
   protected readonly midiPlayer = inject(MidiKaraokePlayerService);
   protected readonly playbackSettings = inject(PlaybackSettingsService);
   protected readonly lyricsColors = inject(LyricsColorService);
   protected readonly lyricsDisplay = inject(LyricsDisplayService);
   protected readonly libraryTools = inject(LibraryToolsService);
+  protected readonly searchHistory = inject(SearchHistoryService);
+  protected readonly shortcuts = inject(ShortcutsService);
 
   private readonly settingsService = inject(SettingsService);
   private readonly songsService = inject(SongsService);
@@ -183,16 +256,28 @@ export class Settings {
   private readonly libraryService = inject(LibraryService);
   private readonly playlistsService = inject(PlaylistsService);
   private readonly toast = inject(ToastService);
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly ngZone = inject(NgZone);
   private readonly destroyRef = inject(DestroyRef);
 
   private readonly navContainer = viewChild<ElementRef<HTMLElement>>('navContainer');
   private readonly tabButtons = viewChildren<ElementRef<HTMLButtonElement>>('tabBtn');
+
+  readonly isTauriDesktop =
+    typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+  readonly uiGpuOptions = UI_GPU_OPTIONS;
+  readonly uiGpuMode = signal<UiGpuMode>('igpu');
+  readonly uiGpuRestartRequired = signal(false);
+  readonly savingUiGpu = signal(false);
 
   readonly tabs = SETTINGS_TABS;
   readonly activeTab = signal<SettingsTabId>(rememberedSettingsTab);
   readonly activeTabMeta = computed(
     () => this.tabs.find((t) => t.id === this.activeTab()) ?? this.tabs[0],
   );
+
+  readonly navCanScrollLeft = signal(false);
+  readonly navCanScrollRight = signal(false);
 
   readonly indicator = signal<IndicatorRect>({ x: 0, y: 0, width: 0, height: 0, ready: false });
   readonly indicatorAnimated = signal(false);
@@ -202,8 +287,24 @@ export class Settings {
   });
 
   readonly maxVolumeBoostDb = MAX_VOLUME_BOOST_DB;
+  readonly uiScaleMin = UI_SCALE_MIN;
+  readonly uiScaleMax = UI_SCALE_MAX;
+  readonly uiScaleStep = UI_SCALE_STEP;
   readonly defaultArtistDelimiters = DEFAULT_ARTIST_DELIMITER_LIST;
   readonly defaultGenreDelimiters = DEFAULT_GENRE_DELIMITER_LIST;
+
+  readonly uiScaleLabel = computed(() => `${Math.round(this.layout.uiScale() * 100)}%`);
+  readonly uiScaleModified = computed(
+    () => Math.abs(this.layout.uiScale() - UI_SCALE_DEFAULT) > 0.001,
+  );
+  readonly canDecreaseUiScale = computed(() => this.layout.uiScale() > UI_SCALE_MIN + 0.001);
+  readonly canIncreaseUiScale = computed(() => this.layout.uiScale() < UI_SCALE_MAX - 0.001);
+
+  readonly vocalTimbreCaption = computed(() => {
+    const base = this.vocalTimbre.statusText();
+    if (Math.abs(this.vocalTimbre.backingFormantSemitones()) < 0.05) return base;
+    return `${base} · Backing ${this.vocalTimbre.formattedBacking()}`;
+  });
 
   readonly microphoneDeviceId = signal(this.readStoredMicId());
 
@@ -227,6 +328,7 @@ export class Settings {
   readonly keepOriginal = signal(false);
   readonly artistDelimiters = signal<string[]>([...DEFAULT_ARTIST_DELIMITER_LIST]);
   readonly genreDelimiters = signal<string[]>([...DEFAULT_GENRE_DELIMITER_LIST]);
+  readonly protectedNames = signal<string[]>([]);
   readonly devices = signal<InferenceDevice[]>([]);
   readonly outputDirsStatus = signal<OutputDirectoryStatus[]>([]);
   readonly developerMode = signal(false);
@@ -278,7 +380,10 @@ export class Settings {
 
   private readonly saveRequests = new Subject<void>();
   private hasPositionedIndicator = false;
+  private indicatorFrame: number | null = null;
+  private indicatorReadyFrame: number | null = null;
   private dirty = false;
+  private facetsInvalidated = false;
 
   readonly modeOptions: SettingsOption[] = [
     {
@@ -309,6 +414,11 @@ export class Settings {
   readonly activeDeviceInfo = computed<InferenceDevice | null>(() => {
     const id = this.inferenceDevice();
     return this.devices().find((d) => d.id === id) ?? null;
+  });
+
+  readonly activeAcceleratorLabel = computed(() => {
+    const dev = this.activeDeviceInfo();
+    return dev?.name || dev?.label || this.inferenceDevice().toUpperCase();
   });
 
   readonly deviceGridColumns = computed<2 | 3 | 4>(() => {
@@ -362,37 +472,37 @@ export class Settings {
     const base: SettingsOption[] = [
       {
         value: 'opus_high',
-        label: 'Opus 192k',
+        label: 'Up to Opus 192k',
         recommended: true,
         badge: 'Recommended',
-        description: 'Transparent · ~40% smaller',
-        tip: '192 kbps VBR Opus. Transparent music quality at much smaller file sizes than MP3 320k.',
+        description: 'Transparent max · ~40% smaller',
+        tip: 'Max 192 kbps VBR Opus. Lossless and high-bitrate sources encode at 192k; lower-bitrate lossy sources cap to their source bitrate automatically.',
       },
       {
         value: 'opus_compact',
-        label: 'Opus 128k',
-        description: 'Compact · Space saver',
-        tip: '128 kbps VBR Opus. Ideal for large libraries while staying cleaner than 128k MP3.',
+        label: 'Up to Opus 128k',
+        description: 'Compact max · Space saver',
+        tip: 'Max 128 kbps VBR Opus. Lower-bitrate sources stay capped to their original quality without upscaling.',
       },
       {
         value: 'standard',
-        label: 'MP3 320k',
-        description: 'Universal compatibility',
-        tip: '320 kbps MP3. Use if you play stems on older Apple devices or external USB players.',
+        label: 'Up to MP3 320k',
+        description: 'Universal max · Source-capped',
+        tip: 'Max 320 kbps MP3. Lossless sources encode at 320k; lower-bitrate lossy sources automatically fall back to a matching MP3 bitrate.',
       },
       {
         value: 'high',
-        label: 'FLAC',
-        description: 'Lossless · Largest files',
-        tip: '16-bit / 44.1 kHz lossless FLAC with zero generation loss.',
+        label: 'Up to FLAC',
+        description: 'Lossless max · Lossy falls back',
+        tip: 'Saves lossless sources as 16-bit / 44.1 kHz FLAC with zero generation loss. Lossy sources (MP3, AAC, Opus, OGG) automatically fall back to matching MP3/Opus instead of inflating into FLAC.',
       },
     ];
     if (this.outputQuality() === 'low') {
       base.push({
         value: 'low',
-        label: 'MP3 128k',
-        description: 'Legacy preset',
-        tip: 'Older compact MP3 format. Switch to Opus 128k for better audio quality.',
+        label: 'Up to MP3 128k',
+        description: 'Legacy compact max',
+        tip: 'Older compact MP3 ceiling. Switch to Up to Opus 128k for cleaner audio at the same size.',
       });
     }
     return base;
@@ -461,12 +571,6 @@ export class Settings {
     },
   ];
 
-  readonly vocalTimbreOptions: readonly { value: VocalTimbreMode; label: string }[] = [
-    { value: 'original', label: 'Original' },
-    { value: 'deeper', label: 'Deeper' },
-    { value: 'brighter', label: 'Brighter' },
-  ];
-
   readonly announcementDurationOptions: readonly { ms: number; label: string }[] = [
     { ms: 3000, label: '3s' },
     { ms: 5000, label: '5s' },
@@ -499,6 +603,10 @@ export class Settings {
   ];
 
   constructor() {
+    if (this.isTauriDesktop) {
+      void this.loadUiGpuMode();
+    }
+
     effect((onCleanup) => {
       this.activeTab();
       const buttons = this.tabButtons();
@@ -506,13 +614,34 @@ export class Settings {
       if (!nav || !buttons.length) return;
 
       this.measureIndicator();
+      this.updateNavScrollButtons();
 
-      if (typeof ResizeObserver !== 'undefined') {
-        const observer = new ResizeObserver(() => this.measureIndicator());
-        observer.observe(nav);
-        for (const btn of buttons) observer.observe(btn.nativeElement);
-        onCleanup(() => observer.disconnect());
-      }
+      const onNavScroll = (): void => this.updateNavScrollButtons();
+      const onNavWheel = (event: WheelEvent): void => {
+        if (nav.scrollWidth <= nav.clientWidth + 2) return;
+        const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
+        if (Math.abs(delta) < 0.5) return;
+        event.preventDefault();
+        nav.scrollLeft += delta;
+        this.updateNavScrollButtons();
+      };
+
+      let observer: ResizeObserver | null = null;
+      this.ngZone.runOutsideAngular(() => {
+        nav.addEventListener('scroll', onNavScroll, { passive: true });
+        nav.addEventListener('wheel', onNavWheel, { passive: false });
+        if (typeof ResizeObserver !== 'undefined') {
+          observer = new ResizeObserver(() => this.scheduleIndicatorMeasure());
+          observer.observe(nav);
+          for (const btn of buttons) observer.observe(btn.nativeElement);
+        }
+      });
+
+      onCleanup(() => {
+        nav.removeEventListener('scroll', onNavScroll);
+        nav.removeEventListener('wheel', onNavWheel);
+        observer?.disconnect();
+      });
     });
 
     this.saveRequests
@@ -520,6 +649,8 @@ export class Settings {
         debounceTime(320),
         switchMap(() => {
           this.dirty = false;
+          const refreshFacets = this.facetsInvalidated;
+          this.facetsInvalidated = false;
           return this.settingsService.updateSettings(this.settingsPayload()).pipe(
             catchError((error: { error?: { detail?: string } }) => {
               this.error.set(error.error?.detail ?? 'Could not save settings.');
@@ -532,6 +663,13 @@ export class Settings {
                   error: () => undefined,
                 });
               return EMPTY;
+            }),
+            switchMap((saved) => {
+              if (refreshFacets) {
+                this.libraryService.clearPagedCaches();
+                this.libraryTools.refreshStats();
+              }
+              return [saved];
             }),
           );
         }),
@@ -552,6 +690,8 @@ export class Settings {
       });
 
     this.destroyRef.onDestroy(() => {
+      if (this.indicatorFrame !== null) cancelAnimationFrame(this.indicatorFrame);
+      if (this.indicatorReadyFrame !== null) cancelAnimationFrame(this.indicatorReadyFrame);
       if (this.dirty && this.loaded()) {
         this.dirty = false;
         this.settingsService.updateSettings(this.settingsPayload()).subscribe({
@@ -582,23 +722,111 @@ export class Settings {
     this.libraryTools.syncActiveTasks();
   }
 
+  private async loadUiGpuMode(): Promise<void> {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      const state = await invoke<UiGpuModeState>('get_ui_gpu_mode');
+      if (state) {
+        this.uiGpuMode.set(state.configured);
+        this.uiGpuRestartRequired.set(state.restartRequired);
+      }
+    } catch {
+      // Ignore outside Tauri runtime.
+    }
+  }
+
+  async setUiGpuMode(mode: UiGpuMode): Promise<void> {
+    if (!this.isTauriDesktop || this.savingUiGpu() || this.uiGpuMode() === mode) return;
+    this.savingUiGpu.set(true);
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      const state = await invoke<UiGpuModeState>('set_ui_gpu_mode', { mode });
+      this.uiGpuMode.set(state.configured);
+      this.uiGpuRestartRequired.set(state.restartRequired);
+    } catch {
+      this.toast.error('Could not save UI graphics preference.');
+    } finally {
+      this.savingUiGpu.set(false);
+    }
+  }
+
+  async restartApp(): Promise<void> {
+    if (!this.isTauriDesktop) return;
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      await invoke('restart_app');
+    } catch {
+      this.toast.error('Could not restart Kanta automatically. Please close and reopen the app.');
+    }
+  }
+
+  scrollNavBy(direction: -1 | 1): void {
+    const nav = this.navContainer()?.nativeElement;
+    if (!nav) return;
+    const step = Math.max(180, Math.round(nav.clientWidth * 0.65));
+    nav.scrollBy({
+      left: direction * step,
+      behavior:
+        typeof window !== 'undefined' &&
+        window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+          ? 'auto'
+          : 'smooth',
+    });
+  }
+
+  private updateNavScrollButtons(): void {
+    const nav = this.navContainer()?.nativeElement;
+    if (!nav) return;
+    const hasOverflow = nav.scrollWidth - nav.clientWidth > 4;
+    const left = hasOverflow && nav.scrollLeft > 4;
+    const right = hasOverflow && nav.scrollLeft + nav.clientWidth < nav.scrollWidth - 4;
+    if (left !== untracked(() => this.navCanScrollLeft()) || right !== untracked(() => this.navCanScrollRight())) {
+      this.ngZone.run(() => {
+        this.navCanScrollLeft.set(left);
+        this.navCanScrollRight.set(right);
+      });
+    }
+  }
+
+  private scheduleIndicatorMeasure(): void {
+    if (this.indicatorFrame !== null) return;
+    this.ngZone.runOutsideAngular(() => {
+      this.indicatorFrame = requestAnimationFrame(() => {
+        this.indicatorFrame = null;
+        this.measureIndicator();
+        this.updateNavScrollButtons();
+      });
+    });
+  }
+
   private measureIndicator(): void {
-    const idx = this.tabs.findIndex((t) => t.id === this.activeTab());
-    const btn = this.tabButtons()[idx]?.nativeElement;
+    const active = untracked(() => this.activeTab());
+    const buttons = untracked(() => this.tabButtons());
+    const idx = this.tabs.findIndex((t) => t.id === active);
+    const btn = buttons[idx]?.nativeElement;
     if (!btn) return;
 
-    this.indicator.set({
-      x: btn.offsetLeft,
-      y: btn.offsetTop,
-      width: btn.offsetWidth,
-      height: btn.offsetHeight,
-      ready: true,
-    });
+    const x = btn.offsetLeft;
+    const y = btn.offsetTop;
+    const width = btn.offsetWidth;
+    const height = btn.offsetHeight;
+    const prev = untracked(() => this.indicator());
+
+    if (!prev.ready || prev.x !== x || prev.y !== y || prev.width !== width || prev.height !== height) {
+      this.ngZone.run(() => {
+        this.indicator.set({ x, y, width, height, ready: true });
+      });
+    }
 
     if (!this.hasPositionedIndicator) {
       this.hasPositionedIndicator = true;
       if (typeof requestAnimationFrame !== 'undefined') {
-        requestAnimationFrame(() => this.indicatorAnimated.set(true));
+        this.ngZone.runOutsideAngular(() => {
+          this.indicatorReadyFrame = requestAnimationFrame(() => {
+            this.indicatorReadyFrame = null;
+            this.ngZone.run(() => this.indicatorAnimated.set(true));
+          });
+        });
       } else {
         this.indicatorAnimated.set(true);
       }
@@ -606,11 +834,39 @@ export class Settings {
   }
 
   selectTab(tab: SettingsTabId): void {
+    if (this.activeTab() === tab) return;
     rememberedSettingsTab = tab;
     this.activeTab.set(tab);
+    const scroller = this.host.nativeElement.closest<HTMLElement>('.content');
+    if (scroller && scroller.scrollTop > 0) {
+      scroller.scrollTop = 0;
+    }
+    const nav = this.navContainer()?.nativeElement;
+    if (nav && nav.scrollWidth > nav.clientWidth + 4) {
+      const idx = this.tabs.findIndex((t) => t.id === tab);
+      const btn = this.tabButtons()[idx]?.nativeElement;
+      btn?.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' });
+    }
     if (tab === 'singers') {
       this.microphoneDeviceId.set(this.readStoredMicId());
     }
+  }
+
+  setUiScale(event: Event): void {
+    this.layout.setUiScale(Number((event.target as HTMLInputElement).value));
+  }
+
+  stepUiScale(delta: number): void {
+    this.layout.setUiScale(this.layout.uiScale() + delta);
+  }
+
+  resetUiScale(): void {
+    this.layout.resetUiScale();
+  }
+
+  clearSearchHistory(): void {
+    this.searchHistory.clear();
+    this.toast.show('Search ranking history cleared.', 'info');
   }
 
   setReplayGainEnabled(value: boolean): void {
@@ -623,6 +879,14 @@ export class Settings {
 
   setVolumeBoost(event: Event): void {
     this.audioPlayer.setVolumeBoostDb(Number((event.target as HTMLInputElement).value));
+  }
+
+  setVocalPocketDepth(event: Event): void {
+    this.vocalPocket.setDepth(Number((event.target as HTMLInputElement).value));
+  }
+
+  setVocalFormant(event: Event): void {
+    this.vocalTimbre.setCustomSemitones(Number((event.target as HTMLInputElement).value));
   }
 
   setMidiGainTrim(event: Event): void {
@@ -709,6 +973,7 @@ export class Settings {
 
   setOutputDirs(dirs: string[]): void {
     this.outputDirs.set(dirs);
+    this.facetsInvalidated = true;
     this.changed();
   }
 
@@ -723,6 +988,7 @@ export class Settings {
 
   setMidiLibraryDir(path: string): void {
     this.midiLibraryDir.set(path);
+    this.facetsInvalidated = true;
     this.changed();
   }
 
@@ -730,6 +996,7 @@ export class Settings {
     const fallback = this.defaultMidiLibraryDir();
     if (!fallback) return;
     this.midiLibraryDir.set(fallback);
+    this.facetsInvalidated = true;
     this.changed();
   }
 
@@ -832,12 +1099,21 @@ export class Settings {
   setArtistDelimiters(values: string[]): void {
     this.artistDelimiters.set(values);
     this.settingsService.artistDelimiters.set(values);
+    this.facetsInvalidated = true;
     this.changed();
   }
 
   setGenreDelimiters(values: string[]): void {
     this.genreDelimiters.set(values);
     this.settingsService.genreDelimiters.set(values);
+    this.facetsInvalidated = true;
+    this.changed();
+  }
+
+  setProtectedNames(values: string[]): void {
+    this.protectedNames.set(values);
+    this.settingsService.setProtectedNamesLocal(values);
+    this.facetsInvalidated = true;
     this.changed();
   }
 
@@ -888,6 +1164,23 @@ export class Settings {
     }
     this.pickerTarget.set(target);
     this.pickerStartPath.set(start);
+  }
+
+  async openArchiveFilePicker(): Promise<void> {
+    const start = this.libraryTools.midiArchivePath();
+    const picked = await this.settingsService.pickArchiveFile(
+      'Select MIDI / KAR archive (.zip, .rar, .7z, .tar) or MIDI file',
+      start,
+    );
+    if (picked === null) return;
+    if (picked) {
+      this.libraryTools.midiArchivePath.set(picked);
+      return;
+    }
+    this.toast.show(
+      'Archive file dialog is unavailable in browser mode. Paste the archive path or use Folder browse.',
+      'info',
+    );
   }
 
   acceptFolder(path: string): void {
@@ -961,13 +1254,18 @@ export class Settings {
     this.keepOriginal.set(settings.keep_original === true);
     const artistDelims = settings.artist_delimiters ?? [...DEFAULT_ARTIST_DELIMITER_LIST];
     const genreDelims = settings.genre_delimiters ?? [...DEFAULT_GENRE_DELIMITER_LIST];
+    const protectedList = settings.protected_names ?? [];
     this.artistDelimiters.set(artistDelims);
     this.genreDelimiters.set(genreDelims);
+    this.protectedNames.set(protectedList);
+    this.settingsService.setProtectedNamesLocal(protectedList);
     this.developerMode.set(settings.developer_mode === true);
     this.googleTranslateConfigured.set(settings.google_translate_configured === true);
     this.outputDirsStatus.set(settings.output_dirs_status ?? []);
 
     const ui = settings.ui ?? settings.ui_defaults;
+    this.layout.hydrateUiScaleFromBackend(ui);
+    this.shortcuts.hydrateFromBackend(ui);
     this.playbackSettings.hydrateFromBackend(ui);
     this.partySession.hydrateUiFromBackend(ui);
     this.lyricsColors.hydrateFromBackend(ui);
@@ -999,12 +1297,17 @@ export class Settings {
       keep_original: this.keepOriginal(),
       artist_delimiters: this.artistDelimiters(),
       genre_delimiters: this.genreDelimiters(),
+      protected_names: this.protectedNames(),
     };
   }
 
   private readStoredMicId(): string {
     try {
-      return localStorage.getItem('kanta.microphoneDeviceId') ?? '';
+      return (
+        localStorage.getItem('kanta.mic.deviceId') ||
+        localStorage.getItem('kanta.microphoneDeviceId') ||
+        ''
+      );
     } catch {
       return '';
     }

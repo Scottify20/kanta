@@ -1,4 +1,4 @@
-use std::f32::consts::{FRAC_PI_2, PI};
+use std::f32::consts::{FRAC_PI_2, PI, SQRT_2};
 
 use super::params::MonitorParams;
 
@@ -18,6 +18,16 @@ fn smooth_coeff(tc_sec: f32, sr: f32) -> f32 {
         1.0
     } else {
         1.0 - (-1.0 / (tc_sec * sr)).exp()
+    }
+}
+
+/// Prevents x86 subnormal float slowdowns in decaying IIR feedback loops.
+#[inline]
+fn flush_denormal(x: f32) -> f32 {
+    if x.abs() < 1e-20 {
+        0.0
+    } else {
+        x
     }
 }
 
@@ -57,6 +67,11 @@ impl Biquad {
             z1: 0.0,
             z2: 0.0,
         }
+    }
+
+    fn reset_state(&mut self) {
+        self.z1 = 0.0;
+        self.z2 = 0.0;
     }
 
     fn set_highpass(&mut self, sr: f32, freq: f32, q: f32) {
@@ -121,7 +136,7 @@ impl Biquad {
         let w0 = 2.0 * PI * f / sr;
         let cos_w = w0.cos();
         let sin_w = w0.sin();
-        let alpha = sin_w * 0.5 * 2.0_f32.sqrt();
+        let alpha = sin_w * 0.5 * SQRT_2;
         let two_sqrt_a_alpha = 2.0 * a.sqrt() * alpha;
         let a0 = (a + 1.0) - (a - 1.0) * cos_w + two_sqrt_a_alpha;
         self.b0 = (a * ((a + 1.0) + (a - 1.0) * cos_w + two_sqrt_a_alpha)) / a0;
@@ -134,8 +149,8 @@ impl Biquad {
     #[inline]
     fn process(&mut self, x: f32) -> f32 {
         let y = self.b0 * x + self.z1;
-        self.z1 = self.b1 * x - self.a1 * y + self.z2;
-        self.z2 = self.b2 * x - self.a2 * y;
+        self.z1 = flush_denormal(self.b1 * x - self.a1 * y + self.z2);
+        self.z2 = flush_denormal(self.b2 * x - self.a2 * y);
         y
     }
 }
@@ -157,7 +172,17 @@ impl SoftKneeCompressor {
     }
 
     #[inline]
-    fn process(&mut self, x: f32, threshold_db: f32, ratio: f32, knee_db: f32, makeup_lin: f32) -> f32 {
+    fn process(
+        &mut self,
+        x: f32,
+        threshold_db: f32,
+        ratio: f32,
+        knee_db: f32,
+        makeup_lin: f32,
+    ) -> f32 {
+        if ratio <= 1.02 {
+            return x;
+        }
         let level_db = lin_to_db(x.abs());
         let coeff = if level_db > self.env_db {
             self.attack_coeff
@@ -166,9 +191,6 @@ impl SoftKneeCompressor {
         };
         self.env_db += coeff * (level_db - self.env_db);
 
-        if ratio <= 1.02 {
-            return x;
-        }
         let over = self.env_db - threshold_db;
         let half_knee = knee_db * 0.5;
         let gain_reduction_db = if over <= -half_knee {
@@ -180,7 +202,11 @@ impl SoftKneeCompressor {
             (1.0 - 1.0 / ratio) * (t * t) / (2.0 * knee_db)
         };
 
-        x * db_to_lin(-gain_reduction_db) * makeup_lin
+        if gain_reduction_db <= 0.01 {
+            x * makeup_lin
+        } else {
+            x * db_to_lin(-gain_reduction_db) * makeup_lin
+        }
     }
 }
 
@@ -197,9 +223,14 @@ impl DelayLine {
         }
     }
 
+    fn clear(&mut self) {
+        self.buf.fill(0.0);
+        self.write_idx = 0;
+    }
+
     #[inline]
     fn write(&mut self, sample: f32) {
-        self.buf[self.write_idx] = sample;
+        self.buf[self.write_idx] = flush_denormal(sample);
         self.write_idx += 1;
         if self.write_idx >= self.buf.len() {
             self.write_idx = 0;
@@ -236,11 +267,17 @@ impl CombFilter {
         }
     }
 
+    fn clear(&mut self) {
+        self.buf.fill(0.0);
+        self.idx = 0;
+        self.filter_store = 0.0;
+    }
+
     #[inline]
     fn process(&mut self, input: f32, feedback: f32, damp: f32) -> f32 {
         let output = self.buf[self.idx];
-        self.filter_store = output * (1.0 - damp) + self.filter_store * damp;
-        self.buf[self.idx] = input + self.filter_store * feedback;
+        self.filter_store = flush_denormal(output * (1.0 - damp) + self.filter_store * damp);
+        self.buf[self.idx] = flush_denormal(input + self.filter_store * feedback);
         self.idx += 1;
         if self.idx >= self.buf.len() {
             self.idx = 0;
@@ -262,11 +299,16 @@ impl AllpassFilter {
         }
     }
 
+    fn clear(&mut self) {
+        self.buf.fill(0.0);
+        self.idx = 0;
+    }
+
     #[inline]
     fn process(&mut self, input: f32) -> f32 {
         let bufout = self.buf[self.idx];
         let output = -input + bufout;
-        self.buf[self.idx] = input + bufout * 0.5;
+        self.buf[self.idx] = flush_denormal(input + bufout * 0.5);
         self.idx += 1;
         if self.idx >= self.buf.len() {
             self.idx = 0;
@@ -275,7 +317,7 @@ impl AllpassFilter {
     }
 }
 
-/// Lush stereo Freeverb-style vocal hall reverb (zero latency on dry path).
+/// Lush stereo Freeverb-style vocal hall reverb (zero latency on dry path, auto-sleeps when idle).
 struct StereoVocalReverb {
     pre_delay: DelayLine,
     hpf: Biquad,
@@ -308,8 +350,28 @@ impl StereoVocalReverb {
                 CombFilter::new(s(1356 + 23)),
             ],
             allpass_l: [AllpassFilter::new(s(556)), AllpassFilter::new(s(441))],
-            allpass_r: [AllpassFilter::new(s(556 + 23)), AllpassFilter::new(s(441 + 23))],
+            allpass_r: [
+                AllpassFilter::new(s(556 + 23)),
+                AllpassFilter::new(s(441 + 23)),
+            ],
             sr,
+        }
+    }
+
+    fn clear(&mut self) {
+        self.pre_delay.clear();
+        self.hpf.reset_state();
+        for c in &mut self.combs_l {
+            c.clear();
+        }
+        for c in &mut self.combs_r {
+            c.clear();
+        }
+        for a in &mut self.allpass_l {
+            a.clear();
+        }
+        for a in &mut self.allpass_r {
+            a.clear();
         }
     }
 
@@ -361,6 +423,20 @@ pub struct VocalDspChain {
     last_bright_db: f32,
     last_deess_db: f32,
 
+    // Block-precomputed scalar targets (eliminates per-sample powf / log10 in hot loop)
+    target_trim: f32,
+    target_mix: f32,
+    target_mon: f32,
+    target_pan: f32,
+    target_delay_s: f32,
+    cal_leveler_makeup_lin: f32,
+    gate_open_lin: f32,
+    gate_close_lin: f32,
+    tel_wet_mix: f32,
+    fx_comp_thresh: f32,
+    fx_comp_ratio: f32,
+    fx_comp_makeup: f32,
+
     // Pre-FX calibrated EQ + leveler + gate
     cal_hpf: Biquad,
     cal_low_eq: Biquad,
@@ -368,7 +444,7 @@ pub struct VocalDspChain {
     cal_air_eq: Biquad,
     cal_leveler: SoftKneeCompressor,
 
-    gate_env_db: f32,
+    gate_env_lin: f32,
     gate_gain: f32,
     gate_open: bool,
     gate_hold_samples: u32,
@@ -404,8 +480,10 @@ pub struct VocalDspChain {
     echo_line: DelayLine,
     echo_lpf: Biquad,
     echo_fb_state: f32,
+    echo_tail_samples: u32,
 
     reverb: StereoVocalReverb,
+    reverb_tail_samples: u32,
 
     // Smoothed scalar gains (zero zipper noise)
     s_input_trim: f32,
@@ -453,13 +531,26 @@ impl VocalDspChain {
             last_bright_db: 999.0,
             last_deess_db: 999.0,
 
+            target_trim: db_to_lin(-8.0),
+            target_mix: 1.0,
+            target_mon: 0.0,
+            target_pan: 0.0,
+            target_delay_s: sr * 0.26,
+            cal_leveler_makeup_lin: 1.0,
+            gate_open_lin: db_to_lin(-54.0),
+            gate_close_lin: db_to_lin(-58.0),
+            tel_wet_mix: 0.0,
+            fx_comp_thresh: -12.0,
+            fx_comp_ratio: 1.0,
+            fx_comp_makeup: 1.0,
+
             cal_hpf: Biquad::bypass(),
             cal_low_eq: Biquad::bypass(),
             cal_pres_eq: Biquad::bypass(),
             cal_air_eq: Biquad::bypass(),
             cal_leveler: SoftKneeCompressor::new(sr, 0.010, 0.15),
 
-            gate_env_db: -96.0,
+            gate_env_lin: 0.0,
             gate_gain: 1.0,
             gate_open: true,
             gate_hold_samples: 0,
@@ -493,8 +584,10 @@ impl VocalDspChain {
             echo_line: DelayLine::new((sr * 1.1) as usize),
             echo_lpf,
             echo_fb_state: 0.0,
+            echo_tail_samples: 0,
 
             reverb: StereoVocalReverb::new(sr),
+            reverb_tail_samples: 0,
 
             s_input_trim: db_to_lin(-8.0),
             s_mix_match: 1.0,
@@ -505,8 +598,57 @@ impl VocalDspChain {
         }
     }
 
-    /// Recomputes filter coefficients once per audio callback block (never per sample).
+    pub fn gate_is_open(&self) -> bool {
+        self.gate_open
+    }
+
+    /// Recomputes filter coefficients and linear gain targets once per audio callback block.
     pub fn prepare_block(&mut self, p: &MonitorParams) {
+        self.target_trim = db_to_lin(p.input_trim_db.clamp(-24.0, 12.0));
+        self.target_mix = db_to_lin(p.mix_match_db.clamp(-6.0, 12.0));
+        self.target_mon = if p.monitor_enabled {
+            p.monitor_volume.clamp(0.0, 1.5)
+        } else {
+            0.0
+        };
+        self.target_pan = if p.fx_master_enabled {
+            p.pan.clamp(-0.85, 0.85)
+        } else {
+            0.0
+        };
+        self.target_delay_s = (p.delay_ms.clamp(80.0, 850.0) * 0.001) * self.sr;
+        self.cal_leveler_makeup_lin = db_to_lin(p.cal_leveler_makeup_db);
+        self.gate_open_lin = db_to_lin(p.gate_threshold_db.clamp(-80.0, -10.0));
+        self.gate_close_lin = db_to_lin((p.gate_threshold_db - 4.0).clamp(-84.0, -14.0));
+        self.tel_wet_mix = if p.fx_master_enabled && p.filter_level > 0.01 {
+            p.filter_level.clamp(0.0, 1.0).powf(0.85)
+        } else {
+            0.0
+        };
+
+        if p.fx_master_enabled && p.comp_level > 0.01 {
+            if p.cal_leveler_enabled {
+                let g = p.comp_level * 0.55;
+                self.fx_comp_thresh = -13.0 - g * 14.0;
+                self.fx_comp_ratio = 1.5 + g * 3.0;
+                self.fx_comp_makeup = 1.0 + g * 0.18;
+            } else {
+                self.fx_comp_thresh = -10.0 - p.comp_level * 18.0;
+                self.fx_comp_ratio = 1.8 + p.comp_level * 5.0;
+                self.fx_comp_makeup = 1.0 + p.comp_level * 0.34;
+            }
+        } else {
+            self.fx_comp_ratio = 1.0;
+            self.fx_comp_makeup = 1.0;
+        }
+
+        if p.fx_master_enabled && p.reverb_level > 0.005 {
+            self.reverb_tail_samples = (self.sr * 2.5) as u32;
+        }
+        if p.fx_master_enabled && p.delay_level > 0.005 {
+            self.echo_tail_samples = (self.sr * 2.0) as u32;
+        }
+
         let cal_tuple = (
             p.cal_eq_enabled,
             p.cal_low_eq_db,
@@ -518,7 +660,8 @@ impl VocalDspChain {
             if p.cal_eq_enabled {
                 self.cal_hpf.set_highpass(self.sr, 70.0, 0.707);
                 self.cal_low_eq.set_peaking(self.sr, 220.0, 0.9, p.cal_low_eq_db);
-                self.cal_pres_eq.set_peaking(self.sr, 3400.0, 1.0, p.cal_presence_eq_db);
+                self.cal_pres_eq
+                    .set_peaking(self.sr, 3400.0, 1.0, p.cal_presence_eq_db);
                 self.cal_air_eq.set_highshelf(self.sr, 7500.0, p.cal_air_eq_db);
             } else {
                 self.cal_hpf = Biquad::bypass();
@@ -528,13 +671,21 @@ impl VocalDspChain {
             }
         }
 
-        let target_bright = if p.fx_master_enabled { p.brightness_shelf_db } else { 0.0 };
+        let target_bright = if p.fx_master_enabled {
+            p.brightness_shelf_db
+        } else {
+            0.0
+        };
         if (target_bright - self.last_bright_db).abs() > 0.05 {
             self.last_bright_db = target_bright;
             self.high_shelf.set_highshelf(self.sr, 3500.0, target_bright);
         }
 
-        let target_deess = if p.fx_master_enabled { p.sibilance_dip_db } else { 0.0 };
+        let target_deess = if p.fx_master_enabled {
+            p.sibilance_dip_db
+        } else {
+            0.0
+        };
         if (target_deess - self.last_deess_db).abs() > 0.05 {
             self.last_deess_db = target_deess;
             self.sibilance_dip.set_peaking(self.sr, 6600.0, 2.0, target_deess);
@@ -543,25 +694,11 @@ impl VocalDspChain {
 
     #[inline]
     pub fn process_sample(&mut self, mono_in: f32, p: &MonitorParams) -> (f32, f32) {
-        let target_trim = db_to_lin(p.input_trim_db.clamp(-24.0, 12.0));
-        let target_mix = db_to_lin(p.mix_match_db.clamp(-6.0, 12.0));
-        let target_mon = if p.monitor_enabled {
-            p.monitor_volume.clamp(0.0, 1.5)
-        } else {
-            0.0
-        };
-        let target_pan = if p.fx_master_enabled {
-            p.pan.clamp(-0.85, 0.85)
-        } else {
-            0.0
-        };
-        let target_delay_s = (p.delay_ms.clamp(80.0, 850.0) * 0.001) * self.sr;
-
-        self.s_input_trim += self.param_smooth * (target_trim - self.s_input_trim);
-        self.s_mix_match += self.param_smooth * (target_mix - self.s_mix_match);
-        self.s_monitor_gain += self.param_smooth * (target_mon - self.s_monitor_gain);
-        self.s_pan += self.param_smooth * (target_pan - self.s_pan);
-        self.s_delay_samples += 0.002 * (target_delay_s - self.s_delay_samples);
+        self.s_input_trim += self.param_smooth * (self.target_trim - self.s_input_trim);
+        self.s_mix_match += self.param_smooth * (self.target_mix - self.s_mix_match);
+        self.s_monitor_gain += self.param_smooth * (self.target_mon - self.s_monitor_gain);
+        self.s_pan += self.param_smooth * (self.target_pan - self.s_pan);
+        self.s_delay_samples += 0.002 * (self.target_delay_s - self.s_delay_samples);
 
         // 1. Pre-FX Input Trim + Corrective Mic EQ
         let mut x = mono_in * self.s_input_trim;
@@ -579,20 +716,21 @@ impl VocalDspChain {
                 p.cal_leveler_threshold_db,
                 p.cal_leveler_ratio,
                 14.0,
-                db_to_lin(p.cal_leveler_makeup_db),
+                self.cal_leveler_makeup_lin,
             );
         }
 
-        // 3. Optional Noise Gate (4 dB hysteresis + 320 ms hold)
+        // 3. Optional Noise Gate (4 dB hysteresis + 320 ms hold, linear envelope)
         if p.noise_gate_enabled {
-            let raw_db = lin_to_db(mono_in.abs());
-            let env_c = if raw_db > self.gate_env_db { 0.12 } else { 0.004 };
-            self.gate_env_db += env_c * (raw_db - self.gate_env_db);
+            let raw_abs = mono_in.abs();
+            let env_c = if raw_abs > self.gate_env_lin { 0.12 } else { 0.004 };
+            self.gate_env_lin =
+                flush_denormal(self.gate_env_lin + env_c * (raw_abs - self.gate_env_lin));
 
-            if self.gate_env_db >= p.gate_threshold_db {
+            if self.gate_env_lin >= self.gate_open_lin {
                 self.gate_open = true;
                 self.gate_hold_samples = (self.sr * 0.32) as u32;
-            } else if self.gate_open && self.gate_env_db < p.gate_threshold_db - 4.0 {
+            } else if self.gate_open && self.gate_env_lin < self.gate_close_lin {
                 if self.gate_hold_samples > 0 {
                     self.gate_hold_samples -= 1;
                 } else {
@@ -600,8 +738,12 @@ impl VocalDspChain {
                 }
             }
             let target_gate = if self.gate_open { 1.0 } else { 0.0 };
-            let gc = if self.gate_open { self.gate_attack_c } else { self.gate_release_c };
-            self.gate_gain += gc * (target_gate - self.gate_gain);
+            let gc = if self.gate_open {
+                self.gate_attack_c
+            } else {
+                self.gate_release_c
+            };
+            self.gate_gain = flush_denormal(self.gate_gain + gc * (target_gate - self.gate_gain));
             x *= self.gate_gain;
         } else {
             self.gate_open = true;
@@ -611,14 +753,14 @@ impl VocalDspChain {
         // 4. Voice FX Insert
         let (mut out_l, mut out_r) = if p.fx_master_enabled {
             // 4a. Zero-lookahead Compressor (backs off if pre-leveler is active)
-            if p.comp_level > 0.01 {
-                let (thresh, ratio, makeup) = if p.cal_leveler_enabled {
-                    let g = p.comp_level * 0.55;
-                    (-13.0 - g * 14.0, 1.5 + g * 3.0, 1.0 + g * 0.18)
-                } else {
-                    (-10.0 - p.comp_level * 18.0, 1.8 + p.comp_level * 5.0, 1.0 + p.comp_level * 0.34)
-                };
-                x = self.fx_comp.process(x, thresh, ratio, 12.0, makeup);
+            if self.fx_comp_ratio > 1.02 {
+                x = self.fx_comp.process(
+                    x,
+                    self.fx_comp_thresh,
+                    self.fx_comp_ratio,
+                    12.0,
+                    self.fx_comp_makeup,
+                );
             }
 
             // 4b. Presence / Air + 6.6 kHz Sibilance Dip
@@ -626,15 +768,14 @@ impl VocalDspChain {
             x = self.sibilance_dip.process(x);
 
             // 4c. Telephone 24 dB/oct EQ + Crunch
-            if p.filter_level > 0.01 {
-                let wet_mix = p.filter_level.clamp(0.0, 1.0).powf(0.85);
+            if self.tel_wet_mix > 0.005 {
                 let mut f = self.tel_hpf1.process(x);
                 f = self.tel_hpf2.process(f);
                 f = self.tel_lpf1.process(f);
                 f = self.tel_lpf2.process(f);
                 f = self.tel_peak.process(f);
                 f = (3.2 * (f * 1.65)).tanh() / (3.2 * 1.65);
-                x = x * (1.0 - wet_mix) + f * (wet_mix * 1.28);
+                x = x * (1.0 - self.tel_wet_mix) + f * (self.tel_wet_mix * 1.28);
             }
 
             // 4d. Unity-Gain Warm Grit
@@ -648,15 +789,15 @@ impl VocalDspChain {
                 x = x * (1.0 - mix) + s * mix;
             }
 
-            // Equal-power stereo pan on dry core
+            // Unity-gain equal-power stereo pan (1.0, 1.0 at center so FX bypass has 0 dB jump)
             let pan_angle = (self.s_pan + 1.0) * 0.5 * FRAC_PI_2;
-            let mut l = x * pan_angle.cos();
-            let mut r = x * pan_angle.sin();
+            let mut l = x * (pan_angle.cos() * SQRT_2);
+            let mut r = x * (pan_angle.sin() * SQRT_2);
 
             // 4e. Parallel Chorus / Harmony (3-voice stereo)
-            let ch_in = self.chorus_hpf.process(x);
-            self.chorus_line.write(ch_in);
             if p.chorus_level > 0.005 {
+                let ch_in = self.chorus_hpf.process(x);
+                self.chorus_line.write(ch_in);
                 let send = p.chorus_level * 0.74 * 0.46;
                 let inv_sr = 2.0 * PI / self.sr;
                 self.chorus_phase_l = (self.chorus_phase_l + 0.42 * inv_sr) % (2.0 * PI);
@@ -673,12 +814,14 @@ impl VocalDspChain {
                 let toned_c = self.chorus_lpf.process(vc);
                 l += (vl * 0.85 + toned_c * 0.45) * send;
                 r += (vr * 0.85 + toned_c * 0.45) * send;
+            } else {
+                self.chorus_line.write(0.0);
             }
 
             // 4f. Parallel Doubler / Stereo Width
-            let w_in = self.width_hpf.process(x);
-            self.width_line.write(w_in);
             if p.width_level > 0.005 {
+                let w_in = self.width_hpf.process(x);
+                self.width_line.write(w_in);
                 let send = p.width_level * 0.62 * 0.52;
                 self.width_phase = (self.width_phase + 0.75 * 2.0 * PI / self.sr) % (2.0 * PI);
                 let mod_s = 0.0014 * self.width_phase.sin();
@@ -686,28 +829,66 @@ impl VocalDspChain {
                 let wr = self.width_line.read_linear((0.028 - mod_s) * self.sr);
                 l += wl * send;
                 r += wr * send;
+            } else {
+                self.width_line.write(0.0);
             }
 
-            // 4g. Parallel BPM Echo / Delay
-            let echo_send = if p.delay_level > 0.005 { p.delay_level * 0.68 } else { 0.0 };
-            let echo_fb = 0.16 + p.delay_level * 0.28;
-            self.echo_line.write(x * echo_send + self.echo_fb_state * echo_fb);
-            let echo_raw = self.echo_line.read_linear(self.s_delay_samples);
-            self.echo_fb_state = self.echo_lpf.process(echo_raw);
-            if p.delay_level > 0.005 || self.echo_fb_state.abs() > 1e-5 {
+            // 4g. Parallel BPM Echo / Delay (auto-sleeps after tail decays)
+            if p.delay_level > 0.005 || self.echo_tail_samples > 0 {
+                let echo_send = if p.delay_level > 0.005 {
+                    p.delay_level * 0.68
+                } else {
+                    0.0
+                };
+                let echo_fb = 0.16 + p.delay_level * 0.28;
+                self.echo_line.write(x * echo_send + self.echo_fb_state * echo_fb);
+                let echo_raw = self.echo_line.read_linear(self.s_delay_samples);
+                self.echo_fb_state = flush_denormal(self.echo_lpf.process(echo_raw));
                 let ret = self.echo_fb_state * 0.62;
                 l += ret;
                 r += ret;
+
+                if p.delay_level <= 0.005 {
+                    self.echo_tail_samples = self.echo_tail_samples.saturating_sub(1);
+                    if self.echo_tail_samples == 0 {
+                        self.echo_line.clear();
+                        self.echo_lpf.reset_state();
+                        self.echo_fb_state = 0.0;
+                    }
+                }
             }
 
-            // 4h. Parallel Stereo Reverb
-            let rev_send = if p.reverb_level > 0.005 { p.reverb_level * 0.72 } else { 0.0 };
-            let (rev_l, rev_r) = self.reverb.process(x * rev_send, p.reverb_size, p.reverb_tone);
-            l += rev_l * 0.62;
-            r += rev_r * 0.62;
+            // 4h. Parallel Stereo Reverb (auto-sleeps after tail decays)
+            if p.reverb_level > 0.005 || self.reverb_tail_samples > 0 {
+                let rev_send = if p.reverb_level > 0.005 {
+                    p.reverb_level * 0.72
+                } else {
+                    0.0
+                };
+                let (rev_l, rev_r) = self.reverb.process(x * rev_send, p.reverb_size, p.reverb_tone);
+                l += rev_l * 0.62;
+                r += rev_r * 0.62;
+
+                if p.reverb_level <= 0.005 {
+                    self.reverb_tail_samples = self.reverb_tail_samples.saturating_sub(1);
+                    if self.reverb_tail_samples == 0 {
+                        self.reverb.clear();
+                    }
+                }
+            }
 
             (l, r)
         } else {
+            if self.reverb_tail_samples > 0 {
+                self.reverb_tail_samples = 0;
+                self.reverb.clear();
+            }
+            if self.echo_tail_samples > 0 {
+                self.echo_tail_samples = 0;
+                self.echo_line.clear();
+                self.echo_lpf.reset_state();
+                self.echo_fb_state = 0.0;
+            }
             (x, x)
         };
 

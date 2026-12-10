@@ -1,5 +1,6 @@
 <div class="kanta-dropdown-root" cdkOverlayOrigin #origin="cdkOverlayOrigin">
   <button
+    #triggerBtn
     type="button"
     class="kanta-dropdown-trigger"
     data-keep-open
@@ -8,6 +9,7 @@
     [attr.aria-expanded]="open()"
     aria-haspopup="listbox"
     (click)="toggle($event)"
+    (keydown)="onTriggerKeydown($event)"
   >
     <span class="kanta-dropdown-label" [class.is-placeholder]="!selectedOption()">
       {{ selectedOption()?.label ?? placeholder() }}
@@ -28,7 +30,15 @@
     [cdkConnectedOverlayMinWidth]="menuWidth()"
     [cdkConnectedOverlayPanelClass]="'kanta-submenu-pane'"
   >
-    <div class="kanta-dropdown-overlay" role="listbox" data-keep-open (click)="$event.stopPropagation()">
+    <div
+      #overlayEl
+      class="kanta-dropdown-overlay"
+      role="listbox"
+      tabindex="-1"
+      data-keep-open
+      (click)="$event.stopPropagation()"
+      (keydown)="onOverlayKeydown($event)"
+    >
       @for (opt of options(); track opt.value) {
         <button
           type="button"

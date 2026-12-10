@@ -2,10 +2,22 @@ import { ChangeDetectionStrategy, Component, computed, inject, input, output } f
 import { LucideMusic } from '@lucide/angular';
 
 import { Tooltip } from '../../../../shared/directives/tooltip';
-import { LibraryService, songKey } from '../../../../shared/services/library.service';
+import { LibraryService, songCover, songKey } from '../../../../shared/services/library.service';
 import { LyricsService } from '../../../../shared/services/lyrics';
-import { LyricsLevel, SongsService } from '../../../../shared/services/songs.service';
+import {
+  LyricsLevel,
+  SongsService,
+  songAlbum,
+  songArtist,
+  songTitle,
+} from '../../../../shared/services/songs.service';
 import { sizedImageUrl } from '../../../../shared/util/image-url';
+import {
+  SongChip,
+  duetChip,
+  lyricsChipFor,
+  sourceChipFor,
+} from '../../../../shared/util/song-chips';
 import { PipelineStage, QueueItem } from '../../interfaces/queue.models';
 import { QueuePartyControls } from './queue-party-controls';
 
@@ -16,6 +28,14 @@ interface PipelineBadge {
   tone: PipelineBadgeTone;
   pulsing: boolean;
 }
+
+interface ProcessingLogRow {
+  message: string;
+  metrics: string | null;
+  tooltip: string;
+}
+
+const LYRICS_RANK: Record<LyricsLevel, number> = { none: 0, line: 1, word: 2 };
 
 function shortModelName(filename?: string): string | null {
   if (!filename) return null;
@@ -38,10 +58,18 @@ function shortModelName(filename?: string): string | null {
 
 function formatEta(seconds?: number): string | null {
   if (seconds == null || !Number.isFinite(seconds) || seconds <= 0) return null;
-  if (seconds < 60) return `~${Math.round(seconds)}s left`;
+  if (seconds < 60) return `~${Math.round(seconds)}s`;
   const mins = Math.floor(seconds / 60);
   const secs = Math.round(seconds % 60);
-  return secs > 0 ? `~${mins}m ${secs}s left` : `~${mins}m left`;
+  return secs > 0 ? `~${mins}m ${secs}s` : `~${mins}m`;
+}
+
+function formatDuration(seconds?: number | null): string | null {
+  if (seconds == null || !Number.isFinite(seconds) || seconds <= 0) return null;
+  const total = Math.round(seconds);
+  const mins = Math.floor(total / 60);
+  const secs = (total % 60).toString().padStart(2, '0');
+  return `${mins}:${secs}`;
 }
 
 function formatPrecision(precision?: string): string | null {
@@ -50,6 +78,15 @@ function formatPrecision(precision?: string): string | null {
   if (precision === 'autocast') return 'AMP';
   if (precision === 'fp32') return 'FP32';
   return precision.toUpperCase();
+}
+
+function cleanStepPrefix(step?: string | null): string {
+  if (!step) return '';
+  return step
+    .replace(/\s*\[\d+\/\d+\s+chunks\].*$/i, '')
+    .replace(/\s*-\s*~\d+s\s+left$/i, '')
+    .replace(/\s*\(\d+\/\d+\s*MB\)$/i, '')
+    .trim();
 }
 
 @Component({
@@ -73,7 +110,26 @@ export class QueueTrackSummary {
     () => this.library.songByKey().get(songKey(this.item())) ?? null,
   );
 
-  readonly coverSrc = computed(() => sizedImageUrl(this.item().cover_url, 128));
+  readonly displayTitle = computed(() => {
+    const song = this.librarySong();
+    return song ? songTitle(song) : (this.item().raw_title || this.item().title);
+  });
+
+  readonly displayArtist = computed(() => {
+    const song = this.librarySong();
+    return song ? songArtist(song) : (this.item().raw_artist || this.item().artist);
+  });
+
+  readonly displayAlbum = computed(() => {
+    const song = this.librarySong();
+    return song ? songAlbum(song) : (this.item().raw_album || this.item().album);
+  });
+
+  readonly coverSrc = computed(() => {
+    const song = this.librarySong();
+    const raw = (song ? songCover(song) : null) ?? this.item().cover_url ?? null;
+    return sizedImageUrl(raw, 128);
+  });
 
   readonly isMidiOnly = computed(() => this.librarySong()?.is_midi_only === true);
   readonly isHybridMidi = computed(() => {
@@ -82,41 +138,49 @@ export class QueueTrackSummary {
   });
 
   readonly lyricsLevel = computed<LyricsLevel>(() => {
+    const fromLibrary: LyricsLevel = this.librarySong()?.lyrics_level ?? 'none';
     const item = this.item();
-    const own = item.lyrics_level;
-    if (own && own !== 'none') return own;
-    const fromLibrary = this.librarySong()?.lyrics_level;
-    if (fromLibrary && fromLibrary !== 'none') return fromLibrary;
-    if (item.task_id === this.songs.currentQueueTaskId()) return this.lyrics.lyricsLevel();
-    return 'none';
+    const fromItem: LyricsLevel = item.lyrics_level ?? 'none';
+    const fromActive: LyricsLevel =
+      item.task_id === this.songs.currentQueueTaskId() ? this.lyrics.lyricsLevel() : 'none';
+
+    let best: LyricsLevel = fromLibrary;
+    if (LYRICS_RANK[fromItem] > LYRICS_RANK[best]) best = fromItem;
+    if (LYRICS_RANK[fromActive] > LYRICS_RANK[best]) best = fromActive;
+    return best;
   });
 
   readonly isDuet = computed(() => {
-    const item = this.item();
-    if (item.is_duet === true) return true;
     const song = this.librarySong();
     if (song?.is_duet === true) return true;
-    if (item.is_duet === false || song?.is_duet === false) return false;
-    return (
+    const item = this.item();
+    if (item.is_duet === true) return true;
+    if (
       item.task_id === this.songs.currentQueueTaskId() &&
       (this.lyrics
         .lyrics()
         ?.some((line) => line.agent === 'v2' || line.agent === 'v3' || line.agent === 'v1000') ??
         false)
-    );
+    ) {
+      return true;
+    }
+    return false;
   });
 
-  readonly lyricsLevelLabel = computed(() => {
-    switch (this.lyricsLevel()) {
-      case 'word':
-        return 'Word';
-      case 'line':
-        return 'Line';
-      default:
-        return this.variant() === 'karaoke' && this.item().status === 'completed'
-          ? 'No lyrics'
-          : null;
+  readonly chips = computed<SongChip[]>(() => {
+    const list: SongChip[] = [];
+    const source = sourceChipFor(this.isMidiOnly(), this.isHybridMidi());
+    if (source) list.push(source);
+
+    const includeNoLyrics =
+      this.variant() === 'karaoke' && this.item().status === 'completed';
+    const lyrics = lyricsChipFor(this.lyricsLevel(), includeNoLyrics);
+    if (lyrics) list.push(lyrics);
+
+    if (this.isDuet()) {
+      list.push(duetChip());
     }
+    return list;
   });
 
   readonly showProgressOverlay = computed(() => {
@@ -147,7 +211,7 @@ export class QueueTrackSummary {
       case 'downloading_model':
         return { label: 'Downloading', tone: 'download', pulsing: true };
       case 'loading_model':
-        return { label: 'Loading model', tone: 'loading', pulsing: true };
+        return { label: 'Loading', tone: 'loading', pulsing: true };
       case 'metadata':
       case 'cover_art':
       case 'lyrics':
@@ -190,77 +254,170 @@ export class QueueTrackSummary {
       p.download_total_mb &&
       p.download_total_mb > 0
     ) {
-      return Math.max(0, Math.min(100, Math.round(((p.download_done_mb ?? 0) / p.download_total_mb) * 100)));
+      return Math.max(
+        0,
+        Math.min(100, Math.round(((p.download_done_mb ?? 0) / p.download_total_mb) * 100)),
+      );
     }
     return Math.max(0, Math.min(100, Math.round(item.progress || 0)));
   });
 
-  readonly telemetryLine = computed<string | null>(() => {
+  /** Right-aligned status metric on the subtitle row (never truncated by long artist names). */
+  readonly statusMetric = computed<string | null>(() => {
+    const item = this.item();
+    const p = item.pipeline;
+
+    if (this.variant() === 'processing') {
+      if (item.status === 'processing') {
+        if (p?.stage === 'downloading_model' && p.download_total_mb && p.download_total_mb > 0) {
+          return `${Math.round(p.download_done_mb ?? 0)}/${Math.round(p.download_total_mb)} MB`;
+        }
+        const pct = `${this.progressPercent()}%`;
+        const eta = formatEta(p?.eta_seconds);
+        return eta ? `${pct} · ${eta}` : pct;
+      }
+      if (item.status === 'paused') {
+        return item.progress > 0 ? `${Math.round(item.progress)}%` : null;
+      }
+      if (item.status === 'pending') {
+        const dur = formatDuration(item.duration_seconds);
+        const mode = item.priority === 1 ? 'Karaoke' : 'Batch';
+        return dur ? `${dur} · ${mode}` : mode;
+      }
+      return null;
+    }
+
+    if (item.status === 'processing') {
+      const pct = this.progressPercent();
+      return pct > 0 ? `${pct}%` : null;
+    }
+    return null;
+  });
+
+  /** Structured live processing log line + full technical hover tooltip. */
+  readonly processingLog = computed<ProcessingLogRow | null>(() => {
     const item = this.item();
     if (this.variant() !== 'processing') return null;
     if (item.status !== 'processing' && item.status !== 'paused' && item.status !== 'cancelling') {
       return null;
     }
     if (item.status === 'cancelling') {
-      return 'Stopping after current step…';
+      return {
+        message: 'Stopping after current chunk…',
+        metrics: null,
+        tooltip: item.step || 'Cancellation requested',
+      };
     }
+
     const p = item.pipeline;
-    if (!p) return item.step || null;
+    const model = shortModelName(p?.active_model);
+    const dev = p?.device?.toUpperCase();
+    const prec = formatPrecision(p?.precision);
+    const hwTag = [dev, prec].filter(Boolean).join(' ');
+    const cleanStep = cleanStepPrefix(item.step);
 
-    if (p.stage === 'downloading_model') {
-      const mb =
-        p.download_total_mb && p.download_total_mb > 0
-          ? `${Math.round(p.download_done_mb ?? 0)}/${Math.round(p.download_total_mb)} MB`
-          : null;
+    if (item.status === 'paused') {
+      const msg = cleanStep && cleanStep.toLowerCase() !== 'paused.' ? `Paused · ${cleanStep}` : 'Paused';
+      return {
+        message: msg,
+        metrics: item.progress > 0 ? `${Math.round(item.progress)}%` : null,
+        tooltip: [msg, model, hwTag].filter(Boolean).join(' · '),
+      };
+    }
+
+    if (!p) {
+      return {
+        message: cleanStep || 'Initializing separation…',
+        metrics: null,
+        tooltip: item.step || 'Initializing separation',
+      };
+    }
+
+    const stage = p.stage;
+
+    const fullTooltip = [
+      cleanStep || stage?.replace(/_/g, ' '),
+      model,
+      hwTag,
+      p.pass_index && p.pass_total && p.pass_total > 1 ? `Pass ${p.pass_index}/${p.pass_total}` : null,
+      p.chunk_total && p.chunk_total > 0 ? `${p.chunk_current ?? 0}/${p.chunk_total} chunks` : null,
+      p.sec_per_iter ? `${p.sec_per_iter.toFixed(1)}s/it` : null,
+      formatEta(p.eta_seconds) ? `${formatEta(p.eta_seconds)} left` : null,
+    ]
+      .filter(Boolean)
+      .join(' · ');
+
+    if (stage === 'downloading_model') {
       const spd = p.download_mb_per_s ? `${p.download_mb_per_s.toFixed(1)} MB/s` : null;
-      const model = shortModelName(p.active_model);
-      return [model, mb, spd].filter(Boolean).join(' · ') || item.step;
+      return {
+        message: model ? `Downloading ${model}` : 'Downloading model',
+        metrics: spd,
+        tooltip: fullTooltip || item.step || 'Downloading model weights',
+      };
     }
 
-    if (p.stage === 'loading_model') {
-      const model = shortModelName(p.active_model);
-      const dev = p.device?.toUpperCase();
-      return [model, dev].filter(Boolean).join(' · ') || 'Initializing model…';
+    if (stage === 'loading_model') {
+      const isWaiting = /waiting/i.test(cleanStep);
+      return {
+        message: isWaiting
+          ? cleanStep
+          : model
+            ? `Loading ${model}`
+            : cleanStep || 'Loading separation model…',
+        metrics: hwTag || null,
+        tooltip: fullTooltip || item.step || 'Loading separation model',
+      };
     }
 
-    if (p.stage === 'separating') {
-      const model = shortModelName(p.active_model);
-      const dev = p.device?.toUpperCase();
-      const prec = formatPrecision(p.precision);
+    if (stage === 'separating') {
       const chunks =
         p.chunk_total && p.chunk_total > 0 ? `${p.chunk_current ?? 0}/${p.chunk_total}` : null;
       const speed = p.sec_per_iter ? `${p.sec_per_iter.toFixed(1)}s/it` : null;
-      const eta = formatEta(p.eta_seconds);
-      return [model, dev, prec, chunks, speed, eta].filter(Boolean).join(' · ') || item.step;
+      const metrics = [chunks, speed].filter(Boolean).join(' · ') || hwTag || null;
+      const message = model
+        ? hwTag
+          ? `${model} · ${hwTag}`
+          : model
+        : cleanStep || 'Separating stems';
+      return {
+        message,
+        metrics,
+        tooltip: fullTooltip || item.step || 'Separating audio stems',
+      };
     }
 
-    return item.step || null;
+    const stageFallback: Partial<Record<PipelineStage, string>> = {
+      metadata: 'Reading metadata & cover art',
+      cover_art: 'Extracting album artwork',
+      lyrics: 'Fetching synchronized lyrics',
+      encoding_original: 'Saving master copy',
+      encoding_stems: 'Encoding & tagging stems',
+      analyzing_vocals: 'Analyzing vocal range & FX',
+      analyzing_lead_split: 'Isolating lead vocal for analysis',
+      finalizing: 'Finalizing catalog entry',
+    };
+
+    return {
+      message: cleanStep || (stage ? stageFallback[stage] : undefined) || 'Processing…',
+      metrics: model && stage === 'analyzing_lead_split' ? model : null,
+      tooltip: fullTooltip || item.step || 'Processing track',
+    };
   });
 
   readonly subtitle = computed(() => {
     const item = this.item();
+    const artist = this.displayArtist();
     if (this.variant() === 'processing') {
-      if (item.status === 'processing') {
-        return `${item.raw_artist} · ${this.progressPercent()}%`;
-      }
-      if (item.status === 'paused') {
-        return `${item.raw_artist} · Paused${item.progress > 0 ? ` (${Math.round(item.progress)}%)` : ''}`;
-      }
-      if (item.status === 'cancelling') {
-        return `${item.raw_artist} · Cancelling…`;
-      }
-      const mode = item.priority === 1 ? 'Karaoke priority' : 'Stem separation';
-      return `${item.raw_artist} · ${mode}`;
+      return artist;
     }
 
     const badge = this.pipelineBadge();
     if (badge && item.status === 'processing') {
-      const pct = this.progressPercent();
-      return `${item.raw_artist} · ${badge.label}${pct > 0 ? ` (${pct}%)` : ''}`;
+      return `${artist} · ${badge.label}`;
     }
-    if (item.status === 'pending') return `${item.raw_artist} · Queued`;
-    if (item.status === 'paused') return `${item.raw_artist} · Paused`;
-    if (item.status === 'cancelling') return `${item.raw_artist} · Cancelling…`;
-    return item.raw_artist;
+    if (item.status === 'pending') return `${artist} · Queued`;
+    if (item.status === 'paused') return `${artist} · Paused`;
+    if (item.status === 'cancelling') return `${artist} · Cancelling…`;
+    return artist;
   });
 }

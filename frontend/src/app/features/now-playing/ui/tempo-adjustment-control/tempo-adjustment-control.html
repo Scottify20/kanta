@@ -1,0 +1,101 @@
+<app-popup-panel
+  popupId="tempo-adjustment"
+  group="player"
+  hoverGroup="dock-actions"
+  placement="above"
+  align="end"
+  label="Tempo & speed"
+>
+  <button
+    popup-trigger
+    class="tempo-trigger"
+    [class.is-active]="isModified()"
+    type="button"
+    aria-label="Adjust tempo"
+    [appTooltip]="triggerTooltip()"
+  >
+    <span #triggerValueEl class="trigger-value" aria-hidden="true">
+      @if (isModified()) {
+        {{ triggerLabel() }}
+      } @else {
+        <svg lucideGauge [size]="18"></svg>
+      }
+    </span>
+  </button>
+
+  <section popup-content class="tempo-adjustment-popover">
+    <header class="popover-header">
+      <strong>Tempo &amp; speed</strong>
+      <span>{{ modeSubtitle() }}</span>
+    </header>
+
+    <div
+      class="tempo-controls"
+      [class.disabled]="disabled()"
+      [attr.aria-disabled]="disabled()"
+    >
+      <div class="tempo-quick-steps" role="group" aria-label="Quick tempo presets">
+        @for (step of quickSteps(); track step) {
+          <button
+            type="button"
+            [disabled]="disabled()"
+            [class.selected]="isStepSelected(step)"
+            [attr.aria-pressed]="isStepSelected(step)"
+            (click)="setTempo(step)"
+          >
+            {{ formatStepLabel(step) }}
+          </button>
+        }
+      </div>
+
+      <div class="slider-group">
+        <div class="tempo-slider-label">
+          <span>Playback speed</span>
+          <output>{{ tempoLabel() }}</output>
+        </div>
+
+        <div class="tempo-range-wrap">
+          <input
+            type="range"
+            [min]="audioPlayer.minTempo()"
+            [max]="audioPlayer.maxTempo()"
+            step="0.01"
+            [value]="audioPlayer.tempo()"
+            [disabled]="disabled()"
+            (input)="updateTempo($event)"
+            aria-label="Fine-tune playback speed"
+          />
+          <span class="tempo-center-detent" aria-hidden="true"></span>
+        </div>
+
+        <div class="tempo-slider-ends" aria-hidden="true">
+          <span>{{ minLabel() }}</span>
+          <span>1×</span>
+          <span>{{ maxLabel() }}</span>
+        </div>
+      </div>
+    </div>
+
+    @if (bpmTransition() || isModified() || disabled()) {
+      <div class="tempo-results">
+        @if (bpmTransition(); as transition) {
+          <p class="tempo-result">
+            <span>Song BPM</span>
+            <strong>{{ transition }}</strong>
+          </p>
+        }
+
+        @if (disabled()) {
+          <p class="tempo-note">
+            Pitch-locked audio engine is unavailable for this track, so speed is locked to 1× to preserve audio quality.
+          </p>
+        } @else if (isModified()) {
+          <button type="button" class="reset-btn" (click)="resetTempo()">
+            <svg lucideRotateCcw [size]="14" aria-hidden="true"></svg>
+            <span>Reset to 1×</span>
+          </button>
+        }
+      </div>
+    }
+  </section>
+</app-popup-panel>

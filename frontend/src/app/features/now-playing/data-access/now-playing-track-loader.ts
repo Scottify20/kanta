@@ -6,9 +6,12 @@ import {
   PlaybackSourceMode,
   StemSources,
 } from '../../../shared/services/audio-player.service';
-import { LibraryService } from '../../../shared/services/library.service';
+import { LibraryService, songCover } from '../../../shared/services/library.service';
 import { LyricsService } from '../../../shared/services/lyrics';
-import { MidiPlaybackSource } from '../../../shared/services/midi-karaoke-player.service';
+import {
+  MidiKaraokePlayerService,
+  MidiPlaybackSource,
+} from '../../../shared/services/midi-karaoke-player.service';
 import { PartySessionService } from '../../../shared/services/party-session.service';
 import { findPlaybackStems } from '../../../shared/services/playback-actions.service';
 import {
@@ -18,16 +21,32 @@ import {
   hasVocalStem,
   resolveMidiBandKeyCompensation,
   resolveSongMidiMelodyChannels,
+  resolveSongMidiMutedChannels,
 } from '../../../shared/services/songs.service';
 import { ToastService } from '../../../shared/services/toast.service';
+import { preloadImage } from '../../../shared/util/image-preload';
+import { sizedImageUrl } from '../../../shared/util/image-url';
 import type { QueueItem } from '../../queue/interfaces/queue.models';
 
+interface PrewarmedManifestEntry {
+  manifest: SongManifest;
+  fetchedAt: number;
+}
+
+const PREWARM_MANIFEST_TTL_MS = 35_000;
+
+function trackIdentity(track: Pick<QueueItem, 'artist' | 'album' | 'title'>): string {
+  return `${track.artist}\u0000${track.album}\u0000${track.title}`;
+}
+
 /**
- * Handles manifest fetching, dual-mode playback preparation (studio stems + SoundFont MIDI/KAR),
- * automatic vocal-range/key matching, and flicker-free timeline-matched lyrics loading.
+ * Handles manifest fetching, Up Next pre-warming, dual-mode playback preparation
+ * (studio stems + SoundFont MIDI/KAR with persisted muted channels), automatic
+ * vocal-range/key matching, and flicker-free timeline-matched lyrics loading.
  */
 export class NowPlayingTrackLoader {
   private readonly audioPlayer = inject(AudioPlayerService);
+  private readonly midiPlayer = inject(MidiKaraokePlayerService);
   private readonly lyricsService = inject(LyricsService);
   private readonly songsService = inject(SongsService);
   private readonly library = inject(LibraryService);
@@ -36,6 +55,8 @@ export class NowPlayingTrackLoader {
 
   private loadedAudioKey: string | null = null;
   private loadedMidiKey: string | null = null;
+  private readonly prewarmedManifests = new Map<string, PrewarmedManifestEntry>();
+  private readonly prewarmInflight = new Map<string, Promise<SongManifest | null>>();
 
   resetLoadedKey(): void {
     this.loadedAudioKey = null;
@@ -62,15 +83,76 @@ export class NowPlayingTrackLoader {
     return 'audio';
   }
 
+  /**
+   * Quietly pre-fetches the next queued song's manifest, cover, lyrics, and MIDI binary
+   * during the Up Next window so track transitions feel instant even on slower storage.
+   */
+  prewarmNextTrack(track: QueueItem): void {
+    if (track.status !== 'completed') return;
+    const key = trackIdentity(track);
+    const existing = this.prewarmedManifests.get(key);
+    if (existing && performance.now() - existing.fetchedAt < PREWARM_MANIFEST_TTL_MS) {
+      return;
+    }
+    if (this.prewarmInflight.has(key)) return;
+
+    const req = firstValueFrom(
+      this.songsService.getManifest(track.artist, track.album, track.title),
+    )
+      .then((manifest) => {
+        this.prewarmedManifests.set(key, { manifest, fetchedAt: performance.now() });
+        while (this.prewarmedManifests.size > 4) {
+          const oldest = this.prewarmedManifests.keys().next().value;
+          if (!oldest) break;
+          this.prewarmedManifests.delete(oldest);
+        }
+
+        const rawCover = songCover(manifest);
+        if (rawCover) {
+          void preloadImage(sizedImageUrl(rawCover, 768));
+        }
+
+        const mode = this.resolvePlaybackMode(manifest);
+        this.prewarmLyricsUrl(manifest, mode);
+
+        const midiSource = this.buildMidiSource(manifest);
+        if (midiSource) {
+          this.midiPlayer.prewarmMidiSource(midiSource);
+        }
+        return manifest;
+      })
+      .catch(() => null)
+      .finally(() => {
+        this.prewarmInflight.delete(key);
+      });
+
+    this.prewarmInflight.set(key, req);
+  }
+
   async fetchManifest(
     track: QueueItem,
     isCurrent: () => boolean,
     onError: (message: string) => void,
   ): Promise<SongManifest | null> {
+    const key = trackIdentity(track);
+    const cached = this.prewarmedManifests.get(key);
+    if (cached) {
+      this.prewarmedManifests.delete(key);
+      if (performance.now() - cached.fetchedAt < PREWARM_MANIFEST_TTL_MS) {
+        if (!isCurrent()) return null;
+        this.resetLoadedKey();
+        return cached.manifest;
+      }
+    }
+
     try {
-      const manifest = await firstValueFrom(
-        this.songsService.getManifest(track.artist, track.album, track.title),
-      );
+      const inflight = this.prewarmInflight.get(key);
+      const manifest =
+        (inflight ? await inflight : null) ??
+        (await firstValueFrom(
+          this.songsService.getManifest(track.artist, track.album, track.title),
+        ));
+      this.prewarmedManifests.delete(key);
       if (!isCurrent()) return null;
       this.resetLoadedKey();
       return manifest;
@@ -248,10 +330,12 @@ export class NowPlayingTrackLoader {
     if (!manifest.has_midi_karaoke || !manifest.midi_url) return null;
     const keyComp = resolveMidiBandKeyCompensation(manifest.midi_alignment);
     const melodyChannels = resolveSongMidiMelodyChannels(manifest);
+    const mutedChannels = resolveSongMidiMutedChannels(manifest);
     return {
       midiUrl: manifest.midi_url,
       melodyChannel: manifest.midi_melody_channel ?? melodyChannels[0] ?? null,
       melodyChannels,
+      mutedChannels,
       fallbackDuration: manifest.midi_duration_seconds ?? manifest.duration_seconds ?? null,
       keyCompensationSemitones: keyComp,
     };

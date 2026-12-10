@@ -11,13 +11,14 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
-import { LucideCamera, LucideMic, LucideX } from '@lucide/angular';
+import { LucideCamera, LucideChevronDown, LucideMic, LucideX } from '@lucide/angular';
 
 import { ColorPicker } from '../../../../../shared/components/color-picker/color-picker';
 import { Dropdown } from '../../../../../shared/components/dropdown/dropdown';
 import { NoteSelector } from '../../../../../shared/components/note-selector/note-selector';
 import { PopupPanel } from '../../../../../shared/components/popup-panel/popup-panel';
 import { Tooltip } from '../../../../../shared/directives/tooltip';
+import type { VocalCharacter } from '../../../../../shared/services/party-session.models';
 import {
   PROFILE_COLOR_PRESETS,
   PartySessionService,
@@ -38,6 +39,29 @@ import {
   voicePresetRange,
 } from '../party-singer-form.util';
 
+const VOICE_CHARACTER_OPTIONS: readonly { value: VocalCharacter; label: string; tip: string }[] = [
+  {
+    value: 'auto',
+    label: 'Auto',
+    tip: 'Infer vocal tone automatically from calibrated range & voice type',
+  },
+  {
+    value: 'male',
+    label: 'Male',
+    tip: 'Warmer, deeper vocal character for lead & backing timbre matching',
+  },
+  {
+    value: 'neutral',
+    label: 'Neutral',
+    tip: 'Balanced mid vocal character',
+  },
+  {
+    value: 'female',
+    label: 'Female',
+    tip: 'Brighter, lighter vocal character for lead & backing timbre matching',
+  },
+];
+
 @Component({
   selector: 'app-party-edit-singer',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -48,6 +72,7 @@ import {
     ColorPicker,
     Tooltip,
     LucideCamera,
+    LucideChevronDown,
     LucideMic,
     LucideX,
   ],
@@ -70,9 +95,11 @@ export class PartyEditSinger {
   readonly editNameDraft = signal('');
   readonly editColorDraft = signal('#4a8f8c');
   readonly editVoiceDraft = signal<ProfileVoiceType>('Uncalibrated');
+  readonly editVoiceCharacterDraft = signal<VocalCharacter>('auto');
   readonly editAvatarDraft = signal<string | null>(null);
   readonly editLowMidi = signal<number | null>(null);
   readonly editHighMidi = signal<number | null>(null);
+  readonly notesExpanded = signal(false);
   readonly headerStuck = signal(false);
   readonly footerStuck = signal(false);
 
@@ -81,8 +108,17 @@ export class PartyEditSinger {
     return computeInitials(this.editNameDraft(), p ? singerInitial(p) : '?');
   });
 
+  readonly rangeSummary = computed(() => {
+    const low = this.editLowMidi();
+    const high = this.editHighMidi();
+    return low !== null && high !== null && low < high
+      ? `${midiToNote(low)}–${midiToNote(high)}`
+      : null;
+  });
+
   readonly guestColorPresets = PROFILE_COLOR_PRESETS;
   readonly voiceDropdownOptions = VOICE_DROPDOWN_OPTIONS;
+  readonly voiceCharacterOptions = VOICE_CHARACTER_OPTIONS;
 
   constructor() {
     effect(() => {
@@ -91,19 +127,21 @@ export class PartyEditSinger {
       this.editNameDraft.set(p.name);
       this.editColorDraft.set(p.accentColor);
       this.editVoiceDraft.set(p.voiceType);
+      this.editVoiceCharacterDraft.set(p.voiceCharacter ?? 'auto');
       this.editAvatarDraft.set(p.avatar);
-      if (p.minNote && p.maxNote) {
-        this.editLowMidi.set(p.minHz ? hzToMidi(p.minHz) : 48);
-        this.editHighMidi.set(p.maxHz ? hzToMidi(p.maxHz) : 72);
+      this.notesExpanded.set(false);
+      if (p.minHz && p.maxHz) {
+        this.editLowMidi.set(hzToMidi(p.minHz));
+        this.editHighMidi.set(hzToMidi(p.maxHz));
       } else {
-        this.editLowMidi.set(48);
-        this.editHighMidi.set(72);
+        this.editLowMidi.set(null);
+        this.editHighMidi.set(null);
       }
     });
 
-    // Keep sticky header/footer shading synced as content scrolls or expands (e.g. color picker).
     effect((onCleanup) => {
       this.profile();
+      this.notesExpanded();
       const el = this.scrollHost()?.nativeElement;
       if (!el) {
         this.headerStuck.set(false);
@@ -136,6 +174,10 @@ export class PartyEditSinger {
     this.updateStickyState(event.currentTarget as HTMLElement);
   }
 
+  toggleNotes(): void {
+    this.notesExpanded.update((open) => !open);
+  }
+
   openAt(event: MouseEvent): void {
     this.popup()?.openAt(event);
   }
@@ -150,7 +192,14 @@ export class PartyEditSinger {
     if (range?.minHz && range.maxHz) {
       this.editLowMidi.set(hzToMidi(range.minHz));
       this.editHighMidi.set(hzToMidi(range.maxHz));
+    } else {
+      this.editLowMidi.set(null);
+      this.editHighMidi.set(null);
     }
+  }
+
+  setVoiceCharacterDraft(character: VocalCharacter): void {
+    this.editVoiceCharacterDraft.set(character);
   }
 
   removePhoto(inputEl: HTMLInputElement): void {
@@ -165,12 +214,12 @@ export class PartyEditSinger {
 
     const low = this.editLowMidi();
     const high = this.editHighMidi();
-    let minHz: number | null = p.minHz;
-    let maxHz: number | null = p.maxHz;
-    let minNote: string | null = p.minNote;
-    let maxNote: string | null = p.maxNote;
-    let tessituraMinHz: number | null = p.tessituraMinHz;
-    let tessituraMaxHz: number | null = p.tessituraMaxHz;
+    let minHz: number | null = null;
+    let maxHz: number | null = null;
+    let minNote: string | null = null;
+    let maxNote: string | null = null;
+    let tessituraMinHz: number | null = null;
+    let tessituraMaxHz: number | null = null;
     let voiceType = this.editVoiceDraft();
 
     if (low !== null && high !== null && low < high) {
@@ -191,6 +240,7 @@ export class PartyEditSinger {
       accentColor: this.editColorDraft(),
       avatar: this.editAvatarDraft(),
       voiceType,
+      voiceCharacter: this.editVoiceCharacterDraft(),
       minHz,
       maxHz,
       minNote,
@@ -204,7 +254,20 @@ export class PartyEditSinger {
       else this.party.saveProfile(updated);
       this.popups.close('player', 'party-singer-edit');
       this.close.emit();
-      this.toast.success('Profile updated.');
+      this.toast.notify({
+        slotKey: `singer:${updated.id}`,
+        kind: 'success',
+        compact: true,
+        message: `Updated ${updated.name}`,
+        avatar: {
+          name: updated.name,
+          initials: updated.initials,
+          imageUrl: updated.avatar,
+          accentColor: updated.accentColor,
+          badge: 'saved',
+        },
+        durationMs: 2800,
+      });
     } catch {
       this.toast.error('Could not save profile.');
     }
@@ -224,7 +287,12 @@ export class PartyEditSinger {
 
   openCalibration(): void {
     const p = this.profile();
-    if (p) this.calibrateRequested.emit(p);
+    if (p) {
+      this.calibrateRequested.emit({
+        ...p,
+        voiceCharacter: this.editVoiceCharacterDraft(),
+      });
+    }
   }
 
   applyCalibration(calibrated: UserProfile): void {

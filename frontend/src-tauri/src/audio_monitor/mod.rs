@@ -22,16 +22,18 @@ pub fn mic_monitor_list_devices() -> Result<AudioDeviceList, String> {
 
 #[tauri::command]
 pub fn mic_monitor_start(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AudioMonitorState>,
     input_hint: Option<String>,
     output_hint: Option<String>,
+    capture_mode: Option<String>,
     params: Option<MonitorParams>,
 ) -> Result<MonitorStatus, String> {
     let mut engine = state.0.lock().map_err(|e| e.to_string())?;
     if let Some(p) = params {
         engine.update_params(p);
     }
-    engine.start(input_hint, output_hint)
+    engine.start(input_hint, output_hint, capture_mode, Some(app))
 }
 
 #[tauri::command]

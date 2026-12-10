@@ -6,6 +6,7 @@ import threading
 import time
 from typing import Any
 
+from app.services.power_guard import keep_system_awake, run_in_heavy_executor
 from app.tasks import pause_events, tasks_db
 
 TERMINAL_STATUSES = {"completed", "failed", "cancelled"}
@@ -78,7 +79,12 @@ def clear_batch_proposals(kind: str) -> None:
             tasks_db[task_id]["proposals"] = []
 
 
+def _run_with_power_guard(fn, task_id: str, *args) -> None:
+    with keep_system_awake():
+        fn(task_id, *args)
+
+
 def spawn_thread_task(task_id: str, fn, *args) -> None:
-    bg = asyncio.create_task(asyncio.to_thread(fn, task_id, *args))
+    bg = asyncio.create_task(run_in_heavy_executor(_run_with_power_guard, fn, task_id, *args))
     _background_tasks.add(bg)
     bg.add_done_callback(_background_tasks.discard)

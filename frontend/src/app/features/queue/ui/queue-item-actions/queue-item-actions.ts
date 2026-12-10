@@ -20,12 +20,14 @@ import {
   LucideArrowDown,
   LucideArrowUp,
   LucideChevronRight,
+  LucideDisc3,
   LucideListMusic,
   LucideMoreHorizontal,
   LucidePause,
   LucidePencil,
   LucidePlay,
   LucideTrash2,
+  LucideUser,
   LucideX,
 } from '@lucide/angular';
 
@@ -38,6 +40,7 @@ import { LibraryService, songKey } from '../../../../shared/services/library.ser
 import { PlaylistsService } from '../../../../shared/services/playlists.service';
 import { SongManifest, SongsService } from '../../../../shared/services/songs.service';
 import { ToastService } from '../../../../shared/services/toast.service';
+import { UPLOAD_TASK_PREFIX } from '../../data-access/queue-import.service';
 import { QueueItem } from '../../interfaces/queue.models';
 
 const SUBMENU_OPEN_DELAY_MS = 70;
@@ -64,6 +67,8 @@ const SUBMENU_LEAVE_MS = 130;
     LucidePlay,
     LucideTrash2,
     LucideX,
+    LucideDisc3,
+    LucideUser,
   ],
   templateUrl: './queue-item-actions.html',
   styleUrl: './queue-item-actions.scss',
@@ -114,6 +119,13 @@ export class QueueItemActions {
     { originX: 'end', originY: 'bottom', overlayX: 'start', overlayY: 'bottom', offsetX: 6, offsetY: 8 },
   ];
 
+  readonly isUpload = computed(() => this.item().task_id.startsWith(UPLOAD_TASK_PREFIX));
+
+  readonly allSelectedUploads = computed(() => {
+    const items = this.selectedItems();
+    return items.length > 0 && items.every((i) => i.task_id.startsWith(UPLOAD_TASK_PREFIX));
+  });
+
   readonly playlistTargetItems = computed<QueueItem[]>(() => {
     const batch = this.selectedCount() > 1 ? this.selectedItems() : [this.item()];
     return batch.filter((track) => track.status === 'completed');
@@ -124,11 +136,17 @@ export class QueueItemActions {
   );
 
   readonly canBatchPause = computed(() =>
-    this.selectedItems().some((i) => i.status === 'pending' || i.status === 'processing'),
+    this.selectedItems().some(
+      (i) =>
+        !i.task_id.startsWith(UPLOAD_TASK_PREFIX) &&
+        (i.status === 'pending' || i.status === 'processing'),
+    ),
   );
 
   readonly canBatchResume = computed(() =>
-    this.selectedItems().some((i) => i.status === 'paused'),
+    this.selectedItems().some(
+      (i) => !i.task_id.startsWith(UPLOAD_TASK_PREFIX) && i.status === 'paused',
+    ),
   );
 
   private openTimer: ReturnType<typeof setTimeout> | null = null;
@@ -235,22 +253,52 @@ export class QueueItemActions {
   }
 
   async editMetadata(): Promise<void> {
+    if (this.selectedCount() > 1) {
+      const songs = await this.resolveTargetSongs();
+      if (!songs.length) {
+        this.toast.error('No completed library songs in the selection.');
+        return;
+      }
+      this.entryActions.openEditor(songs);
+      return;
+    }
+
     const item = this.item();
     if (item.status !== 'completed') return;
     const cached = this.library.songByKey().get(songKey(item));
     if (cached) {
-      this.entryActions.editingSong.set(cached);
+      this.entryActions.openEditor([cached]);
       return;
     }
     try {
       const manifest = await firstValueFrom(
         this.songs.getManifest(item.artist, item.album, item.title),
       );
-      this.entryActions.editingSong.set(manifest);
+      this.entryActions.openEditor([manifest]);
     } catch (error) {
       console.error('Could not load song metadata for editing:', error);
       this.toast.error('Could not open metadata editor for this song.');
     }
+  }
+
+  async navigateTo(action: 'go-artist' | 'go-album'): Promise<void> {
+    const item = this.item();
+    if (item.status !== 'completed') return;
+    this.closeSubmenuImmediate();
+    this.popup()?.close();
+    const cached = this.library.songByKey().get(songKey(item));
+    let song = cached ?? null;
+    if (!song) {
+      try {
+        song = await firstValueFrom(
+          this.songs.getManifest(item.artist, item.album, item.title),
+        );
+      } catch {
+        this.toast.error('Could not open catalog entry for this song.');
+        return;
+      }
+    }
+    void this.entryActions.perform({ kind: 'song', title: song.title, songs: [song] }, action);
   }
 
   private async resolveTargetSongs(): Promise<SongManifest[]> {

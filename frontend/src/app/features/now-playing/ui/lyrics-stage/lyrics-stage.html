@@ -30,6 +30,12 @@
           @if (processing()) {
             <strong>Preparing stems</strong>
             <span>{{ processingProgress() }}% complete</span>
+          } @else if (syncingLyrics()) {
+            <strong class="syncing-title">
+              <i class="sync-dot" aria-hidden="true"></i>
+              <span>Syncing lyrics…</span>
+            </strong>
+            <span>Playback continues while timed lyrics load.</span>
           } @else if (lyricsLoading()) {
             <strong>Loading lyrics…</strong>
           } @else {
@@ -50,6 +56,13 @@
       [class.automatic]="colors.mode() === 'automatic' && !colors.automaticUsesCustom() && !colors.automaticUsesSingers()"
       aria-label="Lyrics"
     >
+      @if (!compact() && syncingLyrics()) {
+        <div class="lyrics-sync-pill" role="status" aria-live="polite">
+          <i class="sync-dot" aria-hidden="true"></i>
+          <span>Syncing lyrics…</span>
+        </div>
+      }
+
       <braccato-lyrics
         #lyricsHost
         [lyricsOptions]="lyricsOptions()"
@@ -77,6 +90,7 @@
       [active]="!idleReset() && !announcing()"
       [playing]="playing()"
       [currentTime]="currentTime()"
+      [offsetMs]="offsetMs()"
       [prePlayClock]="prePlayClock()"
       [tempo]="tempo()"
       [songKey]="songKey()"

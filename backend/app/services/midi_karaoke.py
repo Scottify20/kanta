@@ -1,4 +1,4 @@
-"""Playable .mid / .kar karaoke ingestion, bucketed standalone storage, SQLite-backed promotion & facade."""
+"""Playable .mid / .kar karaoke ingestion, bucketed standalone storage, lyrics fusion, SQLite promotion & facade."""
 from __future__ import annotations
 
 import errno
@@ -15,13 +15,12 @@ import numpy as np
 from app.services import library_db
 from app.services.fsutil import atomic_write_json
 from app.services.library_record import is_midi_bucket_dir, midi_bucket_name
-from app.services.lyrics import classify_lyrics_file, get_lyrics_offset_ms
-from app.services.melody_guide import melody_dir, melody_path, save_melody_guide
+from app.services.lyrics_fusion import reconcile_hybrid_lyrics, reconcile_midi_only_lyrics
+from app.services.melody_guide import melody_dir, melody_locked, melody_path, save_melody_guide
 from app.services.metadata import sanitize_filename
 from app.services.midi_align import (
     align_midi_detailed,
     align_midi_to_song_audio,
-    inverse_warp_studio_ttml,
     load_song_lyric_lines,
     verify_midi_lyrics_against_song,
 )
@@ -67,7 +66,9 @@ __all__ = [
     "extract_lyric_shingles",
     "extract_parsed_pair_candidates",
     "extract_saved_melody_streams",
+    "extract_saved_muted_channels",
     "find_song_midi_file",
+    "find_studio_match_for_midi",
     "generate_ttml_from_midi_lyrics",
     "ingest_midi_karaoke_file",
     "is_melody_disabled",
@@ -78,8 +79,11 @@ __all__ = [
     "midi_melody_path",
     "parse_midi_karaoke",
     "promote_all_matching_standalone_midi",
+    "promote_specific_standalone_midi",
     "promote_standalone_midi_to_studio",
+    "reconcile_song_midi_lyrics",
     "summarize_midi_vocal_range",
+    "update_song_midi_muted_channels",
     "verify_midi_lyrics_against_song",
 ]
 
@@ -87,6 +91,26 @@ __all__ = [
 def is_melody_disabled(midi_meta: dict[str, Any]) -> bool:
     """Return True if the user explicitly set this song's MIDI to 'None (Backing only)'."""
     return bool(midi_meta.get("melody_disabled"))
+
+
+def extract_saved_muted_channels(midi_meta: dict[str, Any]) -> list[int]:
+    """Read saved permanently muted MIDI channels (0..15) for playback."""
+    raw = midi_meta.get("muted_channels")
+    if not isinstance(raw, list):
+        return []
+    return sorted({int(c) for c in raw if isinstance(c, int) and 0 <= int(c) <= 15})
+
+
+def update_song_midi_muted_channels(song_dir: Path, muted_channels: Sequence[int]) -> list[int]:
+    """Fast-path update for persisted muted playback channels in .kanta.json."""
+    cleaned = sorted({int(c) for c in muted_channels if isinstance(c, int) and 0 <= int(c) <= 15})
+    sidecar = read_sidecar(song_dir)
+    midi_meta = sidecar.get("midi_karaoke")
+    midi_meta = dict(midi_meta) if isinstance(midi_meta, dict) else {}
+    midi_meta["muted_channels"] = cleaned
+    sidecar["midi_karaoke"] = midi_meta
+    atomic_write_json(song_dir / ".kanta.json", sidecar, indent=None)
+    return cleaned
 
 
 def extract_saved_melody_streams(midi_meta: dict[str, Any]) -> Optional[list[tuple[int, int]]]:
@@ -134,6 +158,32 @@ def _warp_midi_ms_to_audio(
     return max(0, int(round(t_ms * tempo_ratio + offset_ms)))
 
 
+def _clean_opt_str(value: Any) -> Optional[str]:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _resolve_melody_program(parsed: dict[str, Any]) -> Optional[int]:
+    track = parsed.get("melody_track")
+    channel = parsed.get("melody_channel")
+    candidates = parsed.get("candidates") or []
+    for cand in candidates:
+        if not isinstance(cand, dict):
+            continue
+        if cand.get("track") == track and cand.get("channel") == channel:
+            prog = cand.get("program")
+            if isinstance(prog, int) and 0 <= prog <= 127:
+                return prog
+    for cand in candidates:
+        if isinstance(cand, dict) and cand.get("channel") == channel:
+            prog = cand.get("program")
+            if isinstance(prog, int) and 0 <= prog <= 127:
+                return prog
+    return None
+
+
 def ingest_midi_karaoke_file(
     midi_bytes: bytes,
     filename: str,
@@ -143,10 +193,14 @@ def ingest_midi_karaoke_file(
     artist_override: Optional[str] = None,
     album_override: Optional[str] = None,
     title_override: Optional[str] = None,
+    karaoke_code_override: Optional[str] = None,
+    karaoke_source_override: Optional[str] = None,
+    language_override: Optional[str] = None,
     preferred_track: Optional[int] = None,
     preferred_channel: Optional[int] = None,
     preferred_streams: Optional[Sequence[tuple[int, int]]] = None,
     preferred_channels: Optional[Sequence[int]] = None,
+    muted_channels: Optional[Sequence[int]] = None,
     disable_melody: bool = False,
     apply_aligned_melody: bool = True,
     fill_missing_lyrics: bool = True,
@@ -161,6 +215,7 @@ def ingest_midi_karaoke_file(
         preferred_channels=None if disable_melody else preferred_channels,
         disable_melody=disable_melody,
     )
+    melody_program = _resolve_melody_program(parsed)
 
     ext = Path(filename).suffix.lower()
     if ext not in MIDI_SUFFIXES:
@@ -227,18 +282,21 @@ def ingest_midi_karaoke_file(
             engine="midi_karaoke",
             source_stem=midi_dest.name,
             bpm=parsed.get("bpm"),
+            musical_key=parsed.get("detected_key"),
             duration_ms=parsed["duration_ms"],
             midi_channel=parsed.get("melody_channel"),
             midi_track=parsed.get("melody_track"),
             midi_channels=parsed.get("melody_channels"),
         )
+        if melody_program is not None:
+            midi_guide["midi_program"] = melody_program
         mel_dir = melody_dir(song_dir)
         mel_dir.mkdir(parents=True, exist_ok=True)
         atomic_write_json(midi_melody_path(song_dir), midi_guide, indent=None)
     else:
         midi_melody_path(song_dir).unlink(missing_ok=True)
 
-    # 4. Handle studio-audio alignment (hybrid) vs direct unwarped save (MIDI-only).
+    # 4. Handle studio-audio alignment + smart lyrics fusion (hybrid) vs MIDI-only save.
     alignment_info: Optional[dict[str, Any]] = None
     anchors: list[tuple[float, float]] = []
     applied_to_original = False
@@ -252,8 +310,19 @@ def ingest_midi_karaoke_file(
             applied_to_original = True
         else:
             melody_path(song_dir).unlink(missing_ok=True)
-        if kar_ttml_xml and fill_missing_lyrics:
-            ldir = song_dir / "lyrics"
+
+        ldir = song_dir / "lyrics"
+        existing_lyrics = (
+            [f for f in ldir.iterdir() if f.is_file() and f.suffix.lower() in {".ttml", ".lrc"}]
+            if ldir.is_dir()
+            else []
+        )
+        if existing_lyrics and not creating_new:
+            fusion = reconcile_midi_only_lyrics(song_dir, parsed, title_dir=title_dir)
+            if fusion.get("updated") and midi_lyrics_path(song_dir).is_file():
+                final_midi_ttml = midi_lyrics_path(song_dir).read_text(encoding="utf-8")
+                midi_lyrics_source = str(fusion.get("source") or midi_lyrics_source)
+        elif kar_ttml_xml and fill_missing_lyrics:
             ldir.mkdir(parents=True, exist_ok=True)
             (ldir / f"{title_dir}.ttml").write_text(kar_ttml_xml, encoding="utf-8")
             filled_lyrics = True
@@ -265,6 +334,8 @@ def ingest_midi_karaoke_file(
         )
         if apply_aligned_melody:
             if warped_guide is not None and alignment_info["confidence"] >= 0.40:
+                if melody_program is not None:
+                    warped_guide["midi_program"] = melody_program
                 (melody_dir(song_dir) / ".custom").unlink(missing_ok=True)
                 save_melody_guide(song_dir, warped_guide, lock=False)
                 applied_to_original = True
@@ -272,26 +343,21 @@ def ingest_midi_karaoke_file(
                 (melody_dir(song_dir) / ".custom").unlink(missing_ok=True)
                 melody_path(song_dir).unlink(missing_ok=True)
 
-        has_rich_kar_lyrics = bool(kar_ttml_xml and len(parsed.get("lyric_lines") or []) >= 4)
-        if prefer_studio_ttml and not has_rich_kar_lyrics and alignment_info is not None:
-            ldir = song_dir / "lyrics"
-            studio_ttmls = sorted(ldir.glob("*.ttml")) if ldir.is_dir() else []
-            if studio_ttmls:
-                studio_ttml_path = studio_ttmls[0]
-                studio_level = classify_lyrics_file(studio_ttml_path)
-                conf = float(alignment_info.get("confidence", 0.0))
-                if studio_level != "none" and conf >= 0.55:
-                    warped_studio_ttml = inverse_warp_studio_ttml(
-                        studio_ttml_path,
-                        get_lyrics_offset_ms(ldir),
-                        anchors=anchors,
-                        tempo_ratio=float(alignment_info.get("tempo_ratio", 1.0)),
-                        offset_ms=float(alignment_info.get("offset_ms", 0)),
-                        midi_duration_ms=parsed["duration_ms"],
-                    )
-                    if warped_studio_ttml:
-                        final_midi_ttml = warped_studio_ttml
-                        midi_lyrics_source = "studio_ttml_warped"
+        if prefer_studio_ttml and alignment_info is not None:
+            fusion = reconcile_hybrid_lyrics(
+                song_dir,
+                parsed,
+                title_dir=title_dir,
+                anchors=anchors,
+                tempo_ratio=float(alignment_info.get("tempo_ratio", 1.0)),
+                offset_ms=float(alignment_info.get("offset_ms", 0)),
+                alignment_confidence=float(alignment_info.get("confidence", 0.0)),
+            )
+            if fusion.get("midi_ttml"):
+                final_midi_ttml = str(fusion["midi_ttml"])
+                midi_lyrics_source = str(fusion.get("midi_lyrics_source") or "studio_ttml_warped")
+            if fusion.get("upgraded_studio"):
+                filled_lyrics = True
 
         if (
             fill_missing_lyrics
@@ -337,26 +403,70 @@ def ingest_midi_karaoke_file(
     else:
         midi_lyrics_path(song_dir).unlink(missing_ok=True)
 
-    # 5. Persist MIDI karaoke metadata in .kanta.json.
+    # 5. Persist MIDI karaoke metadata, muted channels, videoke catalog code, language, key, gender & specialty genre.
     sidecar = read_sidecar(song_dir)
+    prev_midi_meta = sidecar.get("midi_karaoke")
+    prev_midi_meta = prev_midi_meta if isinstance(prev_midi_meta, dict) else {}
+
     if "date_added" not in sidecar:
         sidecar["date_added"] = round(time.time(), 3)
+
+    karaoke_code = (
+        _clean_opt_str(karaoke_code_override)
+        or _clean_opt_str(parsed.get("karaoke_code"))
+        or _clean_opt_str(sidecar.get("karaoke_code"))
+        or _clean_opt_str(prev_midi_meta.get("karaoke_code"))
+    )
+    karaoke_source = (
+        _clean_opt_str(karaoke_source_override)
+        or _clean_opt_str(parsed.get("karaoke_source"))
+        or _clean_opt_str(sidecar.get("karaoke_source"))
+        or _clean_opt_str(prev_midi_meta.get("karaoke_source"))
+    )
+    language = (
+        _clean_opt_str(language_override)
+        or _clean_opt_str(parsed.get("language"))
+        or _clean_opt_str(sidecar.get("language"))
+        or _clean_opt_str(prev_midi_meta.get("language"))
+    )
+    detected_key = _clean_opt_str(parsed.get("detected_key"))
+    detected_key_mode = _clean_opt_str(parsed.get("detected_key_mode"))
+    detected_gender = _clean_opt_str(parsed.get("detected_vocal_gender"))
+    detected_genre = _clean_opt_str(parsed.get("detected_genre"))
+    source_filename = (
+        _clean_opt_str(Path(filename).name)
+        or _clean_opt_str(prev_midi_meta.get("source_filename"))
+        or midi_dest.name
+    )
 
     melody_channels = list(parsed.get("melody_channels") or [])
     melody_tracks = list(parsed.get("melody_tracks") or [])
     melody_layers = list(parsed.get("melody_layers") or [])
+    resolved_muted_channels = (
+        sorted({int(c) for c in muted_channels if isinstance(c, int) and 0 <= int(c) <= 15})
+        if muted_channels is not None
+        else extract_saved_muted_channels(prev_midi_meta)
+    )
 
     sidecar["midi_karaoke"] = {
         "file": midi_dest.name,
+        "source_filename": source_filename,
+        "karaoke_code": karaoke_code,
+        "karaoke_source": karaoke_source,
+        "language": language,
+        "musical_key": detected_key,
+        "vocal_gender": detected_gender,
         "verdict": parsed["verdict"],
         "duration_seconds": parsed["duration_seconds"],
         "bpm": parsed["bpm"],
         "melody_disabled": bool(disable_melody),
         "melody_track": parsed["melody_track"],
         "melody_channel": parsed["melody_channel"],
+        "melody_program": melody_program,
         "melody_tracks": melody_tracks,
         "melody_channels": melody_channels,
         "melody_layers": melody_layers,
+        "muted_channels": resolved_muted_channels,
         "melody_track_name": parsed["melody_track_name"],
         "note_count": len(parsed["notes"]),
         "has_lyrics": bool(final_midi_ttml),
@@ -365,6 +475,12 @@ def ingest_midi_karaoke_file(
         "alignment": alignment_info,
         "applied_to_original": applied_to_original,
     }
+    if karaoke_code:
+        sidecar["karaoke_code"] = karaoke_code
+    if karaoke_source:
+        sidecar["karaoke_source"] = karaoke_source
+    if language:
+        sidecar["language"] = language
 
     if is_midi_only:
         sidecar.setdefault("display_title", raw_title)
@@ -373,9 +489,21 @@ def ingest_midi_karaoke_file(
         sidecar["duration_seconds"] = parsed["duration_seconds"]
         if parsed["bpm"]:
             sidecar["bpm"] = int(round(parsed["bpm"]))
+        if detected_key and not sidecar.get("musical_key"):
+            sidecar["musical_key"] = detected_key
+            if detected_key_mode:
+                sidecar["musical_key_mode"] = detected_key_mode
+        if detected_genre:
+            existing_tags = sidecar.get("tags")
+            tags_dict = dict(existing_tags) if isinstance(existing_tags, dict) else {}
+            if not tags_dict.get("genre"):
+                tags_dict["genre"] = detected_genre
+                sidecar["tags"] = tags_dict
         if parsed["notes"]:
             vrange = summarize_midi_vocal_range(parsed["notes"])
             if vrange:
+                if detected_gender and not vrange.get("vocal_gender"):
+                    vrange["vocal_gender"] = detected_gender
                 sidecar["vocal_range"] = vrange
         sidecar.setdefault(
             "processing",
@@ -385,6 +513,11 @@ def ingest_midi_karaoke_file(
                 "models_used": ["MIDI / KAR Karaoke"],
             },
         )
+    else:
+        if detected_key and not sidecar.get("musical_key"):
+            sidecar["musical_key"] = detected_key
+            if detected_key_mode:
+                sidecar["musical_key_mode"] = detected_key_mode
 
     atomic_write_json(song_dir / ".kanta.json", sidecar, indent=None)
 
@@ -396,6 +529,10 @@ def ingest_midi_karaoke_file(
         "display_artist": str(sidecar.get("display_artist") or raw_artist),
         "display_album": str(sidecar.get("display_album") or raw_album),
         "display_title": str(sidecar.get("display_title") or raw_title),
+        "karaoke_code": karaoke_code,
+        "karaoke_source": karaoke_source,
+        "language": language,
+        "musical_key": sidecar.get("musical_key"),
         "is_standalone": is_midi_only,
         "midi_file": midi_dest.name,
         "verdict": parsed["verdict"],
@@ -406,12 +543,67 @@ def ingest_midi_karaoke_file(
         "melody_disabled": bool(disable_melody),
         "melody_channel": parsed["melody_channel"],
         "melody_track": parsed["melody_track"],
+        "melody_program": melody_program,
         "melody_channels": melody_channels,
         "melody_tracks": melody_tracks,
         "melody_layers": melody_layers,
+        "muted_channels": resolved_muted_channels,
         "alignment": alignment_info,
         "applied_to_original": applied_to_original,
         "filled_lyrics": filled_lyrics,
+    }
+
+
+def reconcile_song_midi_lyrics(song_dir: Path, *, title_dir: Optional[str] = None) -> dict[str, Any]:
+    """
+    Re-fuse fetched/uploaded lyrics with an attached MIDI file on EITHER MIDI-only or hybrid songs:
+      - MIDI-only: reflows MIDI syllables into fetched natural line breaks (or adopts synced TTML) + uncensors,
+        and updates both lyrics/ and midi/lyrics.ttml immediately.
+      - Hybrid: re-aligns MIDI, upgrades line-only lyrics to word-synced TTML, uncensors, and refreshes midi/lyrics.ttml.
+    """
+    midi_file = find_song_midi_file(song_dir)
+    if midi_file is None:
+        return {"updated": False, "mode": "none"}
+
+    sidecar = read_sidecar(song_dir)
+    midi_meta = sidecar.get("midi_karaoke")
+    midi_meta = dict(midi_meta) if isinstance(midi_meta, dict) else {}
+    melody_off = is_melody_disabled(midi_meta)
+    pref_streams = extract_saved_melody_streams(midi_meta)
+    saved_muted = extract_saved_muted_channels(midi_meta)
+    source_name = str(midi_meta.get("source_filename") or midi_file.name)
+
+    if not song_has_audio(song_dir):
+        parsed = parse_midi_karaoke(
+            midi_file.read_bytes(),
+            filename=source_name,
+            preferred_streams=pref_streams,
+            disable_melody=melody_off,
+        )
+        fusion = reconcile_midi_only_lyrics(song_dir, parsed, title_dir=title_dir or song_dir.name)
+        if fusion.get("updated"):
+            midi_meta["has_lyrics"] = midi_lyrics_path(song_dir).is_file()
+            midi_meta["midi_lyrics_source"] = fusion.get("source") or "fetched_ttml"
+            sidecar["midi_karaoke"] = midi_meta
+            atomic_write_json(song_dir / ".kanta.json", sidecar, indent=None)
+        return {"updated": bool(fusion.get("updated")), "mode": "midi_only", **fusion}
+
+    res = ingest_midi_karaoke_file(
+        midi_file.read_bytes(),
+        source_name,
+        target_song_dir=song_dir,
+        preferred_streams=pref_streams,
+        muted_channels=saved_muted,
+        disable_melody=melody_off,
+        apply_aligned_melody=not melody_locked(song_dir),
+        fill_missing_lyrics=False,
+        prefer_studio_ttml=True,
+    )
+    return {
+        "updated": True,
+        "mode": "hybrid",
+        "midi_lyrics_source": res.get("midi_lyrics_source"),
+        "upgraded_studio": bool(res.get("filled_lyrics")),
     }
 
 
@@ -453,9 +645,9 @@ def _iter_standalone_midi_dirs(midi_root: Path) -> list[tuple[Path, str, str, st
     resolved_root = midi_root.resolve()
 
     if library_db.get_meta(f"scanned_root:{resolved_root}") is not None:
-        records = library_db.list_all_records([str(resolved_root)])
+        rows = library_db.list_index_rows([str(resolved_root)])
         found_db: list[tuple[Path, str, str, str]] = []
-        for rec in records:
+        for rec in rows:
             if not rec.get("is_midi_only"):
                 continue
             p = Path(rec["path"])
@@ -540,12 +732,21 @@ def _promote_dir_into_studio(
 
     melody_off = is_melody_disabled(old_midi_meta)
     pref_streams = extract_saved_melody_streams(old_midi_meta)
+    saved_muted = extract_saved_muted_channels(old_midi_meta)
+    saved_code = _clean_opt_str(old_sidecar.get("karaoke_code") or old_midi_meta.get("karaoke_code"))
+    saved_source = _clean_opt_str(old_sidecar.get("karaoke_source") or old_midi_meta.get("karaoke_source"))
+    saved_language = _clean_opt_str(old_sidecar.get("language") or old_midi_meta.get("language"))
+    saved_filename = _clean_opt_str(old_midi_meta.get("source_filename")) or midi_file.name
 
     result = ingest_midi_karaoke_file(
         midi_bytes,
-        midi_file.name,
+        saved_filename,
         target_song_dir=resolved_studio,
+        karaoke_code_override=saved_code,
+        karaoke_source_override=saved_source,
+        language_override=saved_language,
         preferred_streams=pref_streams,
+        muted_channels=saved_muted,
         disable_melody=melody_off,
         apply_aligned_melody=True,
         fill_missing_lyrics=True,
@@ -586,6 +787,63 @@ def _promote_dir_into_studio(
         "old_key": list(standalone_key),
         "new_key": list(new_key),
     }
+
+
+def find_studio_match_for_midi(
+    artist: str,
+    title: str,
+    *,
+    song_dir: Optional[Path] = None,
+) -> Optional[dict[str, Any]]:
+    """Fast SQLite check to hint when a standalone MIDI song matches an existing studio audio song."""
+    from app.services import library
+
+    clean_artist = (artist or "").strip()
+    clean_title = (title or "").strip()
+    if not clean_title:
+        return None
+
+    matched = library.find_matching_song_dir(
+        clean_artist,
+        clean_title,
+        prefer_audio=True,
+        studio_only=True,
+    )
+    if matched is None:
+        return None
+    target_dir, rec = matched
+    if song_dir is not None and target_dir.resolve() == song_dir.resolve():
+        return None
+    return {
+        "artist": rec["artist"],
+        "album": rec["album"],
+        "title": rec["title"],
+        "display_artist": rec.get("display_artist") or rec["artist"],
+        "display_album": rec.get("display_album") or rec["album"],
+        "display_title": rec.get("display_title") or rec["title"],
+        "cover_url": rec.get("cover_url"),
+        "has_midi_karaoke": bool(rec.get("has_midi_karaoke")),
+    }
+
+
+def promote_specific_standalone_midi(
+    standalone_dir: Path,
+    standalone_key: tuple[str, str, str],
+    studio_song_dir: Path,
+    *,
+    overwrite: bool = False,
+) -> Optional[dict[str, Any]]:
+    """Promote one user-confirmed standalone MIDI song directly into a specific studio audio folder."""
+    from app.services.settings import get_midi_library_dir
+
+    midi_root = get_midi_library_dir()
+    return _promote_dir_into_studio(
+        standalone_dir,
+        standalone_key,
+        studio_song_dir,
+        midi_root,
+        overwrite=overwrite,
+    )
 
 
 def _candidate_standalone_entries_for_song(
@@ -698,7 +956,8 @@ def promote_all_matching_standalone_midi(*, overwrite: bool = False) -> dict[str
     if not standalone_entries:
         return {"promoted": 0, "skipped": 0, "failed": 0, "items": []}
 
-    studio_records = [rec for rec in library.list_songs("") if not rec.get("is_midi_only")]
+    all_rows = library.list_index_rows()
+    studio_records = [rec for rec in all_rows if not rec.get("is_midi_only")]
     if not studio_records:
         return {"promoted": 0, "skipped": len(standalone_entries), "failed": 0, "items": []}
 

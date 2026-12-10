@@ -4,9 +4,9 @@ from __future__ import annotations
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 import json
 import logging
+import os
 import queue
 import re
-import subprocess
 import tempfile
 import threading
 from pathlib import Path
@@ -22,8 +22,10 @@ from app.services.midi_karaoke import (
     parse_midi_karaoke,
     summarize_midi_vocal_range,
 )
-from app.services.paths import ffmpeg_path, subprocess_kwargs
+from app.services.paths import run_ffmpeg
+from app.services.power_guard import background_worker_priority, configure_worker_cpu_threads
 from app.services.separation_runtime import (
+    SeparationYieldException,
     acquire_warm_separator,
     batch_gpu_use,
     mark_separation_active,
@@ -39,7 +41,11 @@ from app.services.settings import (
     resolve_karaoke_split_model,
 )
 from app.services.tagging import AUDIO_SUFFIXES, audio_files, read_display_names, write_tags
-from app.services.vocal_analysis import analyze_and_save_track_metadata, profile_needs_upgrade
+from app.services.vocal_analysis import (
+    analyze_and_save_track_metadata,
+    analyze_and_save_vocal_range,
+    profile_needs_upgrade,
+)
 from app.tasks import (
     TaskCancelledException,
     check_cancellation_and_update,
@@ -215,8 +221,12 @@ def _save_karaoke_split_stems(
     return lead_target, backing_target
 
 
-def upgrade_song_karaoke_stems(song_dir: Path) -> tuple[Path, Path]:
-    """Split a single song's (Vocals) stem into fresh (Lead Vocals) + (Backing Vocals)."""
+def upgrade_song_karaoke_stems(
+    song_dir: Path,
+    *,
+    task_id: Optional[str] = None,
+) -> tuple[Path, Path]:
+    """Split a single song's (Vocals) stem into fresh (Lead Vocals) + (Backing Vocals) and refresh vocal analysis."""
     primary, full, _ = find_vocal_stems(song_dir)
     split_source = full or primary
     if split_source is None or not split_source.is_file():
@@ -227,7 +237,22 @@ def upgrade_song_karaoke_stems(song_dir: Path) -> tuple[Path, Path]:
     karaoke_model = resolve_karaoke_split_model(device, sep_quality)
     is_onnx = karaoke_model.casefold().endswith(".onnx")
 
-    with _single_karaoke_lock, mark_separation_active():
+    if task_id:
+        from app.services.separation_runtime import set_pipeline_telemetry
+
+        set_pipeline_telemetry(
+            task_id,
+            mode="karaoke",
+            separation_quality=sep_quality,
+            device=device,
+            pass_index=1,
+            pass_total=1,
+            stage="loading_model",
+            active_model=karaoke_model,
+        )
+        check_cancellation_and_update(task_id, "Loading lead/backing model...", 10)
+
+    with _single_karaoke_lock, mark_separation_active(task_id=task_id):
         with tempfile.TemporaryDirectory(prefix="kanta-single-kara-") as tmp:
             tmp_dir = Path(tmp)
             sep = acquire_warm_separator(
@@ -235,12 +260,16 @@ def upgrade_song_karaoke_stems(song_dir: Path) -> tuple[Path, Path]:
                 "fast" if is_onnx else sep_quality,
                 karaoke_model,
                 force_fp32=is_onnx,
+                task_id=task_id,
             )
             setattr(sep, "_kanta_model_name", karaoke_model)
             temp_lead, temp_backing = separator_service.separate_lead_backing_temp(
                 split_source,
                 tmp_dir,
                 shared_separator=sep,
+                task_id=task_id,
+                start_pct=15,
+                end_pct=78,
             )
             if (
                 temp_lead is None
@@ -249,7 +278,13 @@ def upgrade_song_karaoke_stems(song_dir: Path) -> tuple[Path, Path]:
                 or not temp_backing.is_file()
             ):
                 raise RuntimeError(f"Could not split lead & backing vocals for {song_dir.name}.")
-            return _save_karaoke_split_stems(
+
+            if task_id:
+                from app.services.separation_runtime import set_pipeline_telemetry
+
+                set_pipeline_telemetry(task_id, stage="encoding_stems")
+                check_cancellation_and_update(task_id, "Encoding lead & backing stems...", 82)
+            lead_target, backing_target = _save_karaoke_split_stems(
                 song_dir,
                 split_source,
                 temp_lead,
@@ -257,14 +292,39 @@ def upgrade_song_karaoke_stems(song_dir: Path) -> tuple[Path, Path]:
                 karaoke_model=karaoke_model,
             )
 
+            # Re-analyze vocal range & FX directly on the clean new (Lead Vocals) stem.
+            if task_id:
+                from app.services.separation_runtime import set_pipeline_telemetry
+
+                set_pipeline_telemetry(task_id, stage="analyzing_vocals")
+                check_cancellation_and_update(task_id, "Analyzing lead vocals & FX...", 92)
+            try:
+                existing_bpm: Optional[float] = None
+                sidecar_path = song_dir / library.SIDECAR_NAME
+                if sidecar_path.is_file():
+                    sidecar_data = json.loads(sidecar_path.read_text(encoding="utf-8"))
+                    if isinstance(sidecar_data, dict) and isinstance(sidecar_data.get("bpm"), (int, float)):
+                        existing_bpm = float(sidecar_data["bpm"])
+                analyze_and_save_vocal_range(
+                    song_dir,
+                    lead_target,
+                    fallback_audio_path=split_source,
+                    backing_audio_path=backing_target,
+                    bpm=existing_bpm,
+                    analysis_source="lead_stem",
+                )
+            except Exception as exc:
+                logger.warning("[BatchAnalysis] Post-upgrade vocal analysis skipped for %s: %s", song_dir.name, exc)
+
+            return lead_target, backing_target
+
 
 def analyze_replaygain(song_dir: Path) -> Dict[str, float]:
     reference = library.reference_audio(song_dir)
     if reference is None:
         raise RuntimeError("Song has no audio file to analyze")
-    result = subprocess.run(
+    result = run_ffmpeg(
         [
-            ffmpeg_path(),
             "-hide_banner",
             "-nostats",
             "-i",
@@ -276,12 +336,13 @@ def analyze_replaygain(song_dir: Path) -> Dict[str, float]:
             "null",
             "-",
         ],
+        low_priority=True,
+        threads=1,
         capture_output=True,
         text=True,
         encoding="utf-8",
         errors="replace",
         check=True,
-        **subprocess_kwargs(),
     )
     summary = result.stderr.rsplit("Summary:", 1)[-1]
     loudness = re.search(r"I:\s*(-?\d+(?:\.\d+)?)\s*LUFS", summary)
@@ -379,7 +440,11 @@ class _KaraokeSplitterPool:
                 continue
 
             try:
-                return self._pool.get_nowait()
+                sep = self._pool.get_nowait()
+                if separator_service.is_separation_active() or is_cancelled():
+                    self.release(sep, destroy=True)
+                    continue
+                return sep
             except queue.Empty:
                 pass
 
@@ -402,13 +467,19 @@ class _KaraokeSplitterPool:
                     tmp_base = Path(self._tmp_root.name)
 
             if should_create and tmp_base is not None:
+                sep = None
                 try:
-                    slot_dir = tmp_base / f"slot-{slot_id}"
-                    return separator_service.create_analysis_karaoke_separator(
-                        slot_dir,
-                        model_name=self._model_name,
-                        separation_quality=self._quality,
-                    )
+                    with batch_gpu_use():
+                        if separator_service.is_separation_active() or is_cancelled():
+                            with self._lock:
+                                self._created = max(0, self._created - 1)
+                            continue
+                        slot_dir = tmp_base / f"slot-{slot_id}"
+                        sep = separator_service.create_analysis_karaoke_separator(
+                            slot_dir,
+                            model_name=self._model_name,
+                            separation_quality=self._quality,
+                        )
                 except Exception as exc:
                     logger.warning(
                         "[BatchAnalysis] Could not initialize karaoke splitter %s (%s); using full vocals.",
@@ -420,8 +491,17 @@ class _KaraokeSplitterPool:
                         self._failed = True
                     return None
 
+                if sep is not None and (separator_service.is_separation_active() or is_cancelled()):
+                    self.release(sep, destroy=True)
+                    continue
+                return sep
+
             try:
-                return self._pool.get(timeout=0.3)
+                sep = self._pool.get(timeout=0.3)
+                if separator_service.is_separation_active() or is_cancelled():
+                    self.release(sep, destroy=True)
+                    continue
+                return sep
             except queue.Empty:
                 continue
 
@@ -466,12 +546,35 @@ def _analyze_one_song(
     is_cancelled: Callable[[], bool],
 ) -> tuple[Path, str, str]:
     """Worker entrypoint for one song. Returns (song_dir, title, outcome['analyzed'|'skipped'|'failed'|'cancelled'])."""
+    configure_worker_cpu_threads()
+    with background_worker_priority():
+        return _analyze_one_song_inner(
+            plan,
+            allow_split=allow_split,
+            kara_pool=kara_pool,
+            is_cancelled=is_cancelled,
+        )
+
+
+def _analyze_one_song_inner(
+    plan: dict[str, Any],
+    *,
+    allow_split: bool,
+    kara_pool: Optional[_KaraokeSplitterPool],
+    is_cancelled: Callable[[], bool],
+) -> tuple[Path, str, str]:
     song_dir: Path = plan["song_dir"]
     title: str = plan["title"]
 
     def _raise_if_cancelled() -> None:
         if is_cancelled():
             raise TaskCancelledException("Batch analysis cancelled.")
+
+    def _raise_if_cancelled_or_yield() -> None:
+        if is_cancelled():
+            raise TaskCancelledException("Batch analysis cancelled.")
+        if separator_service.is_separation_active():
+            raise SeparationYieldException("Yielding GPU to active stem separation.")
 
     if is_cancelled():
         return song_dir, title, "cancelled"
@@ -526,27 +629,37 @@ def _analyze_one_song(
                     temp_lead: Optional[Path] = None
                     temp_backing: Optional[Path] = None
 
-                    for _attempt in range(2):
+                    while not is_cancelled():
                         _raise_if_cancelled()
                         sep = kara_pool.acquire(is_cancelled)
                         if sep is None or is_cancelled():
                             kara_pool.release(sep, destroy=is_cancelled())
                             _raise_if_cancelled()
                             break
+
+                        yielded = False
                         try:
                             with batch_gpu_use():
-                                if not separator_service.is_separation_active() and not is_cancelled():
-                                    temp_lead, temp_backing = separator_service.separate_lead_backing_temp(
-                                        split_source,
-                                        tmp_dir,
-                                        shared_separator=sep,
-                                        cancel_check=_raise_if_cancelled,
-                                    )
+                                _raise_if_cancelled_or_yield()
+                                temp_lead, temp_backing = separator_service.separate_lead_backing_temp(
+                                    split_source,
+                                    tmp_dir,
+                                    shared_separator=sep,
+                                    cancel_check=_raise_if_cancelled_or_yield,
+                                )
+                        except SeparationYieldException:
+                            yielded = True
+                            temp_lead = None
+                            temp_backing = None
                         finally:
-                            kara_pool.release(sep, destroy=is_cancelled())
+                            kara_pool.release(sep, destroy=(is_cancelled() or yielded))
 
-                        if temp_lead is not None or not separator_service.is_separation_active():
-                            break
+                        if yielded:
+                            for child in tmp_dir.iterdir():
+                                if child.is_file():
+                                    child.unlink(missing_ok=True)
+                            continue
+                        break
 
                     _raise_if_cancelled()
 
@@ -569,8 +682,6 @@ def _analyze_one_song(
                         song_changed = True
 
                     if analyze_vocals:
-                        from app.services.vocal_analysis import analyze_and_save_vocal_range
-
                         if saved_lead is not None:
                             analyze_and_save_vocal_range(
                                 song_dir,
@@ -638,6 +749,27 @@ def _filter_target_records(
     ]
 
 
+def _resolve_target_records_fast(target_songs: Optional[list[dict[str, str]]]) -> list[dict[str, Any]]:
+    """Use O(K) SQLite key lookups when targeted songs are provided instead of loading the entire catalog."""
+    if not target_songs:
+        return library.list_songs("")
+    resolved: list[dict[str, Any]] = []
+    seen_paths: set[str] = set()
+    for target in target_songs:
+        rec = library.lookup(
+            str(target.get("artist") or ""),
+            str(target.get("album") or ""),
+            str(target.get("title") or ""),
+        )
+        if rec is None:
+            continue
+        p = str(rec.get("path") or "")
+        if p and p not in seen_paths:
+            seen_paths.add(p)
+            resolved.append(rec)
+    return resolved
+
+
 def run_library_reanalysis(
     task_id: str,
     *,
@@ -648,29 +780,31 @@ def run_library_reanalysis(
     missing_only: bool,
     save_karaoke_stems: bool = False,
     target_songs: Optional[list[dict[str, str]]] = None,
+    skip_vocal_paths: Optional[set[str]] = None,
 ) -> None:
-    """Hardware-aware parallel batch analyzer with MIDI-safe skipping, instant cancel, and 3-stem upgrade."""
+    """Hardware-aware parallel batch analyzer with MIDI-safe skipping, instant cancel/yield, and 3-stem upgrade."""
     task = tasks_db[task_id]
     cancel_event = threading.Event()
     analyzed = skipped = failed = processed = total = 0
     changed_any = False
     allow_split = get_analysis_karaoke_split()
     kara_pool: Optional[_KaraokeSplitterPool] = None
+    skip_vocals = skip_vocal_paths or set()
 
     def _is_cancelled() -> bool:
         return cancel_event.is_set() or bool(task.get("cancel_requested"))
 
     try:
         check_cancellation_and_update(task_id, "Scanning processed songs...", 0)
-        records = _filter_target_records(library.list_songs(""), target_songs)
+        records = _resolve_target_records_fast(target_songs)
         total = len(records)
         task["total"] = total
 
         work_plans: list[dict[str, Any]] = []
         for record in records:
             song_dir = Path(record["path"])
+            resolved_dir = str(song_dir.resolve())
 
-            # Standalone MIDI songs have no audio stems; only fill vocal range from MIDI notes if requested.
             if record.get("is_midi_only"):
                 needs_midi_range = vocal_range and (
                     not missing_only
@@ -694,7 +828,11 @@ def run_library_reanalysis(
                     processed += 1
                 continue
 
-            do_vocals = vocal_range and not (missing_only and not profile_needs_upgrade(song_dir))
+            do_vocals = (
+                vocal_range
+                and resolved_dir not in skip_vocals
+                and not (missing_only and not profile_needs_upgrade(song_dir))
+            )
             do_save_karaoke = save_karaoke_stems and not (
                 missing_only and has_karaoke_vocal_stems(song_dir)
             )
@@ -758,11 +896,15 @@ def run_library_reanalysis(
         is_kara_onnx = karaoke_model.casefold().endswith(".onnx")
 
         budget = batch_analysis_budget(active_device=active_device, is_separating=False)
-        cpu_workers = min(budget["cpu_workers"], len(work_plans))
+        safe_cpu_cap = max(1, (os.cpu_count() or 4) - 2)
+        cpu_workers = min(budget["cpu_workers"], safe_cpu_cap, len(work_plans))
         gpu_workers = budget["gpu_workers"] if is_kara_onnx else 1
-        has_audio_work = any(not p.get("is_midi_only") for p in work_plans)
+        has_gpu_vocal_work = any(
+            not p.get("is_midi_only") and ((p["analyze_vocals"] and allow_split) or p["save_karaoke_stems"])
+            for p in work_plans
+        )
 
-        if has_audio_work and ((vocal_range and allow_split) or save_karaoke_stems):
+        if has_gpu_vocal_work:
             kara_pool = _KaraokeSplitterPool(gpu_workers, karaoke_model, sep_quality)
 
         worker_tag = f"{cpu_workers} workers" if cpu_workers > 1 else "1 worker"

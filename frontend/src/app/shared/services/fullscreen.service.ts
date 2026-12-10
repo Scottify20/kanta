@@ -1,6 +1,8 @@
 import { DOCUMENT } from '@angular/common';
 import { Injectable, NgZone, inject, signal } from '@angular/core';
 
+import { ShortcutsService } from './shortcuts.service';
+
 type TauriWindow = {
   isFullscreen(): Promise<boolean>;
   setFullscreen(fullscreen: boolean): Promise<void>;
@@ -10,6 +12,7 @@ type TauriWindow = {
 export class FullscreenService {
   private readonly document = inject(DOCUMENT);
   private readonly zone = inject(NgZone);
+  private readonly shortcuts = inject(ShortcutsService);
   private readonly isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
   private tauriWindow: TauriWindow | null = null;
   private busy = false;
@@ -19,21 +22,57 @@ export class FullscreenService {
   constructor() {
     const view = this.document.defaultView;
     if (!view) return;
+
     this.zone.runOutsideAngular(() => {
-      this.document.addEventListener('fullscreenchange', () => this.sync());
-      view.addEventListener('resize', () => this.sync());
+      this.document.addEventListener('fullscreenchange', () => void this.sync());
+      this.document.addEventListener('visibilitychange', () => {
+        if (this.document.visibilityState === 'visible') void this.sync();
+      });
+      view.addEventListener('resize', () => void this.sync());
+      view.matchMedia?.('(display-mode: fullscreen)').addEventListener?.('change', () => {
+        void this.sync();
+      });
       this.document.addEventListener('keydown', (event) => this.onShortcut(event));
+
+      // Detect fullscreen state immediately on startup/refresh (plus settle tick for F11 / Tauri).
+      void this.sync();
+      setTimeout(() => void this.sync(), 180);
     });
   }
 
   private onShortcut(event: KeyboardEvent): void {
+    if (
+      event.repeat ||
+      event.defaultPrevented ||
+      this.shortcuts.isRecording() ||
+      this.shortcuts.isBypassed()
+    ) {
+      return;
+    }
+
+    const bareF11 =
+      event.key === 'F11' &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      !event.metaKey &&
+      !event.shiftKey;
+
+    if (bareF11) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      void this.toggle();
+      return;
+    }
+
     const target = event.target as HTMLElement | null;
     const typing =
-      !!target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
-    const plainF =
-      event.key.toLowerCase() === 'f' && !event.ctrlKey && !event.metaKey && !event.altKey && !typing;
-    if ((event.key !== 'F11' && !plainF) || event.repeat) return;
+      !!target &&
+      (target.isContentEditable || Boolean(target.closest('input, textarea, select')));
+    if (typing) return;
+
+    if (!this.shortcuts.matches('toggle-fullscreen', event)) return;
     event.preventDefault();
+    event.stopImmediatePropagation();
     void this.toggle();
   }
 
@@ -64,13 +103,25 @@ export class FullscreenService {
   }
 
   private async set(on: boolean): Promise<void> {
+    if (this.isTauri) {
+      try {
+        const { invoke } = await import('@tauri-apps/api/core');
+        await invoke('set_window_fullscreen', { fullscreen: on });
+        return;
+      } catch {
+        // Fallback to standard Tauri window API if native command is unavailable.
+      }
+    }
+
     const tauri = await this.getTauriWindow();
     if (tauri) {
       await tauri.setFullscreen(on);
     } else if (on) {
       await this.document.documentElement.requestFullscreen();
       try {
-        await (navigator as unknown as { keyboard?: { lock?: (keys: string[]) => Promise<void> } }).keyboard?.lock?.(['Escape']);
+        await (
+          navigator as unknown as { keyboard?: { lock?: (keys: string[]) => Promise<void> } }
+        ).keyboard?.lock?.(['Escape']);
       } catch {}
     } else if (this.document.fullscreenElement) {
       try {
@@ -84,15 +135,20 @@ export class FullscreenService {
     const tauri = await this.getTauriWindow();
     if (tauri) return tauri.isFullscreen();
     const view = this.document.defaultView;
+    if (this.document.fullscreenElement) return true;
+    if (!view) return false;
+    if (view.matchMedia?.('(display-mode: fullscreen)').matches) return true;
     return (
-      !!this.document.fullscreenElement ||
-      (!!view && view.innerHeight === view.screen.height && view.innerWidth === view.screen.width)
+      Math.abs(view.innerHeight - view.screen.height) <= 2 &&
+      Math.abs(view.innerWidth - view.screen.width) <= 2
     );
   }
 
   private async sync(): Promise<void> {
     const next = await this.read();
-    if (next !== this.active()) this.zone.run(() => this.active.set(next));
+    if (next !== this.active()) {
+      this.zone.run(() => this.active.set(next));
+    }
   }
 
   private async getTauriWindow(): Promise<TauriWindow | null> {

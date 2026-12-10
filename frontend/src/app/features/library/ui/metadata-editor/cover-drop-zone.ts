@@ -32,8 +32,8 @@ import {
   songArtist,
   songTitle,
 } from '../../../../shared/services/songs.service';
-import { ToastService } from '../../../../shared/services/toast.service';
 import { sizedImageUrl } from '../../../../shared/util/image-url';
+import { SongEditorTasksService } from './song-editor-tasks.service';
 
 const MAX_COVER_BYTES = 20 * 1024 * 1024;
 
@@ -61,17 +61,19 @@ type CoverCandidateWithDims = CoverCandidate & {
 })
 export class CoverDropZone {
   readonly song = input.required<SongManifest>();
-  readonly changed = output<void>();
+  readonly changed = output<SongManifest | null>();
+  readonly busyChange = output<boolean>();
 
   private readonly songsService = inject(SongsService);
-  private readonly toast = inject(ToastService);
+  private readonly tasks = inject(SongEditorTasksService);
 
-  readonly busy = signal(false);
+  readonly busy = computed(() => this.tasks.isTaskRunning(this.song(), 'cover'));
   readonly over = signal(false);
   readonly error = signal('');
   readonly dimensions = signal<string | null>(null);
+  private readonly coverVersion = signal(0);
 
-  // Online cover search state
+  // Online cover search state (preserved across tab switches)
   readonly queryArtist = signal('');
   readonly queryAlbum = signal('');
   readonly queryTitle = signal('');
@@ -82,12 +84,30 @@ export class CoverDropZone {
   readonly applyingUrl = signal<string | null>(null);
   readonly searchError = signal('');
 
-  readonly coverUrl = computed(() => {
-    const raw = songCover(this.song());
-    return raw ? sizedImageUrl(raw, 512) : null;
+  readonly displayAlbumOrTitle = computed(() => {
+    const s = this.song();
+    const album = songAlbum(s);
+    const low = album.toLowerCase();
+    return low && low !== 'unknown album' && low !== 'midi karaoke' ? album : songTitle(s);
   });
 
-  readonly rawCoverUrl = computed(() => songCover(this.song()));
+  readonly rawCoverUrl = computed(() => {
+    const raw = songCover(this.song());
+    if (!raw) return null;
+    const v = this.coverVersion();
+    if (!v) return raw;
+    return raw.includes('?') ? `${raw}&_v=${v}` : `${raw}?_v=${v}`;
+  });
+
+  readonly coverUrl = computed(() => {
+    const raw = songCover(this.song());
+    if (!raw) return null;
+    const sized = sizedImageUrl(raw, 512);
+    if (!sized) return null;
+    const v = this.coverVersion();
+    if (!v) return sized;
+    return sized.includes('?') ? `${sized}&_v=${v}` : `${sized}?_v=${v}`;
+  });
 
   readonly hasCover = computed(
     () => Boolean(this.song().cover_url || this.song().covers?.length),
@@ -96,6 +116,10 @@ export class CoverDropZone {
   private syncedSongKey = '';
 
   constructor() {
+    effect(() => {
+      this.busyChange.emit(this.busy() || this.searching());
+    });
+
     effect(() => {
       const current = this.song();
       const key = `${current.artist}\u0000${current.album}\u0000${current.title}`;
@@ -116,6 +140,7 @@ export class CoverDropZone {
         this.searchError.set('');
         this.error.set('');
         this.dimensions.set(null);
+        this.coverVersion.set(0);
       });
     });
 
@@ -184,17 +209,14 @@ export class CoverDropZone {
 
   async remove(): Promise<void> {
     if (this.busy() || !this.hasCover()) return;
-    this.busy.set(true);
     this.error.set('');
     try {
-      await firstValueFrom(this.songsService.deleteSongCover(this.song()));
+      const updated = await this.tasks.deleteCover(this.song());
       this.dimensions.set(null);
-      this.changed.emit();
-      this.toast.show('Cover removed.', 'info');
+      this.coverVersion.set(Date.now());
+      this.changed.emit(updated);
     } catch (err) {
       this.error.set(this.extractError(err, 'Could not remove cover.'));
-    } finally {
-      this.busy.set(false);
     }
   }
 
@@ -232,19 +254,21 @@ export class CoverDropZone {
   async applyCandidate(candidate: CoverCandidateWithDims): Promise<void> {
     if (this.busy() || this.applyingUrl()) return;
     this.applyingUrl.set(candidate.url);
-    this.busy.set(true);
     this.searchError.set('');
     this.error.set('');
     try {
-      await firstValueFrom(this.songsService.applySongCover(this.song(), candidate.url));
+      const updated = await this.tasks.applyCoverUrl(
+        this.song(),
+        candidate.url,
+        candidate.source,
+      );
       this.dimensions.set(null);
-      this.changed.emit();
-      this.toast.success(`Cover applied from ${candidate.source}.`);
+      this.coverVersion.set(Date.now());
+      this.changed.emit(updated);
     } catch (err) {
       this.searchError.set(this.extractError(err, 'Could not apply selected cover.'));
     } finally {
       this.applyingUrl.set(null);
-      this.busy.set(false);
     }
   }
 
@@ -259,17 +283,14 @@ export class CoverDropZone {
       return;
     }
 
-    this.busy.set(true);
     this.error.set('');
     try {
-      await firstValueFrom(this.songsService.uploadSongCover(this.song(), file));
+      const updated = await this.tasks.uploadCoverFile(this.song(), file);
       this.dimensions.set(null);
-      this.changed.emit();
-      this.toast.success('Cover updated.');
+      this.coverVersion.set(Date.now());
+      this.changed.emit(updated);
     } catch (err) {
       this.error.set(this.extractError(err, 'Could not upload cover.'));
-    } finally {
-      this.busy.set(false);
     }
   }
 

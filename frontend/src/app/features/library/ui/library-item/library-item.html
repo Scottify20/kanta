@@ -31,49 +31,39 @@
   </div>
 
   <div class="text">
-    <strong class="title">{{ entry().title }}</strong>
+    <strong class="title" [class.is-placeholder]="isPlaceholderTitle()">{{ entry().title }}</strong>
     @if (entry().kind === 'song' && layout() === 'list') {
       <small class="subtitle">
-        <span>{{ entry().artist }}</span>
+        <span [class.is-placeholder]="isPlaceholderArtist()">{{ entry().artist }}</span>
         @if (showAlbum() && entry().album) {
-          <span class="inline-album"> · {{ entry().album }}</span>
+          <span class="inline-album" [class.is-placeholder]="isPlaceholderAlbum()">
+            · {{ entry().album }}
+          </span>
         }
       </small>
     } @else {
-      <small class="subtitle">{{ entry().subtitle }}</small>
+      <small class="subtitle" [class.is-placeholder]="isPlaceholderSubtitle()">
+        {{ entry().subtitle }}
+      </small>
     }
   </div>
 
   @if (entry().kind === 'song' && layout() === 'list') {
     @if (showAlbum()) {
-      <span class="col-album" [attr.title]="entry().album">{{ entry().album }}</span>
+      <span
+        class="col-album"
+        [class.is-placeholder]="isPlaceholderAlbum()"
+        [attr.title]="entry().album"
+      >
+        {{ entry().album }}
+      </span>
     }
 
     <div class="col-badges">
-      @if (isMidiOnly()) {
-        <span class="lyrics-chip midi-only" appTooltip="Playable MIDI Karaoke track">MIDI</span>
-      } @else if (isHybridMidi()) {
-        <span
-          class="lyrics-chip midi-hybrid"
-          appTooltip="Includes both Original Audio and Karaoke MIDI"
-        >
-          MIDI+
+      @for (chip of chips(); track chip.id) {
+        <span [class]="'kanta-chip tone-' + chip.tone" [appTooltip]="chip.tooltip">
+          {{ chip.label }}
         </span>
-      }
-      @if (lyricsLevel(); as level) {
-        @if (level !== 'none') {
-          <span class="lyrics-chip" [class]="'level-' + level">
-            {{ level === 'word' ? 'Word' : 'Line' }}
-          </span>
-        } @else if (progress() === null) {
-          <span class="lyrics-chip level-none">No lyrics</span>
-        }
-      }
-      @if (isDuet()) {
-        <span class="lyrics-chip duet">Duet</span>
-      }
-      @if (vocalFitLabel(); as fit) {
-        <span class="fit-pill" [class]="'fit-' + vocalFit()?.status">{{ fit }}</span>
       }
     </div>
 

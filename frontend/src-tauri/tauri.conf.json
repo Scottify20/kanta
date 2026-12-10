@@ -1,6 +1,6 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
-  "productName": "kanta",
+  "productName": "Kanta",
   "version": "0.1.0",
   "identifier": "com.scottify20.kanta",
   "build": {
@@ -10,19 +10,7 @@
     "beforeBuildCommand": "npm run build"
   },
   "app": {
-    "windows": [
-      {
-        "title": "Kanta",
-        "width": 1280,
-        "height": 800,
-        "resizable": true,
-        "fullscreen": false,
-        "minWidth": 900,
-        "minHeight": 600,
-        "dragDropEnabled": false,
-        "additionalBrowserArgs": "--disable-features=WASAPIRawAudioCapture"
-      }
-    ],
+    "windows": [],
     "security": {
       "csp": null
     }
@@ -30,6 +18,11 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "publisher": "Scottify20",
+    "category": "Music",
+    "shortDescription": "Local-first karaoke & vocal practice suite",
+    "longDescription": "Kanta is a local-first karaoke and vocal practice suite featuring AI stem separation, word-synced lyrics, low-latency vocal monitoring, and intelligent key matching.",
+    "copyright": "Copyright © 2026 Scottify20",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

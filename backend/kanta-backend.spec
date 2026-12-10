@@ -1,7 +1,7 @@
 # PyInstaller spec for the Kanta backend sidecar.
 #
 #   cd backend
-#   pyinstaller kanta-backend.spec --noconfirm
+#   pyinstaller kanta-backend.spec --noconfirm --clean
 #
 # Environment flags (normally set by frontend/scripts/kanta.mjs):
 #   KANTA_ONEFILE=1        single executable (default: 0 one-folder for fast CUDA startup)
@@ -11,9 +11,15 @@
 import importlib.util
 import os
 import sys
+import tempfile
 from pathlib import Path
 
-from PyInstaller.utils.hooks import collect_all, collect_submodules
+from PyInstaller.utils.hooks import (
+    collect_all,
+    collect_data_files,
+    collect_dynamic_libs,
+    collect_submodules,
+)
 
 ROOT = Path(SPECPATH)
 ONEFILE = os.environ.get("KANTA_ONEFILE") == "1"
@@ -26,6 +32,91 @@ print(
     f"cuda={'on (' + CUDA_TARGET + ')' if CUDA else 'off'} | strip={STRIP}"
 )
 
+# Guard against building a hybrid CPU/CUDA binary that bloats the exe and crashes `import torch`.
+import onnxruntime as _ort
+import torch as _torch
+
+_installed_cuda = getattr(_torch.version, "cuda", None)
+if CUDA and not _installed_cuda:
+    raise RuntimeError(
+        f"KANTA_CUDA=1 requested, but active venv has CPU-only torch {_torch.__version__}. "
+        "Run `npm run setup:cuda` first."
+    )
+if not CUDA and _installed_cuda:
+    raise RuntimeError(
+        f"KANTA_CUDA=0 (CPU build) requested, but active venv has CUDA torch {_torch.__version__} "
+        f"(CUDA {_installed_cuda}). Leaving CUDA torch in a CPU build bloats the exe by ~400 MB "
+        "and crashes `import torch` when CUDA DLLs are stripped. Run `npm run setup:cpu` first."
+    )
+_ort_providers = _ort.get_available_providers()
+if not CUDA and "CUDAExecutionProvider" in _ort_providers:
+    raise RuntimeError(
+        f"KANTA_CUDA=0 (CPU build) requested, but active venv has onnxruntime-gpu ({_ort_providers}). "
+        "Run `npm run setup:cpu` first."
+    )
+
+# Runtime hook executed by PyInstaller before run_server.py starts:
+# 1. Registers all frozen DLL directories with Windows LoadLibrary (`os.add_dll_directory`).
+# 2. If `KANTA_DEBUG_TORCH=1` is set in the environment, prints the exact first `import torch`
+#    result or full traceback to stderr so startup `try/except` blocks cannot mask it.
+RTHOOK_SOURCE = r'''
+import os
+import sys
+import traceback
+from pathlib import Path
+
+_meipass = getattr(sys, "_MEIPASS", None)
+if _meipass:
+    _base = Path(_meipass)
+    _dll_dirs = [
+        _base,
+        _base / "torch" / "lib",
+        _base / "onnxruntime" / "capi",
+    ]
+    _nvidia = _base / "nvidia"
+    if _nvidia.is_dir():
+        for _sub in list(_nvidia.rglob("bin")) + list(_nvidia.rglob("lib")):
+            if _sub.is_dir():
+                _dll_dirs.append(_sub)
+
+    _seen = set()
+    _path_entries = []
+    for _d in _dll_dirs:
+        if _d.is_dir():
+            _s = str(_d)
+            if _s not in _seen:
+                _seen.add(_s)
+                _path_entries.append(_s)
+                if hasattr(os, "add_dll_directory"):
+                    try:
+                        os.add_dll_directory(_s)
+                    except OSError:
+                        pass
+    if _path_entries:
+        os.environ["PATH"] = (
+            os.pathsep.join(_path_entries) + os.pathsep + os.environ.get("PATH", "")
+        )
+
+if os.environ.get("KANTA_DEBUG_TORCH") == "1":
+    print(f"[kanta-rthook] _MEIPASS={_meipass}", file=sys.stderr, flush=True)
+    try:
+        import torch
+
+        print(
+            f"[kanta-rthook] torch={torch.__version__} cuda={torch.version.cuda} "
+            f"avail={torch.cuda.is_available()}",
+            file=sys.stderr,
+            flush=True,
+        )
+    except Exception:
+        print("[kanta-rthook] FIRST `import torch` FAILED:", file=sys.stderr, flush=True)
+        traceback.print_exc()
+        sys.stderr.flush()
+'''
+
+rthook_file = Path(tempfile.gettempdir()) / "pyi_rth_kanta_torch.py"
+rthook_file.write_text(RTHOOK_SOURCE, encoding="utf-8")
+
 EXCLUDES = [
     "tkinter",
     "matplotlib",
@@ -37,10 +128,14 @@ EXCLUDES = [
     "tensorboard",
     "torch.utils.tensorboard",
     "caffe2",
-    "torch.testing._internal",
     "pandas.tests",
     "numpy.tests",
     "scipy.tests",
+    "sklearn.tests",
+    "numba.tests",
+    "Cython",
+    "pip",
+    "wheel",
 ]
 if not CUDA:
     EXCLUDES += ["nvidia", "triton"]
@@ -53,6 +148,9 @@ DROP_BINARIES = (
         "libonnxruntime_providers_tensorrt",
         "onnxruntime_providers_cuda",
         "onnxruntime_providers_tensorrt",
+        "torch_cuda",
+        "c10_cuda",
+        "caffe2_nvrtc",
         "libcudart",
         "libcudnn",
         "libcublas",
@@ -62,6 +160,7 @@ DROP_BINARIES = (
         "libcusolver",
         "libnvjitlink",
         "libnvrtc",
+        "libcupti",
         "cudart64_",
         "cudnn",
         "cublas",
@@ -71,6 +170,7 @@ DROP_BINARIES = (
         "cusolver",
         "nvjitlink",
         "nvrtc",
+        "cupti",
     )
 )
 
@@ -84,11 +184,14 @@ REQUIRED_PACKAGES = (
     "mutagen",
     "PIL",
 )
-OPTIONAL_PACKAGES = (
-    ("aifc", "sunau") if sys.version_info >= (3, 13) else ()
-)
+OPTIONAL_PACKAGES = ("aifc", "sunau") if sys.version_info >= (3, 13) else ()
 
 datas, binaries, hiddenimports = [], [], []
+
+# Explicitly collect torch DLLs and package data so PyTorch 2.15's torch/lib is always complete.
+binaries += collect_dynamic_libs("torch")
+datas += collect_data_files("torch")
+
 for package in REQUIRED_PACKAGES:
     try:
         pkg_datas, pkg_binaries, pkg_hidden = collect_all(package)
@@ -110,29 +213,34 @@ for package in OPTIONAL_PACKAGES:
         print(f"[kanta-backend.spec] warning: optional package '{package}' skipped: {exc}")
 
 if CUDA:
-    # Walk the PEP 420 `nvidia` namespace package directly so CUDA 12/13 & cuDNN 9 libs
-    # are collected reliably on both Windows (.dll) and Linux (.so*) for portable runs.
+    # Flatten PEP 420 `nvidia` runtime libraries directly into `.` (_internal/),
+    # skipping any DLL filename already collected from torch/lib to avoid duplicate/mismatched copies.
+    collected_nvidia = 0
+    seen_names: set[str] = {
+        Path(src).name.lower() if sys.platform == "win32" else Path(src).name
+        for src, _ in binaries
+    }
     try:
         import nvidia  # type: ignore[import-not-found]
 
         lib_patterns = ("*.dll",) if sys.platform == "win32" else ("*.so", "*.so.*")
-        seen_nvidia: set[tuple[str, str]] = set()
         for ns_root in getattr(nvidia, "__path__", []):
             base = Path(ns_root)
             if not base.is_dir():
                 continue
             for pattern in lib_patterns:
-                for lib_file in base.rglob(pattern):
+                for lib_file in sorted(base.rglob(pattern)):
                     if not lib_file.is_file():
                         continue
-                    rel_dir = str(Path("nvidia") / lib_file.parent.relative_to(base))
-                    pair = (str(lib_file), rel_dir)
-                    if pair not in seen_nvidia:
-                        seen_nvidia.add(pair)
-                        binaries.append(pair)
-        print(f"[kanta-backend.spec] collected {len(seen_nvidia)} NVIDIA runtime libraries")
+                    key = lib_file.name.lower() if sys.platform == "win32" else lib_file.name
+                    if key in seen_names:
+                        continue
+                    seen_names.add(key)
+                    binaries.append((str(lib_file), "."))
+                    collected_nvidia += 1
     except Exception as exc:
-        print(f"[kanta-backend.spec] warning: could not scan nvidia namespace package: {exc}")
+        print(f"[kanta-backend.spec] info: nvidia namespace scan skipped ({exc}); relying on torch/lib")
+    print(f"[kanta-backend.spec] collected {collected_nvidia} NVIDIA namespace runtime libraries")
 
 hiddenimports += collect_submodules("uvicorn") + collect_submodules("app")
 hiddenimports += [
@@ -163,13 +271,15 @@ a = Analysis(
     binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,
+    runtime_hooks=[str(rthook_file)],
     excludes=EXCLUDES,
+    module_collection_mode={"torch": "pyz+py"},
 )
 
 a.datas = [
     d
     for d in a.datas
-    if not any(m in d[0].replace("\\", "/") for m in ("/tests/", "/test/", "/testing/_internal/"))
+    if not any(m in d[0].replace("\\", "/") for m in ("/tests/", "/testing/_internal/"))
 ]
 if DROP_BINARIES:
     a.binaries = [
@@ -177,6 +287,18 @@ if DROP_BINARIES:
         for b in a.binaries
         if not b[0].lower().replace("\\", "/").split("/")[-1].startswith(DROP_BINARIES)
     ]
+
+sized_bins = []
+for dest, src, *_ in a.binaries:
+    try:
+        sized_bins.append((Path(src).stat().st_size, dest))
+    except OSError:
+        pass
+sized_bins.sort(reverse=True)
+total_bin_mb = sum(sz for sz, _ in sized_bins) / (1024 * 1024)
+print(f"[kanta-backend.spec] total binaries: {total_bin_mb:.1f} MB uncompressed ({len(a.binaries)} files)")
+for sz, dest in sized_bins[:12]:
+    print(f"  {sz / (1024 * 1024):7.1f} MB  {dest}")
 
 pyz = PYZ(a.pure)
 

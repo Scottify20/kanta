@@ -1,16 +1,18 @@
 <div
+  #cardEl
   class="frosted-card"
   [class.header-mode]="headerMode()"
   [class.is-closing]="isClosing()"
   role="dialog"
+  [attr.tabindex]="headerMode() ? null : -1"
   [attr.aria-modal]="!headerMode()"
 >
   @if (!headerMode()) {
     <header class="dialog-header">
       <div class="header-top-row">
-        <span class="dialog-category">{{ isDuet() ? 'Duet lineup' : 'Who’s singing?' }}</span>
+        <span class="dialog-category">{{ dialogTitle() }}</span>
         @if (batchTotal() > 1) {
-          <span class="batch-progress-tag" [attr.title]="batchRemaining() + ' remaining'">
+          <span class="batch-progress-tag">
             Song {{ batchIndex() }} of {{ batchTotal() }}
           </span>
         }
@@ -29,13 +31,22 @@
 
         <div class="track-meta">
           <h2 class="track-name">{{ song().display_title || song().title }}</h2>
-          <span class="track-artist">{{ song().display_artist || song().artist }}</span>
+          <div class="track-sub-row">
+            <span class="track-artist">{{ song().display_artist || song().artist }}</span>
+            @if (songMetaChips().length) {
+              <span class="track-meta-pills">
+                @for (chip of songMetaChips(); track chip) {
+                  <span class="meta-pill">{{ chip }}</span>
+                }
+              </span>
+            }
+          </div>
         </div>
       </div>
     </header>
   } @else {
     <div class="popover-header">
-      <span class="dialog-category">{{ isDuet() ? 'Duet lineup' : 'Current singer' }}</span>
+      <span class="dialog-category">{{ dialogTitle() }}</span>
       @if (isDuet()) {
         <button
           type="button"
@@ -58,7 +69,9 @@
   <div class="dialog-body">
     @if (isDuet() && !headerMode()) {
       <div class="duet-toolbar">
-        <span class="toolbar-hint">Pick singers for each vocal part</span>
+        <span class="toolbar-hint">
+          {{ duetParts().hasDistinctRanges ? 'Matched to each part’s vocal range' : 'Pick singers for each vocal part' }}
+        </span>
         <button
           type="button"
           class="swap-pill-btn"
@@ -77,38 +90,45 @@
     }
 
     <!-- Part 1 (Lead) / Solo Singer -->
+    @let p1Info = duetParts().v1;
     <div class="singer-slot" [class.highlighted]="highlightedPart() === 'primary'">
       <div class="slot-title-row">
         <span class="slot-label">
-          {{ isDuet() ? 'Part 1 · Lead' : 'Singer' }}
+          <span>{{ isDuet() ? 'Part 1 · Lead' : 'Singer' }}</span>
+          @if (isDuet() && p1Info.roleLabel) {
+            <em class="part-role-tag" [class]="'role-' + (p1Info.role ?? 'neutral')">
+              {{ p1Info.roleLabel }}
+            </em>
+          }
           @if (highlightedPart() === 'primary') {
             <em class="auto-fit-tag">Auto-fit</em>
           }
         </span>
-        @if (primarySinger(); as s) {
+        @if (isDuet() && p1Info.noteSpan) {
+          <small class="slot-current-note">{{ p1Info.noteSpan }}</small>
+        } @else if (primarySinger(); as s) {
           <small class="slot-current-note">{{ rangeLabel(s) }}</small>
         }
       </div>
 
       <div class="singer-chips">
-        @if (!headerMode()) {
-          <button
-            type="button"
-            class="singer-chip"
-            [class.selected]="primarySingerId() === null"
-            (click)="selectSinger(null, 'primary')"
-          >
-            <i class="chip-avatar unassigned">–</i>
-            <span class="chip-name">Anyone</span>
-            <span class="chip-check-slot" aria-hidden="true">
-              <span class="chip-check-inner">
-                <svg class="chip-check" lucideCheck [size]="15"></svg>
-              </span>
+        <button
+          type="button"
+          class="singer-chip"
+          [class.selected]="primarySingerId() === null"
+          (click)="selectSinger(null, 'primary')"
+        >
+          <i class="chip-avatar unassigned">–</i>
+          <span class="chip-name">Anyone</span>
+          <span class="chip-check-slot" aria-hidden="true">
+            <span class="chip-check-inner">
+              <svg class="chip-check" lucideCheck [size]="15"></svg>
             </span>
-          </button>
-        }
+          </span>
+        </button>
 
         @for (singer of party.roster(); track singer.id) {
+          @let fit = primaryFitById().get(singer.id);
           <button
             type="button"
             class="singer-chip"
@@ -116,8 +136,20 @@
             [style.--singer-color]="singer.accentColor"
             (click)="selectSinger(singer.id, 'primary')"
           >
-            <i class="chip-avatar" [style.background]="singer.accentColor">{{ singerInitial(singer) }}</i>
+            <i class="chip-avatar" [style.background]="singer.accentColor">
+              @if (singer.avatar) {
+                <img [src]="singer.avatar" alt="" />
+              } @else {
+                {{ singerInitial(singer) }}
+              }
+            </i>
             <span class="chip-name">{{ singer.name }}</span>
+            @if (fit) {
+              <span class="chip-fit" [class]="'fit-' + fit.status" aria-hidden="true">
+                <i class="fit-dot"></i>
+                <span>{{ fit.label }}</span>
+              </span>
+            }
             <span class="chip-check-slot" aria-hidden="true">
               <span class="chip-check-inner">
                 <svg class="chip-check" lucideCheck [size]="15"></svg>
@@ -130,38 +162,45 @@
 
     <!-- Part 2 (Partner) -->
     @if (isDuet()) {
+      @let p2Info = duetParts().v2;
       <div class="singer-slot" [class.highlighted]="highlightedPart() === 'secondary'">
         <div class="slot-title-row">
           <span class="slot-label">
-            Part 2 · Partner
+            <span>Part 2 · Partner</span>
+            @if (p2Info.roleLabel) {
+              <em class="part-role-tag" [class]="'role-' + (p2Info.role ?? 'neutral')">
+                {{ p2Info.roleLabel }}
+              </em>
+            }
             @if (highlightedPart() === 'secondary') {
               <em class="auto-fit-tag">Auto-fit</em>
             }
           </span>
-          @if (secondarySinger(); as s) {
+          @if (p2Info.noteSpan) {
+            <small class="slot-current-note">{{ p2Info.noteSpan }}</small>
+          } @else if (secondarySinger(); as s) {
             <small class="slot-current-note">{{ rangeLabel(s) }}</small>
           }
         </div>
 
         <div class="singer-chips">
-          @if (!headerMode()) {
-            <button
-              type="button"
-              class="singer-chip"
-              [class.selected]="secondarySingerId() === null"
-              (click)="selectSinger(null, 'secondary')"
-            >
-              <i class="chip-avatar unassigned">–</i>
-              <span class="chip-name">Sing solo</span>
-              <span class="chip-check-slot" aria-hidden="true">
-                <span class="chip-check-inner">
-                  <svg class="chip-check" lucideCheck [size]="15"></svg>
-                </span>
+          <button
+            type="button"
+            class="singer-chip"
+            [class.selected]="secondarySingerId() === null"
+            (click)="selectSinger(null, 'secondary')"
+          >
+            <i class="chip-avatar unassigned">–</i>
+            <span class="chip-name">Sing solo</span>
+            <span class="chip-check-slot" aria-hidden="true">
+              <span class="chip-check-inner">
+                <svg class="chip-check" lucideCheck [size]="15"></svg>
               </span>
-            </button>
-          }
+            </span>
+          </button>
 
           @for (singer of party.roster(); track singer.id) {
+            @let fit = secondaryFitById().get(singer.id);
             <button
               type="button"
               class="singer-chip"
@@ -169,8 +208,20 @@
               [style.--singer-color]="singer.accentColor"
               (click)="selectSinger(singer.id, 'secondary')"
             >
-              <i class="chip-avatar" [style.background]="singer.accentColor">{{ singerInitial(singer) }}</i>
+              <i class="chip-avatar" [style.background]="singer.accentColor">
+                @if (singer.avatar) {
+                  <img [src]="singer.avatar" alt="" />
+                } @else {
+                  {{ singerInitial(singer) }}
+                }
+              </i>
               <span class="chip-name">{{ singer.name }}</span>
+              @if (fit) {
+                <span class="chip-fit" [class]="'fit-' + fit.status" aria-hidden="true">
+                  <i class="fit-dot"></i>
+                  <span>{{ fit.label }}</span>
+                </span>
+              }
               <span class="chip-check-slot" aria-hidden="true">
                 <span class="chip-check-inner">
                   <svg class="chip-check" lucideCheck [size]="15"></svg>
@@ -179,6 +230,17 @@
             </button>
           }
         </div>
+      </div>
+    }
+
+    <!-- Compact Key & Fit Preview (Solo or Balanced Duet) -->
+    @if (keyFitPreview(); as preview) {
+      <div class="fit-preview-strip" [class]="'tone-' + preview.tone" role="status">
+        <span class="fit-preview-left">
+          <i class="fit-dot" aria-hidden="true"></i>
+          <strong>{{ preview.headline }}</strong>
+        </span>
+        <span class="fit-preview-detail">{{ preview.detail }}</span>
       </div>
     }
 
@@ -198,7 +260,11 @@
           <svg class="conflict-chevron" [class.rotated]="conflictExpanded()" lucideChevronDown [size]="16"></svg>
         </button>
 
-        <div class="conflict-collapse" [attr.aria-hidden]="!conflictExpanded()">
+        <div
+          class="conflict-collapse"
+          [attr.aria-hidden]="!conflictExpanded()"
+          [attr.inert]="!conflictExpanded() ? '' : null"
+        >
           <div class="conflict-collapse-inner">
             <p class="conflict-hint">Choose whose vocal range sets the key for this duet.</p>
             <div class="conflict-choices">
@@ -263,13 +329,17 @@
 
   @if (!headerMode()) {
     <footer class="dialog-footer">
+      <button type="button" class="btn-secondary" (click)="cancel()">Cancel</button>
       <button type="button" class="btn-primary" (click)="confirm()">
         @if (batchRemaining() > 0) {
           <span>Next song</span>
           <svg lucideChevronRight [size]="17"></svg>
+        } @else if (isEditMode()) {
+          <svg lucideCheck [size]="17"></svg>
+          <span>Save</span>
         } @else {
           <svg lucideCheck [size]="17"></svg>
-          <span>Done</span>
+          <span>Add</span>
         }
       </button>
     </footer>

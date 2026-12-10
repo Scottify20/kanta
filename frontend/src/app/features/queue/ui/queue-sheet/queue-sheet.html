@@ -36,7 +36,7 @@
       class="visually-hidden"
       type="file"
       multiple
-      accept=".aac,.aif,.aiff,.alac,.flac,.m4a,.m4b,.mp3,.mp4,.oga,.ogg,.opus,.wav,.wave,.webm,.wma,.mid,.midi,.kar,.rmi,.lrc,.ttml"
+      accept=".aac,.aif,.aiff,.alac,.flac,.m4a,.m4b,.mp3,.mp4,.oga,.ogg,.opus,.wav,.wave,.webm,.wma,.mid,.midi,.kar,.rmi,.lrc,.ttml,.zip,.rar,.7z,.tar,.tgz,.tbz2,.txz,.gz,.bz2,.xz"
       tabindex="-1"
       aria-hidden="true"
       (change)="onFilesChosen(fileInput)"
@@ -128,9 +128,15 @@
           <div class="queue-header-actions">
             <label
               class="round-robin-toggle"
-              appTooltip="Rotate singers automatically"
+              [class.is-active]="party.roundRobinEnabled()"
+              [appTooltip]="
+                party.roundRobinEnabled()
+                  ? 'Turns on · Interleaves singers by party order'
+                  : 'Turns off · Rotate singers automatically'
+              "
               aria-label="Rotate singers automatically"
             >
+              <svg class="rr-icon" lucideRefreshCw [size]="13" aria-hidden="true"></svg>
               <span class="rr-label">Turns</span>
               <input
                 class="switch rr-switch"
@@ -172,7 +178,7 @@
               } @else if (processingActiveCount() > 0) {
                 {{ processingActiveCount() }} {{ processingActiveCount() === 1 ? 'track' : 'tracks' }} active
               } @else {
-                Drop audio, MIDI/KAR, or folders
+                Drop audio, MIDI/KAR, archives, or folders
               }
             </span>
           </div>
@@ -190,8 +196,8 @@
             <button
               class="icon-button"
               type="button"
-              appTooltip="Add audio, MIDI/KAR & lyrics files"
-              aria-label="Browse audio, MIDI/KAR, and lyrics files"
+              appTooltip="Add audio, MIDI/KAR, archives (.zip/.rar/.7z) & lyrics"
+              aria-label="Browse audio, MIDI/KAR, archives, and lyrics files"
               (click)="browseFiles('processing')"
             >
               <svg lucideFilePlus [size]="16"></svg>

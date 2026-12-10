@@ -8,6 +8,7 @@ import {
   inject,
   output,
   signal,
+  untracked,
   viewChild,
 } from '@angular/core';
 import { LucideCamera, LucideMic, LucidePlus, LucideUserPlus, LucideX } from '@lucide/angular';
@@ -21,6 +22,7 @@ import {
   PartySessionService,
   ProfileVoiceType,
   UserProfile,
+  VocalCharacter,
 } from '../../../../../shared/services/party-session.service';
 import { PopupStateService } from '../../../../../shared/services/popup-state.service';
 import { ToastService } from '../../../../../shared/services/toast.service';
@@ -32,6 +34,29 @@ import {
   singerInitial,
   voicePresetRange,
 } from '../party-singer-form.util';
+
+const VOICE_CHARACTER_OPTIONS: readonly { value: VocalCharacter; label: string; tip: string }[] = [
+  {
+    value: 'auto',
+    label: 'Auto',
+    tip: 'Infer vocal tone automatically from calibrated range & voice type',
+  },
+  {
+    value: 'male',
+    label: 'Male',
+    tip: 'Warmer, deeper vocal character for lead & backing timbre matching',
+  },
+  {
+    value: 'neutral',
+    label: 'Neutral',
+    tip: 'Balanced mid vocal character',
+  },
+  {
+    value: 'female',
+    label: 'Female',
+    tip: 'Brighter, lighter vocal character for lead & backing timbre matching',
+  },
+];
 
 @Component({
   selector: 'app-party-add-singer',
@@ -60,12 +85,14 @@ export class PartyAddSinger {
   private readonly scrollHost = viewChild<ElementRef<HTMLElement>>('scrollHost');
 
   readonly guestName = signal('');
-  readonly guestColor = signal('#4a8f8c');
+  readonly guestColor = signal<string>(this.pickNextUnusedColor());
   readonly guestVoice = signal<ProfileVoiceType>('Uncalibrated');
+  readonly guestVoiceCharacter = signal<VocalCharacter>('auto');
   readonly guestAvatar = signal<string | null>(null);
   readonly guestColorPresets = PROFILE_COLOR_PRESETS;
   readonly guestCalibratedRange = signal<CalibratedRange | null>(null);
   readonly voiceDropdownOptions = VOICE_DROPDOWN_OPTIONS;
+  readonly voiceCharacterOptions = VOICE_CHARACTER_OPTIONS;
   readonly singerInitial = singerInitial;
   readonly headerStuck = signal(false);
   readonly footerStuck = signal(false);
@@ -91,22 +118,37 @@ export class PartyAddSinger {
         return;
       }
 
-      const sync = (): void => this.updateStickyState(el);
-      const observer =
-        typeof ResizeObserver !== 'undefined'
-          ? new ResizeObserver(() => this.ngZone.run(sync))
-          : null;
-
-      this.ngZone.runOutsideAngular(() => {
-        observer?.observe(el);
-        for (const child of Array.from(el.children)) {
-          observer?.observe(child);
+      const syncOutside = (): void => {
+        const canScroll = el.scrollHeight - el.clientHeight > 2;
+        const topStuck = canScroll && el.scrollTop > 2;
+        const bottomStuck = canScroll && el.scrollTop + el.clientHeight < el.scrollHeight - 2;
+        if (
+          topStuck === untracked(() => this.headerStuck()) &&
+          bottomStuck === untracked(() => this.footerStuck())
+        ) {
+          return;
         }
+        this.ngZone.run(() => {
+          this.headerStuck.set(topStuck);
+          this.footerStuck.set(bottomStuck);
+        });
+      };
+
+      let observer: ResizeObserver | null = null;
+      let frame: number | null = null;
+      this.ngZone.runOutsideAngular(() => {
+        if (typeof ResizeObserver !== 'undefined') {
+          observer = new ResizeObserver(syncOutside);
+          observer.observe(el);
+          for (const child of Array.from(el.children)) {
+            observer.observe(child);
+          }
+        }
+        frame = requestAnimationFrame(syncOutside);
       });
 
-      const frame = requestAnimationFrame(sync);
       onCleanup(() => {
-        cancelAnimationFrame(frame);
+        if (frame !== null) cancelAnimationFrame(frame);
         observer?.disconnect();
       });
     });
@@ -118,7 +160,21 @@ export class PartyAddSinger {
 
   addSavedProfile(profileId: string): void {
     try {
-      this.party.addSavedProfile(profileId);
+      const added = this.party.addSavedProfile(profileId);
+      this.toast.notify({
+        slotKey: `singer:${added.id}`,
+        kind: 'success',
+        compact: true,
+        message: `${added.name} joined`,
+        avatar: {
+          name: added.name,
+          initials: singerInitial(added),
+          imageUrl: added.avatar,
+          accentColor: added.accentColor,
+          badge: 'added',
+        },
+        durationMs: 2600,
+      });
     } catch {
       this.toast.error('Could not add singer to the session.');
     }
@@ -127,18 +183,35 @@ export class PartyAddSinger {
   addGuest(): void {
     if (!this.canAddGuest()) return;
     try {
-      this.party.quickAddGuest(
+      const guest = this.party.quickAddGuest(
         this.guestName().trim(),
         this.guestVoice(),
         this.guestColor(),
         this.guestAvatar(),
         this.guestCalibratedRange(),
+        this.guestVoiceCharacter(),
       );
       this.guestName.set('');
       this.guestVoice.set('Uncalibrated');
+      this.guestVoiceCharacter.set('auto');
       this.guestAvatar.set(null);
       this.guestCalibratedRange.set(null);
+      this.guestColor.set(this.pickNextUnusedColor());
       this.popups.close('player', 'party-roster-add');
+      this.toast.notify({
+        slotKey: `singer:${guest.id}`,
+        kind: 'success',
+        compact: true,
+        message: `${guest.name} joined`,
+        avatar: {
+          name: guest.name,
+          initials: singerInitial(guest),
+          imageUrl: guest.avatar,
+          accentColor: guest.accentColor,
+          badge: 'added',
+        },
+        durationMs: 2600,
+      });
     } catch {
       this.toast.error('Could not add guest.');
     }
@@ -155,6 +228,10 @@ export class PartyAddSinger {
   setGuestVoice(voice: ProfileVoiceType): void {
     this.guestVoice.set(voice);
     this.guestCalibratedRange.set(voicePresetRange(voice));
+  }
+
+  setGuestVoiceCharacter(character: VocalCharacter): void {
+    this.guestVoiceCharacter.set(character);
   }
 
   removeGuestPhoto(inputEl: HTMLInputElement): void {
@@ -181,6 +258,7 @@ export class PartyAddSinger {
       initials: computeInitials(this.guestName(), 'G'),
       accentColor: this.guestColor(),
       voiceType: this.guestVoice(),
+      voiceCharacter: this.guestVoiceCharacter(),
       minHz: null,
       maxHz: null,
       minNote: null,
@@ -202,6 +280,14 @@ export class PartyAddSinger {
       tessituraMinHz: calibrated.tessituraMinHz,
       tessituraMaxHz: calibrated.tessituraMaxHz,
     });
+  }
+
+  private pickNextUnusedColor(): string {
+    const used = new Set(this.party.roster().map((p) => p.accentColor.toLowerCase()));
+    return (
+      PROFILE_COLOR_PRESETS.find((c) => !used.has(c.toLowerCase())) ??
+      PROFILE_COLOR_PRESETS[this.party.roster().length % PROFILE_COLOR_PRESETS.length]
+    );
   }
 
   private updateStickyState(el: HTMLElement): void {

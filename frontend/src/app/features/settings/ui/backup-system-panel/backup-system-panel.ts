@@ -9,6 +9,7 @@ import {
   signal,
 } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
+import { SetupService } from '../../../../shared/services/setup.service';
 import {
   LucideCheck,
   LucideCircleAlert,
@@ -17,6 +18,7 @@ import {
   LucideTerminal,
   LucideUpload,
   LucideX,
+  LucideSparkles
 } from '@lucide/angular';
 import { InfoTip } from '../../../../shared/components/info-tip/info-tip';
 import { ModalShell } from '../../../../shared/components/modal-shell/modal-shell';
@@ -85,6 +87,7 @@ const BACKUP_CATEGORIES: readonly CategoryDescriptor[] = [
     LucideTerminal,
     LucideUpload,
     LucideX,
+    LucideSparkles
   ],
   templateUrl: './backup-system-panel.html',
   styleUrl: './backup-system-panel.scss',
@@ -97,6 +100,8 @@ export class BackupSystemPanel {
 
   private readonly settingsService = inject(SettingsService);
   private readonly toast = inject(ToastService);
+
+  protected readonly setup = inject(SetupService);
 
   readonly categories = BACKUP_CATEGORIES;
 

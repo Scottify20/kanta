@@ -28,6 +28,7 @@ from app.services.paths import (
     seed_bundled_models,
     subprocess_kwargs,
 )
+from app.services.power_guard import configure_worker_cpu_threads
 from app.services.settings import (
     get_inference_device,
     get_model_dir,
@@ -39,6 +40,11 @@ from app.tasks import TaskCancelledException, check_cancellation_and_update, tas
 logger = logging.getLogger(__name__)
 
 LONG_TRACK_CHUNK_SECONDS = 600
+
+
+class SeparationYieldException(Exception):
+    """Raised mid-chunk inside background batch GPU work to yield VRAM immediately to Queue separation."""
+
 
 # Coordination gate: pauses background batch jobs and flushes their CUDA VRAM before separation loads.
 _sep_state_lock = threading.Lock()
@@ -114,11 +120,11 @@ def batch_gpu_use():
 
 
 def _quiesce_batch_gpu(task_id: Optional[str] = None, timeout_seconds: float = 120.0) -> None:
-    """Wait for any in-flight Batch Analysis GPU call to finish/abort, then release its GPU sessions."""
+    """Wait for any in-flight Batch Analysis GPU call to yield/finish, then release its GPU sessions."""
     if not _batch_gpu_idle_event.is_set():
-        logger.info("[Separator] Waiting for active batch analysis GPU pass to finish before loading model...")
+        logger.info("[Separator] Waiting for active batch analysis GPU pass to yield before loading model...")
         deadline = time.monotonic() + timeout_seconds
-        while not _batch_gpu_idle_event.wait(timeout=0.3):
+        while not _batch_gpu_idle_event.wait(timeout=0.25):
             if task_id:
                 set_pipeline_telemetry(task_id, stage="loading_model")
                 check_cancellation_and_update(
@@ -222,7 +228,7 @@ def rmtree_safe(target: Path) -> None:
 
 
 class TaskProgressTqdm(tqdm.tqdm):
-    """Thread-local tqdm hook supporting live queue progress and instant batch cancellation."""
+    """Thread-local tqdm hook supporting live queue progress and instant batch cancellation/yielding."""
 
     _tls = threading.local()
 
@@ -393,7 +399,7 @@ def separator_input_path(input_path: Path, temp_dir: Path) -> Path:
             check=True,
             capture_output=True,
             text=True,
-            **subprocess_kwargs(),
+            **subprocess_kwargs(low_priority=True),
         )
         streams = json.loads(probe.stdout).get("streams", [])
     except (OSError, subprocess.CalledProcessError, json.JSONDecodeError) as exc:
@@ -531,9 +537,11 @@ def create_separator(
     mdxc_overlap_override: Optional[int] = None,
     mdx_overlap_override: Optional[float] = None,
 ) -> "Separator":
+    configure_environment()
     from audio_separator.separator import Separator
 
-    configure_environment()
+    # Cap PyTorch CPU threads right after torch is guaranteed to be imported.
+    configure_worker_cpu_threads()
     _patch_librosa_compat()
     temp_dir.mkdir(parents=True, exist_ok=True)
     seed_bundled_models(get_model_dir())
@@ -707,11 +715,6 @@ def create_analysis_karaoke_separator(
     model_name: Optional[str] = None,
     separation_quality: Optional[str] = None,
 ) -> "Separator":
-    """
-    Create a reusable Lead/Backing vocal splitter honoring the user's configured Karaoke model
-    and separation quality (Mel-Band RoFormer Karaoke in native_fp16 on Balanced/Studio CUDA/MPS,
-    or UVR_MDXNET_KARA_2.onnx with 0.5 overlap on Fast/DirectML/CPU).
-    """
     quality = separation_quality or get_separation_quality()
     resolved_model = model_name or resolve_karaoke_split_model(separation_quality=quality)
     is_onnx = resolved_model.casefold().endswith(".onnx")
@@ -764,7 +767,7 @@ def separate_lead_backing_temp(
             exclude=backing,
         )
         return lead, backing
-    except TaskCancelledException:
+    except (TaskCancelledException, SeparationYieldException):
         raise
     except Exception as exc:
         logger.warning(

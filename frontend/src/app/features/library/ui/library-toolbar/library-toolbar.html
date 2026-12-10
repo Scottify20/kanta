@@ -1,4 +1,4 @@
-<div class="toolbar-primary">
+<div #toolbarPrimaryEl class="toolbar-primary" [class.is-compact]="compact()">
   <div #tabsEl class="tabs" role="tablist" aria-label="Catalog sections">
     @if (indicatorWidth() > 0) {
       <span
@@ -25,7 +25,7 @@
     }
   </div>
 
-  <div class="controls">
+  <div #controlsEl class="controls">
     @if (tab() === 'playlists' && showNewPlaylist()) {
       <button class="action-pill primary" type="button" (click)="createPlaylist.emit()">
         <svg lucidePlus [size]="18" aria-hidden="true"></svg>
@@ -48,13 +48,16 @@
               class="control-pill fit-trigger"
               type="button"
               [class.active]="!!fitSinger()"
+              [class.is-icon-only]="compact() && !fitSinger()"
+              [appTooltip]="compact() ? (fitSinger() ? 'Voice fit: ' + fitSinger()!.name : 'Voice fit') : ''"
+              [attr.aria-label]="fitSinger() ? 'Voice fit: ' + fitSinger()!.name : 'Voice fit'"
             >
               @if (fitSinger(); as singer) {
                 <i class="singer-dot" [style.background]="singer.accentColor">{{ singer.initials }}</i>
                 <span class="pill-value">{{ singer.name }}</span>
               } @else {
                 <svg class="pill-icon" lucideMic [size]="17" aria-hidden="true"></svg>
-                <span class="pill-value">Voice fit</span>
+                <span class="pill-value fit-idle-label">Voice fit</span>
               }
               <svg class="chevron" lucideChevronDown [size]="16" aria-hidden="true"></svg>
             </button>
@@ -101,6 +104,77 @@
         </div>
       }
 
+      @if (showLanguageFilter()) {
+        <div class="pill-group" [class.is-active]="languageFilter() !== 'all'">
+          <app-popup-panel
+            popupId="library-language-filter"
+            group="library-toolbar"
+            placement="below"
+            [closeOnContentClick]="true"
+            label="Language filter"
+          >
+            <button
+              popup-trigger
+              class="control-pill"
+              type="button"
+              [appTooltip]="compact() ? 'Language: ' + languageFilterLabel() : ''"
+              [attr.aria-label]="'Language: ' + languageFilterLabel()"
+            >
+              <svg class="pill-icon" lucideLanguages [size]="16" aria-hidden="true"></svg>
+              <span class="pill-label">Language</span>
+              <span class="pill-value">{{ languageFilterLabel() }}</span>
+              <svg class="chevron" lucideChevronDown [size]="16" aria-hidden="true"></svg>
+            </button>
+
+            <div popup-content class="menu-list language-menu-list" role="menu">
+              <div class="menu-section-header">
+                <strong>Language</strong>
+                <small>Combine with Voice fit, Source, or Lyrics</small>
+              </div>
+              <button
+                type="button"
+                role="menuitemradio"
+                [attr.aria-checked]="languageFilter() === 'all'"
+                [class.active]="languageFilter() === 'all'"
+                (click)="selectLanguageFilter('all')"
+              >
+                <span class="menu-item-label">All languages</span>
+                @if (languageFilter() === 'all') {
+                  <svg class="menu-check" lucideCheck [size]="16" aria-hidden="true"></svg>
+                }
+              </button>
+              @for (item of languages(); track item.language) {
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  [attr.aria-checked]="languageFilter() === item.language"
+                  [class.active]="languageFilter() === item.language"
+                  (click)="selectLanguageFilter(item.language)"
+                >
+                  <span class="menu-item-label">{{ item.language }}</span>
+                  <span class="menu-count-badge">{{ item.count.toLocaleString() }}</span>
+                  @if (languageFilter() === item.language) {
+                    <svg class="menu-check" lucideCheck [size]="16" aria-hidden="true"></svg>
+                  }
+                </button>
+              }
+            </div>
+          </app-popup-panel>
+
+          @if (languageFilter() !== 'all') {
+            <button
+              type="button"
+              class="pill-clear"
+              appTooltip="Clear language filter"
+              aria-label="Clear language filter"
+              (click)="clearLanguageFilter($event)"
+            >
+              <svg lucideX [size]="15" aria-hidden="true"></svg>
+            </button>
+          }
+        </div>
+      }
+
       <div class="pill-group" [class.is-active]="sourceFilter() !== 'all'">
         <app-popup-panel
           popupId="library-source-filter"
@@ -109,7 +183,13 @@
           [closeOnContentClick]="true"
           label="Source filter"
         >
-          <button popup-trigger class="control-pill" type="button">
+          <button
+            popup-trigger
+            class="control-pill"
+            type="button"
+            [appTooltip]="compact() ? 'Source: ' + sourceFilterLabel() : ''"
+            [attr.aria-label]="'Source: ' + sourceFilterLabel()"
+          >
             <svg class="pill-icon" lucideMusic [size]="16" aria-hidden="true"></svg>
             <span class="pill-label">Source</span>
             <span class="pill-value">{{ sourceFilterLabel() }}</span>
@@ -161,7 +241,13 @@
           [closeOnContentClick]="true"
           label="Lyrics filter"
         >
-          <button popup-trigger class="control-pill" type="button">
+          <button
+            popup-trigger
+            class="control-pill"
+            type="button"
+            [appTooltip]="compact() ? 'Lyrics: ' + filterLabel() : ''"
+            [attr.aria-label]="'Lyrics: ' + filterLabel()"
+          >
             <svg class="pill-icon" lucideCaptions [size]="17" aria-hidden="true"></svg>
             <span class="pill-label">Lyrics</span>
             <span class="pill-value">{{ filterLabel() }}</span>
@@ -213,7 +299,13 @@
       [closeOnContentClick]="true"
       label="Sort order"
     >
-      <button popup-trigger class="control-pill" type="button">
+      <button
+        popup-trigger
+        class="control-pill"
+        type="button"
+        [appTooltip]="compact() ? 'Sort: ' + sortLabel() : ''"
+        [attr.aria-label]="'Sort: ' + sortLabel()"
+      >
         <svg class="pill-icon" lucideArrowUpDown [size]="16" aria-hidden="true"></svg>
         <span class="pill-label">Sort</span>
         <span class="pill-value">{{ sortLabel() }}</span>

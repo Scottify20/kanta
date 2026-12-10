@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import re
 import threading
-from typing import Optional
+from typing import Any, Iterator, Optional
 import xml.etree.ElementTree as ET
 
 from app.services.fsutil import replace_with_retry
@@ -181,7 +181,6 @@ def classify_ttml_content(content: str) -> str:
     real_lines, distinct_lines, span_s, word_spans, multi_word_lines, varied_word_lines = (
         _inspect_ttml_timing(root)
     )
-    # Reject degenerate files where every timestamp is stuck at 0.000s.
     if distinct_lines < 2 or span_s < 2.0:
         return "none"
 
@@ -363,6 +362,21 @@ def _ttml_lines_to_lrc(content: str) -> Optional[str]:
     return "\n".join(lines) if lines else None
 
 
+def _count_content_lines(content: str, fmt: str) -> int:
+    if fmt == "ttml":
+        try:
+            root = ET.fromstring(content)
+            return _inspect_ttml_timing(root)[0]
+        except ET.ParseError:
+            return 0
+    count = 0
+    for m in _LRC_LINE_RE.finditer(content):
+        txt = m.group(4).strip()
+        if txt and not _INSTRUMENTAL_STUB_RE.match(txt):
+            count += 1
+    return count
+
+
 def consolidate_best_lyrics(
     lyrics_dir: Path,
     save_filename: str,
@@ -394,7 +408,6 @@ def consolidate_best_lyrics(
     if best_score[0] == 0 or best_content is None:
         return None
 
-    # Store word-level TTML as .ttml; store line-only TTML as .lrc when cleanly convertible.
     target_suffix = best_suffix
     target_content = best_content
     if best_suffix == ".ttml" and best_score[0] < 3:
@@ -597,7 +610,6 @@ def _search_tiered(
                     }
 
     if force_lrc:
-        # Prefer native LRC providers first, then fall back to converting word-level providers to LRC.
         for tier in (line_tier, word_tier):
             for start in range(0, len(tier), MAX_PARALLEL_PROVIDERS):
                 _run_batch(tier[start : start + MAX_PARALLEL_PROVIDERS])
@@ -697,3 +709,118 @@ def find_lyrics_candidate(
         force_lrc=(mode == "lrc"),
         bypass_miss_cache=True,
     )
+
+
+def iter_all_lyrics_candidates(
+    raw_artist: str,
+    raw_album: str,
+    raw_title: str,
+    duration: Optional[float],
+    mode: str = "auto",
+    cancel_event: Optional[threading.Event] = None,
+) -> Iterator[dict[str, Any]]:
+    """Stream results from all enabled lyrics providers immediately as each provider resolves."""
+    duration_seconds = max(1, round(duration or 1))
+    query_title = remove_title_annotations(raw_title)
+    providers = enabled_providers()
+    if mode == "ttml":
+        providers = [p for p in providers if p.word_level]
+
+    total = len(providers)
+    yield {"type": "start", "total": total}
+    if not providers:
+        yield {"type": "done", "completed": 0, "total": 0}
+        return
+
+    force_lrc = mode == "lrc"
+    need_word_only = mode == "ttml"
+    completed = 0
+
+    pool = ThreadPoolExecutor(max_workers=min(8, total))
+    futures = {
+        pool.submit(
+            run_provider,
+            provider,
+            raw_artist,
+            raw_album,
+            query_title,
+            duration_seconds,
+            provider_keys(provider),
+            bypass_miss_cache=True,
+        ): (idx, provider)
+        for idx, provider in enumerate(providers)
+    }
+
+    try:
+        for future in as_completed(futures):
+            if cancel_event is not None and cancel_event.is_set():
+                break
+            rank, provider = futures[future]
+            completed += 1
+            try:
+                payload = future.result()
+            except Exception:
+                payload = None
+
+            scored = (
+                _score_candidate(
+                    payload.get("ttml"),
+                    payload.get("lrc"),
+                    rank,
+                    force_lrc=force_lrc,
+                )
+                if payload
+                else None
+            )
+
+            if scored is not None:
+                score, level, fmt, content = scored
+                if not (need_word_only and level != "word"):
+                    is_duet = fmt == "ttml" and _ttml_has_duet_agents(content)
+                    line_count = _count_content_lines(content, fmt)
+                    yield {
+                        "type": "candidate",
+                        "completed": completed,
+                        "total": total,
+                        "provider": provider.label,
+                        "score": list(score),
+                        "candidate": {
+                            "provider_id": provider.id,
+                            "provider": provider.label,
+                            "level": level,
+                            "format": fmt,
+                            "is_duet": is_duet,
+                            "line_count": line_count,
+                            "content": content,
+                        },
+                    }
+                    continue
+
+            yield {
+                "type": "progress",
+                "completed": completed,
+                "total": total,
+                "provider": provider.label,
+            }
+    finally:
+        for f in futures:
+            f.cancel()
+        pool.shutdown(wait=False, cancel_futures=True)
+
+    yield {"type": "done", "completed": completed, "total": total}
+
+
+def find_all_lyrics_candidates(
+    raw_artist: str,
+    raw_album: str,
+    raw_title: str,
+    duration: Optional[float],
+    mode: str = "auto",
+) -> list[dict[str, Any]]:
+    """Query ALL enabled lyrics providers concurrently for manual single-song comparison."""
+    ranked: list[tuple[tuple[int, ...], dict[str, Any]]] = []
+    for evt in iter_all_lyrics_candidates(raw_artist, raw_album, raw_title, duration, mode):
+        if evt.get("type") == "candidate":
+            ranked.append((tuple(evt["score"]), evt["candidate"]))
+    ranked.sort(key=lambda pair: pair[0], reverse=True)
+    return [item for _, item in ranked]

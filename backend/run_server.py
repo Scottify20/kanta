@@ -13,7 +13,7 @@ from __future__ import annotations
 import argparse
 import errno
 import logging
-from logging.handlers import RotatingFileHandler
+import logging.config
 import multiprocessing
 import os
 import socket
@@ -23,75 +23,61 @@ import time
 from pathlib import Path
 from typing import Any
 
-# High-frequency polling/streaming endpoints hidden from console access logs unless --verbose-access.
-_QUIET_ACCESS_PATHS = (
-    "/api/queue/stream",
-    "/api/queue",
-    "/api/status/",
-    "/api/batch/active",
-    "/api/setup/status",
-    "/api/logs",
-    "/health",
-)
+# Keep Windows DLL directory handles alive for the lifetime of the process.
+_DLL_DIR_HANDLES: list[Any] = []
 
 
-def _use_color() -> bool:
-    if os.environ.get("NO_COLOR"):
-        return False
-    if os.environ.get("FORCE_COLOR"):
-        return True
-    return bool(getattr(sys.stdout, "isatty", lambda: False)())
+def _configure_frozen_dll_paths() -> None:
+    """Register PyInstaller bundle DLL directories before torch or onnxruntime loads."""
+    meipass = getattr(sys, "_MEIPASS", None)
+    if not meipass:
+        return
 
+    base = Path(meipass)
+    candidates: list[Path] = [
+        base,
+        base / "torch" / "lib",
+        base / "onnxruntime" / "capi",
+    ]
+    nvidia_dir = base / "nvidia"
+    if nvidia_dir.is_dir():
+        candidates.extend(sorted(nvidia_dir.rglob("bin")))
+        candidates.extend(sorted(nvidia_dir.rglob("lib")))
 
-class _ConsoleFormatter(logging.Formatter):
-    _LEVEL_COLORS = {
-        logging.DEBUG: "\x1b[90m",
-        logging.INFO: "\x1b[36m",
-        logging.WARNING: "\x1b[33m",
-        logging.ERROR: "\x1b[31m",
-        logging.CRITICAL: "\x1b[1;31m",
-    }
-    _RESET = "\x1b[0m"
-    _DIM = "\x1b[90m"
+    seen: set[str] = set()
+    added: list[str] = []
+    for folder in candidates:
+        if not folder.is_dir():
+            continue
+        text = str(folder)
+        key = text.lower() if sys.platform == "win32" else text
+        if key in seen:
+            continue
+        seen.add(key)
+        added.append(text)
+        if hasattr(os, "add_dll_directory"):
+            try:
+                _DLL_DIR_HANDLES.append(os.add_dll_directory(text))
+            except OSError:
+                pass
 
-    def __init__(self, use_color: bool) -> None:
-        super().__init__(datefmt="%H:%M:%S")
-        self._color = use_color
-
-    def format(self, record: logging.LogRecord) -> str:
-        ts = self.formatTime(record, self.datefmt)
-        level = record.levelname[:5].ljust(5)
-        name = record.name
-        if name.startswith("app.services."):
-            name = name[len("app.services.") :]
-        elif name.startswith("app.routes."):
-            name = name[len("app.routes.") :]
-        elif name.startswith("audio_separator."):
-            name = "audio-sep"
-        msg = record.getMessage()
-        if record.exc_info:
-            msg = f"{msg}\n{self.formatException(record.exc_info)}"
-        if not self._color:
-            return f"{ts} {level} [{name}] {msg}"
-        col = self._LEVEL_COLORS.get(record.levelno, "")
-        return f"{self._DIM}{ts}{self._RESET} {col}{level}{self._RESET} {self._DIM}[{name}]{self._RESET} {msg}"
-
-
-class _QuietAccessFilter(logging.Filter):
-    def filter(self, record: logging.LogRecord) -> bool:
-        args = record.args
-        if isinstance(args, tuple) and len(args) >= 5:
-            path = str(args[2])
-            status_str = str(args[4])
-            status = int(status_str) if status_str.isdigit() else 200
-            if status < 400 and any(path.startswith(prefix) for prefix in _QUIET_ACCESS_PATHS):
-                return False
-        return True
+    if added:
+        existing_path = os.environ.get("PATH", "")
+        os.environ["PATH"] = os.pathsep.join(added) + (
+            os.pathsep + existing_path if existing_path else ""
+        )
 
 
 def _ensure_streams() -> None:
     """Windowed/frozen builds can start with stdout/stderr unset, which breaks logging."""
     if sys.stdout is not None and sys.stderr is not None:
+        for stream in (sys.stdout, sys.stderr):
+            reconfigure = getattr(stream, "reconfigure", None)
+            if callable(reconfigure):
+                try:
+                    reconfigure(line_buffering=True)
+                except (OSError, ValueError, TypeError):
+                    pass
         return
     from app.services.paths import get_data_dir
 
@@ -110,40 +96,65 @@ def _configure_logging(*, verbose_access: bool = False) -> dict[str, Any]:
 
     log_dir = get_data_dir() / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
-    file_handler = RotatingFileHandler(
-        log_dir / "kanta.log", maxBytes=2_000_000, backupCount=3, encoding="utf-8"
-    )
-    file_handler.setFormatter(
-        logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
-    )
+    log_file = str(log_dir / "kanta.log")
 
-    console_handler = logging.StreamHandler(sys.stdout)
-    console_handler.setFormatter(_ConsoleFormatter(_use_color()))
+    # Self-contained dictConfig so uvicorn's spawned --reload child on Windows inherits
+    # colored console formatting and quiet polling filters identically.
+    access_filters = [] if verbose_access else ["quiet_access"]
 
-    root = logging.getLogger()
-    root.setLevel(logging.INFO)
-    root.handlers.clear()
-    root.addHandler(console_handler)
-    root.addHandler(file_handler)
-
-    access_logger = logging.getLogger("uvicorn.access")
-    access_logger.handlers.clear()
-    access_logger.propagate = True
-    if not verbose_access:
-        access_logger.addFilter(_QuietAccessFilter())
-
-    for noisy in ("httpx", "httpcore"):
-        logging.getLogger(noisy).setLevel(logging.WARNING)
-
-    return {
+    config: dict[str, Any] = {
         "version": 1,
         "disable_existing_loggers": False,
+        "filters": {
+            "quiet_access": {
+                "()": "app.services.log_buffer.QuietAccessFilter",
+            },
+        },
+        "formatters": {
+            "console": {
+                "()": "app.services.log_buffer.ConsoleFormatter",
+            },
+            "file": {
+                "format": "%(asctime)s %(levelname)s %(name)s: %(message)s",
+            },
+        },
+        "handlers": {
+            "console": {
+                "class": "logging.StreamHandler",
+                "stream": "ext://sys.stdout",
+                "formatter": "console",
+                "level": "INFO",
+            },
+            "file": {
+                "class": "logging.handlers.RotatingFileHandler",
+                "filename": log_file,
+                "maxBytes": 2_000_000,
+                "backupCount": 3,
+                "encoding": "utf-8",
+                "formatter": "file",
+                "level": "INFO",
+            },
+        },
+        "root": {
+            "level": "INFO",
+            "handlers": ["console", "file"],
+        },
         "loggers": {
-            "uvicorn": {"level": "INFO", "propagate": True, "handlers": []},
+            "uvicorn": {"level": "DEBUG", "propagate": True, "handlers": []},
             "uvicorn.error": {"level": "INFO", "propagate": True, "handlers": []},
-            "uvicorn.access": {"level": "INFO", "propagate": True, "handlers": []},
+            "uvicorn.access": {
+                "level": "INFO",
+                "propagate": True,
+                "handlers": [],
+                "filters": access_filters,
+            },
+            "httpx": {"level": "WARNING", "propagate": True, "handlers": []},
+            "httpcore": {"level": "WARNING", "propagate": True, "handlers": []},
         },
     }
+
+    logging.config.dictConfig(config)
+    return config
 
 
 def _pid_alive(pid: int) -> bool:
@@ -199,8 +210,27 @@ def _bind_desktop_socket(host: str, port: int) -> socket.socket:
         return bind(0)
 
 
+def _preimport_frozen_torch() -> None:
+    """Initialize PyTorch once on the main thread before onnxruntime or FastAPI worker threads."""
+    if not getattr(sys, "frozen", False):
+        return
+    from app.services.hardware import get_torch_import_error, import_torch_safe
+
+    torch_mod = import_torch_safe()
+    if torch_mod is not None:
+        logging.info(
+            "PyTorch ready: %s (CUDA build: %s, CUDA available: %s)",
+            getattr(torch_mod, "__version__", "unknown"),
+            getattr(getattr(torch_mod, "version", None), "cuda", None) or "none",
+            bool(torch_mod.cuda.is_available()),
+        )
+    else:
+        logging.error("PyTorch failed to initialize at startup: %s", get_torch_import_error())
+
+
 def main() -> None:
     multiprocessing.freeze_support()  # must run before anything spawns workers when frozen
+    _configure_frozen_dll_paths()
 
     parser = argparse.ArgumentParser(description="Kanta backend server")
     parser.add_argument("--host", default=os.environ.get("KANTA_HOST", "127.0.0.1"))
@@ -219,6 +249,7 @@ def main() -> None:
         sys.path.insert(0, str(backend_root))
     os.environ.setdefault("PYTHONUTF8", "1")
 
+    reload_mode = bool(args.reload and not getattr(sys, "frozen", False))
     _ensure_streams()
     log_config = _configure_logging(verbose_access=args.verbose_access)
 
@@ -226,9 +257,11 @@ def main() -> None:
     if parent_pid.isdigit():
         _watch_parent(int(parent_pid))
 
+    _preimport_frozen_torch()
+
     import uvicorn
 
-    if args.reload and not getattr(sys, "frozen", False):
+    if reload_mode:
         uvicorn.run(
             "app.main:app",
             host=args.host,

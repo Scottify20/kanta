@@ -311,7 +311,8 @@ em {
   border-radius: 0.88rem;
   color: #fff;
   background: rgba(32, 38, 48, 0.92);
-  backdrop-filter: blur(24px) saturate(170%);
+  backdrop-filter: var(--glass-blur-override, blur(18px) saturate(160%));
+  -webkit-backdrop-filter: var(--glass-blur-override, blur(18px) saturate(160%));
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.28),
     0 18px 40px rgba(0, 0, 0, 0.5);

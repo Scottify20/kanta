@@ -14,6 +14,7 @@ from app.services import assets, library
 from app.services.lyrics import lyrics_file_quality_score
 from app.services.paths import DATA_DIR
 from app.services.fsutil import atomic_write_json
+from app.services.power_guard import keep_system_awake, run_in_heavy_executor
 from app.services.settings import get_output_mode
 from app.services.separator import (
     flush_separator_cache,
@@ -78,6 +79,7 @@ class QueueManager:
         self._worker_task: Optional[asyncio.Task[None]] = None
         self._stopping = False
         self._subscribers: set[asyncio.Event] = set()
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._save_handle: Optional[asyncio.TimerHandle] = None
         self._save_dirty = False
 
@@ -94,8 +96,21 @@ class QueueManager:
         for event in self._subscribers:
             event.set()
 
+    def notify(self) -> None:
+        """Wake SSE queue subscribers immediately (safe from both event-loop and worker threads)."""
+        try:
+            running = asyncio.get_running_loop()
+            if self._loop is None or running is self._loop:
+                self._notify()
+                return
+        except RuntimeError:
+            pass
+        if self._loop is not None and not self._loop.is_closed():
+            self._loop.call_soon_threadsafe(self._notify)
+
     async def start(self) -> None:
         async with self._lock:
+            self._loop = asyncio.get_running_loop()
             if self._worker_task and not self._worker_task.done():
                 return
             self._restore_state()
@@ -156,9 +171,10 @@ class QueueManager:
                 None,
             )
             if duplicate is not None:
-                if duplicate.status in {"pending", "paused"}:
+                if duplicate.status in {"pending", "paused"} and item.source_type == "uploaded":
                     self._upgrade_queued_lyrics_sidecar(duplicate, item)
-                self._delete_input(item)
+                if item.source_type == "uploaded":
+                    self._delete_input(item)
                 return duplicate
             item.position = self._next_position(item.priority)
             self.queue.append(item)
@@ -170,6 +186,39 @@ class QueueManager:
             self._save_state()
             self._wake_event.set()
             return None
+
+    async def add_karaoke_upgrade_item(
+        self,
+        *,
+        task_id: str,
+        song_dir: Path,
+        artist: str,
+        album: str,
+        title: str,
+        raw_artist: str,
+        raw_album: str,
+        raw_title: str,
+        duration_seconds: Optional[float] = None,
+    ) -> Optional[QueueItem]:
+        """Enqueue a 2-stem -> 3-stem (Lead + Backing) upgrade into the visible Processing Queue."""
+        item = QueueItem(
+            task_id=task_id,
+            file_path=str(song_dir.resolve()),
+            raw_title=raw_title,
+            raw_artist=raw_artist,
+            raw_album=raw_album,
+            title=title,
+            artist=artist,
+            album=album,
+            priority=QueuePriority.PROCESSING_ONLY,
+            status="pending",
+            progress=0,
+            step="Queued for 3-stem split",
+            output_dir=str(song_dir.resolve()),
+            source_type="karaoke_upgrade",
+            duration_seconds=duration_seconds,
+        )
+        return await self.add_item(item)
 
     async def add_karaoke_item(
         self,
@@ -280,16 +329,22 @@ class QueueManager:
 
             if item.status == "processing":
                 tasks_db[task_id]["cancel_requested"] = True
+                tasks_db[task_id]["pause_requested"] = False
                 tasks_db[task_id]["status"] = "cancelling"
                 tasks_db[task_id]["step"] = "Cancellation requested..."
+                set_task_paused(task_id, False)
+                self._notify()
                 return item
 
             item.status = "cancelled"
             item.step = "Cancelled by user."
             tasks_db[task_id].update({"status": item.status, "step": item.step})
             clear_task_control(task_id)
-            if item.source_type != "processed":
+            if item.source_type == "uploaded":
                 self._delete_input(item)
+                self.karaoke_queue = [
+                    k for k in self.karaoke_queue if k.task_id != task_id
+                ]
             self._release_pause_if_idle()
             self._save_state()
             return item
@@ -303,6 +358,7 @@ class QueueManager:
                 return
 
             retained: List[QueueItem] = []
+            cancelled_ids: set[str] = set()
             for item in self.queue:
                 if priority is not None and item.priority != priority:
                     retained.append(item)
@@ -310,23 +366,32 @@ class QueueManager:
                 if item.status not in {"pending", "processing", "paused", "cancelling"}:
                     retained.append(item)
                     continue
-                if item.status == "processing":
+                if item.status in {"processing", "cancelling"}:
                     tasks_db[item.task_id]["cancel_requested"] = True
+                    tasks_db[item.task_id]["pause_requested"] = False
                     tasks_db[item.task_id]["status"] = "cancelling"
+                    tasks_db[item.task_id]["step"] = "Cancellation requested..."
+                    set_task_paused(item.task_id, False)
                     retained.append(item)
                     continue
                 item.status = "cancelled"
                 item.step = "Cancelled by user."
+                cancelled_ids.add(item.task_id)
                 tasks_db[item.task_id].update(
                     {"status": item.status, "step": item.step}
                 )
                 clear_task_control(item.task_id)
-                if item.source_type != "processed":
+                if item.source_type == "uploaded":
                     self._delete_input(item)
             self.queue = retained
+            if cancelled_ids:
+                self.karaoke_queue = [
+                    k
+                    for k in self.karaoke_queue
+                    if k.task_id not in cancelled_ids or k.source_type != "uploaded"
+                ]
             self._release_pause_if_idle()
             self._save_state()
-            self._wake_event.set()
             self._notify()
 
     async def remove_karaoke_item(self, task_id: str) -> None:
@@ -468,9 +533,13 @@ class QueueManager:
             }
 
     async def run_exclusive(self, pipeline: Any, input_path: Path, task_id: str) -> Path:
-        """Run any separation pipeline while holding the single GPU-job lock."""
+        """Run any separation pipeline on the isolated low-priority worker pool with wake guard."""
+        def _exec() -> Path:
+            with keep_system_awake():
+                return pipeline(input_path, task_id)
+
         async with self._pipeline_lock:
-            return await asyncio.to_thread(pipeline, input_path, task_id)
+            return await run_in_heavy_executor(_exec)
 
     async def _worker_loop(self) -> None:
         while True:
@@ -498,11 +567,12 @@ class QueueManager:
 
                 async with self._lock:
                     self.current_task = None
+                    self._release_pause_if_idle()
                     self._notify()
 
             # Processing queue is now idle: free warm GPU model weights.
             if not self._stopping and not self.processing_paused:
-                await asyncio.to_thread(flush_separator_cache)
+                await run_in_heavy_executor(flush_separator_cache)
 
     @staticmethod
     def _select_pipeline():
@@ -520,11 +590,22 @@ class QueueManager:
             return run_karaoke_3stem_pipeline
         return run_basic_pipeline
 
+    @staticmethod
+    def _run_karaoke_upgrade_pipeline(song_dir: Path, task_id: str) -> Path:
+        from app.services.batch_analysis import upgrade_song_karaoke_stems
+
+        upgrade_song_karaoke_stems(song_dir, task_id=task_id)
+        return song_dir
+
     async def _run_item(self, item: QueueItem) -> None:
         try:
             if item.source_type == "processed":
                 return
-            pipeline = self._select_pipeline()
+            pipeline = (
+                self._run_karaoke_upgrade_pipeline
+                if item.source_type == "karaoke_upgrade"
+                else self._select_pipeline()
+            )
             self._save_state()
             output_dir = await self.run_exclusive(
                 pipeline, Path(item.file_path), item.task_id
@@ -576,6 +657,11 @@ class QueueManager:
             tasks_db[item.task_id].update(
                 {"status": item.status, "step": item.step, "error": item.error}
             )
+            async with self._lock:
+                if item.source_type == "uploaded":
+                    self.karaoke_queue = [
+                        k for k in self.karaoke_queue if k.task_id != item.task_id
+                    ]
         except Exception as exc:
             logger.exception("Queue task %s failed", item.task_id)
             item.status = "failed"
@@ -586,7 +672,7 @@ class QueueManager:
             )
         finally:
             clear_task_control(item.task_id)
-            if item.source_type != "processed":
+            if item.source_type == "uploaded":
                 self._delete_input(item)
             self._save_state()
 
@@ -657,8 +743,10 @@ class QueueManager:
 
     @staticmethod
     def _delete_input(item: QueueItem) -> None:
+        if item.source_type != "uploaded":
+            return
         input_path = Path(item.file_path)
-        if input_path.exists():
+        if input_path.is_file():
             input_path.unlink()
         input_path.with_suffix(".ttml").unlink(missing_ok=True)
         input_path.with_suffix(".lrc").unlink(missing_ok=True)

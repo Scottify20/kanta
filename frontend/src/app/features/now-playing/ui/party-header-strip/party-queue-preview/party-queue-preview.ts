@@ -334,7 +334,6 @@ export class PartyQueuePreview {
         }
       }
 
-      // Use clean in-place tuck on manual jumps / multi-chip replacements so ghosts never collide into the singer pill.
       const exitMode: ExitMode = headNaturallyPromoted ? 'right' : 'tuck';
       this.spawnExitingChips(leavingNormal, prevRects, activeUpNext, exitMode);
     }
@@ -417,7 +416,6 @@ export class PartyQueuePreview {
         if (!nav) return;
 
         const chips = Array.from(nav.querySelectorAll<HTMLElement>('.next-track[data-task-id]'));
-        // Batch all DOM reads before any WAAPI writes to prevent layout thrashing.
         const measured = chips.map((el) => {
           const id = el.dataset['taskId'] ?? '';
           const badge =
@@ -442,7 +440,6 @@ export class PartyQueuePreview {
             const dx = oldRect.right - newRect.right;
 
             if (id === expandedUpNextId && Math.abs(oldRect.width - newRect.width) > 1) {
-              // Animate width directly instead of clip-path so ::before's outer glow is never clipped.
               this.animateElement(
                 el,
                 [
@@ -565,7 +562,7 @@ export class PartyQueuePreview {
   }
 
   primarySingerFor(item: QueueItem): UserProfile | null {
-    return this.party.queueSinger(item.task_id, 'primary') ?? this.party.activeSinger();
+    return this.party.queueSinger(item.task_id, 'primary');
   }
 
   secondarySingerFor(item: QueueItem): UserProfile | null {
@@ -580,7 +577,7 @@ export class PartyQueuePreview {
     const s1 = this.primarySingerFor(item);
     const s2 = this.secondarySingerFor(item);
     if (s1 && s2) return `${s1.name} & ${s2.name}`;
-    return s1?.name ?? '';
+    return s1?.name ?? s2?.name ?? '';
   }
 
   chipTitle(item: QueueItem, activeUpNext: boolean): string {

@@ -1,4 +1,12 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, inject, output, signal, viewChild } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  DestroyRef,
+  inject,
+  output,
+  signal,
+  viewChild,
+} from '@angular/core';
 import { LucideX } from '@lucide/angular';
 
 import { PopupPanel } from '../../../../../shared/components/popup-panel/popup-panel';
@@ -31,15 +39,17 @@ export class PartyRemoveSinger {
   private readonly popups = inject(PopupStateService);
   private readonly destroyRef = inject(DestroyRef);
   private clearTimer: ReturnType<typeof setTimeout> | null = null;
+  private repositionFrame: number | null = null;
 
   constructor() {
     this.destroyRef.onDestroy(() => {
       if (this.clearTimer) clearTimeout(this.clearTimer);
+      if (this.repositionFrame !== null) cancelAnimationFrame(this.repositionFrame);
     });
   }
 
-open(
-     singer: UserProfile,
+  open(
+    singer: UserProfile,
     assignedSongs: QueueItem[],
     event: MouseEvent,
     anchor?: HTMLElement | null,
@@ -52,6 +62,12 @@ open(
     this.assignedSongs.set(assignedSongs);
     if (anchor?.isConnected) this.popup()?.openAnchoredTo(anchor);
     else this.popup()?.openAt(event);
+
+    if (this.repositionFrame !== null) cancelAnimationFrame(this.repositionFrame);
+    this.repositionFrame = requestAnimationFrame(() => {
+      this.repositionFrame = null;
+      this.popup()?.reposition();
+    });
   }
 
   confirm(action: RemoveSingerAction): void {

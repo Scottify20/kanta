@@ -19,14 +19,15 @@
 }
 
 .key-adjustment-popover {
-  @include controls.popover-shell(20.5rem);
-  gap: 0.95rem;
+  @include controls.popover-shell(21.5rem);
+  gap: 0.9rem;
 }
 
 .popover-header,
 .key-toggle,
 .key-slider-label,
-.key-slider-ends {
+.key-slider-ends,
+.timbre-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -59,7 +60,7 @@
 
 .key-adjustment-controls {
   display: grid;
-  gap: 0.95rem;
+  gap: 0.9rem;
   transition: opacity 200ms ease;
 
   &.disabled {
@@ -74,6 +75,10 @@
 .slider-group {
   display: grid;
   gap: 0.5rem;
+
+  &.is-compact {
+    gap: 0.36rem;
+  }
 }
 
 .key-slider-label {
@@ -119,10 +124,82 @@
   }
 }
 
+/* Voice-Matched Vocal Timbre Controls */
+.timbre-section {
+  display: grid;
+  gap: 0.58rem;
+  padding: 0.75rem 0.82rem;
+  border-radius: 0.95rem;
+  background: rgba(255, 255, 255, 0.05);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09);
+}
+
+.timbre-title {
+  color: rgba(255, 255, 255, 0.9);
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+.timbre-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.38rem;
+  flex: none;
+
+  output {
+    color: color-mix(in srgb, var(--color-accent, #71cfa9) 78%, #ffffff);
+    font-size: 0.76rem;
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+
+    &.is-neutral {
+      color: rgba(255, 255, 255, 0.54);
+    }
+  }
+}
+
+.timbre-reset-btn {
+  display: grid;
+  place-items: center;
+  width: 1.45rem;
+  height: 1.45rem;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.12);
+  color: rgba(255, 255, 255, 0.88);
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+
+  &:hover {
+    background: rgba(255, 255, 255, 0.22);
+    color: #fff;
+  }
+}
+
+.timbre-presets {
+  @include controls.segmented-control(4);
+
+  button {
+    font-size: 0.74rem;
+    padding: 0 0.25rem;
+  }
+}
+
+.timbre-status {
+  margin: 0;
+  color: rgba(255, 255, 255, 0.54);
+  font-size: 0.72rem;
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .key-results {
   display: grid;
   gap: 0.45rem;
-  padding-top: 0.85rem;
+  padding-top: 0.8rem;
   border-top: 1px solid rgba(255, 255, 255, 0.09);
 }
 

@@ -1,4 +1,4 @@
-"""Thread-safe neural pitch tracking, Mid/Side center focus, TTML-guided rescue, and melody spans."""
+"""Thread-safe neural pitch tracking, tilt-normalized F1-F3 formant extraction, Mid/Side focus, and TTML rescue."""
 from __future__ import annotations
 
 import importlib
@@ -28,6 +28,12 @@ GAP_CONTEXT_PAD_SECONDS = 0.12
 LOUDNESS_GATE_DB_BELOW_PEAK = 28.0
 SWIFT_CONFIDENCE_THRESHOLD = 0.72
 PYIN_PROBABILITY_THRESHOLD = 0.70
+
+FORMANT_SPEC_MIN_HZ = 200.0
+FORMANT_SPEC_MAX_HZ = 3800.0
+FORMANT_VALID_MIN_HZ = 900.0
+FORMANT_VALID_MAX_HZ = 2400.0
+FORMANT_MAX_SAMPLED_FRAMES = 360
 
 _NOTE_NAMES = ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
 _IGNORED_TTML_ROLES = {"x-bg", "x-roman", "x-translation"}
@@ -106,12 +112,189 @@ def _voice_type(tessitura_midpoint: float) -> str:
     return "Soprano"
 
 
-def _estimate_vocal_gender_and_formant(median_hz: float) -> tuple[str, float]:
+def _estimate_vocal_gender_and_formant(
+    median_hz: float,
+    vocal_formant_hz: Optional[float] = None,
+) -> tuple[str, float]:
+    """
+    Return `(vocal_gender, formant_base_hz)`.
+    `formant_base_hz` anchors Signalsmith Stretch's fundamental pitch reference (`~95–360 Hz`),
+    while `vocal_gender` blends measured F1–F3 vocal-tract resonance (`~1580 Hz` neutral midpoint)
+    with median F0 so high-singing male tenors are not misclassified as female.
+    """
+    formant_base_hz = round(max(95.0, min(360.0, median_hz)), 1)
+
+    if (
+        vocal_formant_hz is not None
+        and math.isfinite(vocal_formant_hz)
+        and FORMANT_VALID_MIN_HZ <= vocal_formant_hz <= FORMANT_VALID_MAX_HZ
+    ):
+        p_score = max(-1.0, min(1.0, (median_hz - 195.0) / 45.0))
+        f_score = max(-1.0, min(1.0, (vocal_formant_hz - 1580.0) / 145.0))
+        combined = 0.40 * p_score + 0.60 * f_score
+        if combined < -0.20:
+            return "male", formant_base_hz
+        if combined > 0.20:
+            return "female", formant_base_hz
+        return "neutral", formant_base_hz
+
     if median_hz < 175.0:
-        return "male", round(max(95.0, min(175.0, median_hz)), 1)
-    if median_hz > 215.0:
-        return "female", round(max(215.0, min(360.0, median_hz)), 1)
-    return "neutral", round(median_hz, 1)
+        return "male", formant_base_hz
+    if median_hz > 220.0:
+        return "female", formant_base_hz
+    return "neutral", formant_base_hz
+
+
+def _smooth_envelope(arr: np.ndarray, win: int) -> np.ndarray:
+    """Two-pass edge-padded boxcar smoother (triangular low-quefrency lifter)."""
+    if win <= 1 or arr.size < 3:
+        return arr
+    half = win // 2
+    kernel = np.full(win, 1.0 / win, dtype=np.float64)
+    first = np.convolve(np.pad(arr, (half, half), mode="edge"), kernel, mode="valid")
+    return np.convolve(np.pad(first, (half, half), mode="edge"), kernel, mode="valid")
+
+
+def _find_band_peak_hz(
+    env_flat: np.ndarray,
+    freqs: np.ndarray,
+    f_lo: float,
+    f_hi: float,
+    *,
+    min_freq_hz: float = 0.0,
+) -> Optional[float]:
+    lo = max(f_lo, min_freq_hz)
+    if lo >= f_hi or env_flat.size < 3:
+        return None
+    i0 = max(1, int(np.searchsorted(freqs, lo)))
+    i1 = min(env_flat.size - 1, int(np.searchsorted(freqs, f_hi, side="right")))
+    if i1 <= i0:
+        return None
+
+    best_idx = -1
+    best_val = 0.0
+    for i in range(i0, i1):
+        v = float(env_flat[i])
+        if v > best_val and v >= float(env_flat[i - 1]) and v >= float(env_flat[i + 1]):
+            best_val = v
+            best_idx = i
+    if best_idx < 0:
+        return None
+
+    # Parabolic sub-bin refinement for crisp formant center frequency
+    y0 = float(env_flat[best_idx - 1])
+    y1 = float(env_flat[best_idx])
+    y2 = float(env_flat[best_idx + 1])
+    denom = y0 - 2.0 * y1 + y2
+    offset = 0.5 * (y0 - y2) / denom if abs(denom) > 1e-9 else 0.0
+    offset = max(-0.5, min(0.5, offset))
+    df = float(freqs[1] - freqs[0]) if freqs.size > 1 else 0.0
+    return float(freqs[best_idx]) + offset * df
+
+
+def estimate_vocal_formant_hz(
+    audio: np.ndarray,
+    sr: int,
+    voiced_mask: np.ndarray,
+    times: np.ndarray,
+    pitches_arr: np.ndarray,
+    *,
+    min_frames: int = 12,
+) -> Optional[float]:
+    """
+    Estimate the vocalist's acoustic F1-F3 vocal-tract resonance equivalent in Hz (`~1350-1500 Hz`
+    male, `~1640-1820 Hz` female) using pitch-adaptive log-spectrum liftering and linear tilt
+    subtraction so studio EQ and microphone brightness do not bias formant matching.
+    Matches the browser's live `MicPitchService.getLiveFormantHz()` algorithm 1:1.
+    """
+    if audio.size < 1024 or times.size == 0 or voiced_mask.size != times.size:
+        return None
+    voiced_idx = np.flatnonzero(voiced_mask)
+    if voiced_idx.size < min_frames:
+        return None
+
+    if voiced_idx.size > FORMANT_MAX_SAMPLED_FRAMES:
+        stride = max(1, voiced_idx.size // FORMANT_MAX_SAMPLED_FRAMES)
+        voiced_idx = voiced_idx[::stride][:FORMANT_MAX_SAMPLED_FRAMES]
+
+    n_fft = 1024 if sr <= 24000 else 2048
+    half = n_fft // 2
+    hann = np.hanning(n_fft).astype(np.float32)
+    full_freqs = np.fft.rfftfreq(n_fft, d=1.0 / sr).astype(np.float64)
+    df = float(sr) / float(n_fft)
+
+    b0 = int(np.searchsorted(full_freqs, FORMANT_SPEC_MIN_HZ))
+    b1 = min(full_freqs.size, int(np.searchsorted(full_freqs, FORMANT_SPEC_MAX_HZ, side="right")))
+    if b1 - b0 < 16:
+        return None
+    band_freqs = full_freqs[b0:b1]
+    low_hum_mask = (band_freqs >= 200.0) & (band_freqs <= 800.0)
+    hi_hum_mask = (band_freqs >= 900.0) & (band_freqs <= 3400.0)
+    tilt_mask = (band_freqs >= 300.0) & (band_freqs <= 3600.0)
+    tilt_x = band_freqs[tilt_mask]
+    tilt_x_mean = float(np.mean(tilt_x))
+    tilt_x_var = float(np.sum(np.square(tilt_x - tilt_x_mean))) + 1e-9
+
+    estimates: list[float] = []
+    for idx in voiced_idx:
+        f0 = float(pitches_arr[idx])
+        if not math.isfinite(f0) or f0 < MIN_VOCAL_HZ or f0 > MAX_VOCAL_HZ:
+            continue
+        center = int(round(float(times[idx]) * sr))
+        start = center - half
+        end = start + n_fft
+        if start < 0 or end > audio.size:
+            continue
+
+        mag = np.abs(np.fft.rfft(audio[start:end] * hann)).astype(np.float64)
+        log_band = np.log(np.maximum(mag[b0:b1], 1e-6))
+
+        # Pitch-adaptive smoothing erases harmonic comb peaks at F0, 2*F0, 3*F0...
+        smooth_hz = max(1.35 * f0, 210.0)
+        win_bins = max(3, int(round(smooth_hz / df)) | 1)
+        env = _smooth_envelope(log_band, win_bins)
+
+        # Reject closed-mouth hums / heavily muffled frames lacking upper formant energy
+        if float(np.max(env[hi_hum_mask])) < float(np.max(env[low_hum_mask])) - 2.6:
+            continue
+
+        # Subtract linear spectral tilt across 300-3600 Hz to remove studio EQ / mic brightness bias
+        ty = env[tilt_mask]
+        ty_mean = float(np.mean(ty))
+        slope = float(np.sum((tilt_x - tilt_x_mean) * (ty - ty_mean))) / tilt_x_var
+        intercept = ty_mean - slope * tilt_x_mean
+        env_flat = env - (slope * band_freqs + intercept)
+
+        f1 = _find_band_peak_hz(env_flat, band_freqs, max(280.0, 1.15 * f0), 950.0)
+        f2 = _find_band_peak_hz(
+            env_flat,
+            band_freqs,
+            900.0,
+            2450.0,
+            min_freq_hz=(f1 + 300.0) if f1 is not None else 900.0,
+        )
+        f3 = _find_band_peak_hz(
+            env_flat,
+            band_freqs,
+            2150.0,
+            3600.0,
+            min_freq_hz=(f2 + 450.0) if f2 is not None else 2150.0,
+        )
+
+        vtl_hz: Optional[float] = None
+        if f1 is not None and f2 is not None and f3 is not None:
+            vtl_hz = ((f1 * 2.85) ** 0.15) * (f2 ** 0.45) * ((f3 * 0.58) ** 0.40)
+        elif f2 is not None and f3 is not None:
+            vtl_hz = (f2 ** 0.53) * ((f3 * 0.58) ** 0.47)
+        elif f1 is not None and f2 is not None:
+            vtl_hz = ((f1 * 2.85) ** 0.25) * (f2 ** 0.75)
+
+        if vtl_hz is not None and FORMANT_VALID_MIN_HZ <= vtl_hz <= FORMANT_VALID_MAX_HZ:
+            estimates.append(vtl_hz)
+
+    if len(estimates) < min_frames:
+        return None
+    return round(float(np.median(estimates)), 1)
 
 
 def decode_pcm(audio_path: Path, sample_rate: int, channels: int = 2) -> np.ndarray:
@@ -184,7 +367,6 @@ def center_focus_vocal(mid: np.ndarray, side: np.ndarray, sr: int) -> np.ndarray
         mag_m = np.abs(z_mid)
         mag_s = np.abs(z_side)
         ratio = mag_m / (mag_m + mag_s + 1e-7)
-        # Pure center (~0.70+) passes at 1.0; wide stereo/reverb (<=0.44) attenuates cleanly.
         mask = np.clip((ratio - 0.42) / 0.28, 0.14, 1.0).astype(np.float32) ** 1.4
         _, focused = scipy_signal.istft(z_mid * mask, fs=sr, window="hann", nperseg=nperseg, noverlap=noverlap)
         focused_f32 = np.asarray(focused, dtype=np.float32)
@@ -565,7 +747,6 @@ def fuse_lead_with_fallback_gaps(
 
     has_ttml_guide = bool(lead_line_spans or lead_word_spans)
     if has_ttml_guide:
-        # Restrict gap rescue to active lead-lyric lines (+/-0.25s) so non-lead ad-libs stay excluded.
         allowed = np.zeros(lead_times.size, dtype=bool)
         for s0, s1 in (lead_line_spans or lead_word_spans or ()):
             i0 = int(np.searchsorted(lead_times, s0 - 0.25))
@@ -573,7 +754,6 @@ def fuse_lead_with_fallback_gaps(
             allowed[i0 : min(i1, lead_times.size)] = True
         rescue_region &= allowed
 
-        # Explicitly mark short swallowed lead words (80-160 ms) with < 35% lead coverage for rescue.
         for w0, w1 in (lead_word_spans or ()):
             if (w1 - w0) < 0.08:
                 continue
@@ -666,6 +846,8 @@ def fuse_lead_with_fallback_gaps(
 def summarize_pitches(
     voiced_pitches: np.ndarray,
     min_frames: int = MIN_VOICED_FRAMES,
+    *,
+    vocal_formant_hz: Optional[float] = None,
 ) -> Optional[dict[str, Any]]:
     if voiced_pitches.size < min_frames:
         return None
@@ -679,9 +861,9 @@ def summarize_pitches(
     tess_min_hz = midi_to_hz(float(tess_min_midi))
     tess_max_hz = midi_to_hz(float(tess_max_midi))
     tess_midpoint = (float(tess_min_midi) + float(tess_max_midi)) / 2.0
-    gender, formant_base_hz = _estimate_vocal_gender_and_formant(median_hz)
+    gender, formant_base_hz = _estimate_vocal_gender_and_formant(median_hz, vocal_formant_hz)
 
-    return {
+    summary: dict[str, Any] = {
         "min_hz": round(min_hz, 2),
         "max_hz": round(max_hz, 2),
         "median_hz": round(median_hz, 2),
@@ -695,6 +877,9 @@ def summarize_pitches(
         "tessitura_max_note": midi_to_note_name(float(tess_max_midi)),
         "voice_type": _voice_type(tess_midpoint),
     }
+    if vocal_formant_hz is not None:
+        summary["vocal_formant_hz"] = round(float(vocal_formant_hz), 1)
+    return summary
 
 
 def compute_duet_part_ranges(
@@ -702,6 +887,9 @@ def compute_duet_part_ranges(
     pitches_arr: np.ndarray,
     voiced_mask: np.ndarray,
     times: np.ndarray,
+    *,
+    audio: Optional[np.ndarray] = None,
+    sr: int = PITCH_SR,
 ) -> Optional[dict[str, Optional[dict[str, Any]]]]:
     if not duet_intervals:
         return None
@@ -711,7 +899,16 @@ def compute_duet_part_ranges(
         for start_s, end_s in duet_intervals.get(part, []):
             part_mask |= (times >= start_s) & (times <= end_s)
         combined = voiced_mask & part_mask
-        result[part] = summarize_pitches(pitches_arr[combined], MIN_DUET_PART_VOICED_FRAMES)
+        part_formant = (
+            estimate_vocal_formant_hz(audio, sr, combined, times, pitches_arr, min_frames=8)
+            if audio is not None and audio.size > 0
+            else None
+        )
+        result[part] = summarize_pitches(
+            pitches_arr[combined],
+            MIN_DUET_PART_VOICED_FRAMES,
+            vocal_formant_hz=part_formant,
+        )
     return result if (result.get("v1") or result.get("v2")) else None
 
 

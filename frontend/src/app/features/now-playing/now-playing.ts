@@ -26,7 +26,9 @@ import {
 import { SearchBar } from '../../shared/components/search-bar/search-bar';
 import { FullscreenService } from '../../shared/services/fullscreen.service';
 import { LayoutService } from '../../shared/services/layout.service';
+import { LibraryService } from '../../shared/services/library.service';
 import { PopupStateService } from '../../shared/services/popup-state.service';
+import { ShortcutsService } from '../../shared/services/shortcuts.service';
 import { isImageReady, markImageReady } from '../../shared/util/image-preload';
 import { NowPlayingControllerService } from './data-access/now-playing-controller.service';
 import { LyricsStage } from './ui/lyrics-stage/lyrics-stage';
@@ -66,9 +68,15 @@ export class NowPlaying implements OnDestroy {
   readonly layout = inject(LayoutService);
   private readonly fullscreen = inject(FullscreenService);
   private readonly popupState = inject(PopupStateService);
+  private readonly shortcuts = inject(ShortcutsService);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly injector = inject(Injector);
   private readonly document = inject(DOCUMENT);
+
+  readonly library = inject(LibraryService);
+  readonly catalogEmpty = computed(
+    () => this.library.loaded() && this.library.totalSongsCount() === 0,
+  );
 
   private readonly announcementCardEl = viewChild<ElementRef<HTMLElement>>('announcementCard');
   private readonly announcementArtEl = viewChild<ElementRef<HTMLElement>>('announcementArt');
@@ -113,6 +121,16 @@ export class NowPlaying implements OnDestroy {
       }
     });
 
+    // Keep the announcement progress bar synchronized when user pauses/resumes during lead-in.
+    effect(() => {
+      const paused = this.controller.leadInPaused();
+      untracked(() => {
+        if (!this.progressAnim) return;
+        if (paused) this.progressAnim.pause();
+        else this.progressAnim.play();
+      });
+    });
+
     effect(() => {
       const isActive = this.active();
       const intro = this.controller.announcement();
@@ -146,6 +164,7 @@ export class NowPlaying implements OnDestroy {
     effect((onCleanup) => {
       if (!this.active() || !this.controller.announcement()) return;
       const onKeydown = (event: KeyboardEvent): void => {
+        if (this.shortcuts.isRecording()) return;
         const target = event.target as HTMLElement | null;
         if (target?.closest('input, textarea, select')) return;
         if (event.code === 'Space' || event.key === 'Enter' || event.key === 'Escape') {
@@ -158,15 +177,14 @@ export class NowPlaying implements OnDestroy {
       onCleanup(() => this.document.removeEventListener('keydown', onKeydown, { capture: true }));
     });
 
-    // Stage shortcuts: 'M' cycles Guide Melody (Off/Manual/Auto), 'S' toggles Original <-> Karaoke MIDI.
+    // Configurable stage shortcuts routed through ShortcutsService.
     effect((onCleanup) => {
       if (!this.active()) return;
       const onShortcut = (event: KeyboardEvent): void => {
         if (
-          event.ctrlKey ||
-          event.metaKey ||
-          event.altKey ||
+          event.defaultPrevented ||
           event.repeat ||
+          this.shortcuts.isRecording() ||
           this.controller.announcement() ||
           this.searchActive()
         ) {
@@ -174,24 +192,56 @@ export class NowPlaying implements OnDestroy {
         }
         const target = event.target as HTMLElement | null;
         if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
+        if (this.document.querySelector('[aria-modal="true"], app-metadata-editor')) return;
 
-        const key = event.key.toLowerCase();
-        if (key === 'm' && this.controller.canControlGuideMelody()) {
+        const onSlider = Boolean(target?.closest('[role="slider"], input[type="range"]'));
+
+        if (this.shortcuts.matches('prev-track', event) && this.controller.hasPrevious()) {
+          event.preventDefault();
+          void this.controller.playPrevious();
+        } else if (this.shortcuts.matches('next-track', event) && this.controller.hasNext()) {
+          event.preventDefault();
+          void this.controller.playNext();
+        } else if (!onSlider && this.shortcuts.matches('seek-back', event)) {
+          event.preventDefault();
+          this.controller.seekRelativeSeconds(-5);
+          this.revealDock();
+        } else if (!onSlider && this.shortcuts.matches('seek-forward', event)) {
+          event.preventDefault();
+          this.controller.seekRelativeSeconds(5);
+          this.revealDock();
+        } else if (
+          this.shortcuts.matches('cycle-guide-melody', event) &&
+          this.controller.canControlGuideMelody()
+        ) {
           event.preventDefault();
           this.controller.cycleGuideMelodyModeShortcut();
-        } else if (key === 's' && this.controller.canSwitchPlaybackMode()) {
+        } else if (
+          this.shortcuts.matches('toggle-playback-mode', event) &&
+          this.controller.canSwitchPlaybackMode()
+        ) {
           event.preventDefault();
           this.controller.togglePlaybackModeShortcut();
+        } else if (this.shortcuts.matches('lyrics-offset-back', event)) {
+          event.preventDefault();
+          this.controller.nudgeLyricsOffsetShortcut(-0.1);
+        } else if (this.shortcuts.matches('lyrics-offset-forward', event)) {
+          event.preventDefault();
+          this.controller.nudgeLyricsOffsetShortcut(0.1);
         }
       };
       this.document.addEventListener('keydown', onShortcut);
       onCleanup(() => this.document.removeEventListener('keydown', onShortcut));
     });
 
+    // Re-arm dock auto-hide whenever fullscreen is active on boot/refresh or when returning to Player.
     effect(() => {
-      if (this.fullscreen.active()) {
+      const fs = this.fullscreen.active();
+      const visible = this.active();
+      const hasTrack = this.controller.hasTrack();
+      if (fs && visible && hasTrack) {
         untracked(() => this.startHideTimer());
-      } else {
+      } else if (!fs) {
         untracked(() => {
           this.clearHideTimer();
           this.trackAreaCollapsed.set(false);
@@ -277,6 +327,9 @@ export class NowPlaying implements OnDestroy {
           fill: 'forwards',
         },
       );
+      if (this.controller.leadInPaused()) {
+        this.progressAnim.pause();
+      }
     }
 
     if (this.prefersReducedMotion()) return;

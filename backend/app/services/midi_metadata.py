@@ -1,11 +1,12 @@
-"""Path helpers, dirty .kar/.mid metadata normalization, smart Artist/Title orientation & lyric shingles."""
+"""Path helpers, dirty .kar/.mid metadata normalization, videoke code/marker parsing, Artist/Title orientation & lyric shingles."""
 from __future__ import annotations
 
+from difflib import SequenceMatcher
 import json
 from pathlib import Path
 import re
 import unicodedata
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping, Optional, Sequence
 
 from app.services.melody_guide import melody_dir
 from app.services.tagging import AUDIO_SUFFIXES
@@ -18,7 +19,12 @@ MAX_MIDI_BYTES = 10 * 1024 * 1024  # 10 MB
 
 _STRIP_BRACKET_RE = re.compile(r"[\(\[\{][^)\]\}]*[\)\]\}]")
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
-_LEADING_TRACKNUM_RE = re.compile(r"^\s*(?:[A-Za-z]{1,4}\d{3,6}(?:[-_]\d{1,3})?|\d{1,4})[\s._-]+")
+_LEADING_KARAOKE_CODE_RE = re.compile(r"^\s*(\d{5,7})(?:\s+-\s+|\s*[-_.]\s*|\s+)(.+?)\s*$")
+_PURE_KARAOKE_CODE_RE = re.compile(r"^\s*(\d{5,7})\s*$")
+_MARKER_CODE_RE = re.compile(r"^\s*(\d{5,7})(?:\s*[-_]\s*[A-G][#b]?m?)?\s*$", re.IGNORECASE)
+_LEADING_TRACKNUM_RE = re.compile(
+    r"^\s*(?:[A-Za-z]{1,4}\d{3,6}(?:[-_]\d{1,3})?|\d{1,3}[\s._-]+|\d{4}[\s._]+|\d{4}\s*-\s*(?=.+\s+-\s+))"
+)
 _CONTRACTION_UNDERSCORE_RE = re.compile(
     r"(?<=[A-Za-z])_(?=(?:s|t|m|d|re|ve|ll)\b)",
     re.IGNORECASE,
@@ -62,6 +68,18 @@ _AS_SUNG_BY_RE = re.compile(
 _TITLE_QUOTED_ARTIST_RE = re.compile(r'^(.+?)\s+["\']([^"\']{2,64})["\']\s*$')
 _LEADING_PAREN_ARTIST_RE = re.compile(r"^\s*\(([^()]{2,45})\)\s*(.+?)\s*$")
 _TRAILING_PAREN_ARTIST_RE = re.compile(r"^(.+?)\s*\(\s*([^()]{2,55}?)\s*\)?\s*$")
+_VIDEOKE_AT_TAG_RE = re.compile(
+    r"@t([^@]+?)(?:@s([^@]+?))?(?:@m|@l|@@|@x|$)",
+    re.IGNORECASE,
+)
+_TRACK_AT_DOLLAR_RE = re.compile(r"^@(.+?)\$\d+(.+?)\s*$")
+_YX_SOURCE_RE = re.compile(r"YXMidiSrc[-:\s]+(.+?)\s*$", re.IGNORECASE)
+_SECTION_MARKER_RE = re.compile(
+    r"^(?:[A-Z]\d?|v\d+|intro\s*\d*|verse\s*\d*|refrain|cho(?:rus)?\s*\d*|ch\d+|"
+    r"bridge|interlude|intrumental|instrumental|tag|ending|extro|outro|end|f\.?o\.?|"
+    r"solo|adlib|add|coda|untitled)$",
+    re.IGNORECASE,
+)
 _PLACEHOLDER_RE = re.compile(
     r"^<?\s*(?:song\s+)?(?:title|artist|author|singer|unknown(?:\s+artist)?|untitled|none|n/a)\s*>?$",
     re.IGNORECASE,
@@ -103,6 +121,7 @@ _TITLE_WORD_CUES = {
 _KEEP_UPPER_WORDS = {
     "ABBA", "ACDC", "DJ", "TV", "USA", "UK", "OPM", "VIP", "II", "III", "IV",
     "R&B", "OK", "NYC", "LA", "REM", "ELO", "UB40", "BTS", "EXO", "INXS", "U2",
+    "SZA", "INVU", "P.S.",
 }
 _LOWER_TITLE_WORDS = {
     "a", "an", "and", "as", "at", "by", "for", "in", "of", "on", "or", "the", "to", "vs",
@@ -258,6 +277,16 @@ def _strip_noise_brackets(text: str) -> str:
     return _INLINE_NOISE_BRACKET_RE.sub(_repl, text)
 
 
+def _expand_videoke_linebreaks(text: str) -> str:
+    """Convert videoke screen line-breaks ('/' or '@' between phrases) into single spaces."""
+    s = (text or "").replace("@", " ")
+    if "/" in s and s.strip().upper() != "AC/DC":
+        parts = s.split("/")
+        if len(parts) >= 2 and all(len(p.strip()) >= 3 for p in parts):
+            s = " ".join(p.strip() for p in parts)
+    return re.sub(r"\s+", " ", s).strip()
+
+
 def clean_midi_display_name(raw: str) -> str:
     """Clean dirty .kar/.mid display strings: strip bookends, quotes, <angle>, null bytes, noise tags & ALL CAPS."""
     s = (raw or "").replace("\x00", " ").replace("\\'", "'").replace('\\"', '"').replace("`", "'")
@@ -312,6 +341,145 @@ def clean_midi_display_name(raw: str) -> str:
     return s
 
 
+def extract_karaoke_code_from_filename(filename: str) -> tuple[str, str]:
+    """
+    Extract a leading 5-7 digit videoke catalog code from a MIDI filename.
+    Returns (karaoke_code, remaining_stem) with extensions stripped.
+    """
+    stem = _DOUBLE_MIDI_EXT_RE.sub("", Path(filename).name)
+    stem = stem.replace("\x00", " ").replace("`", "'").strip()
+    m = _LEADING_KARAOKE_CODE_RE.match(stem)
+    if m:
+        return m.group(1), m.group(2).strip()
+    m_pure = _PURE_KARAOKE_CODE_RE.match(stem)
+    if m_pure:
+        return m_pure.group(1), ""
+    return "", stem
+
+
+def _is_similar_name(a: str, b: str) -> bool:
+    na, nb = norm_match_key(a), norm_match_key(b)
+    if not na or not nb:
+        return False
+    if na == nb or na in nb or nb in na:
+        return True
+    return SequenceMatcher(None, na, nb).ratio() >= 0.78
+
+
+def parse_videoke_metadata(
+    markers: Sequence[tuple[int, str]],
+    track_names: Mapping[int, str],
+    *,
+    filename: str = "",
+    fn_artist: str = "",
+    fn_title: str = "",
+) -> dict[str, str]:
+    """
+    Extract structured videoke metadata from SMF MARKER(06), TRACK_NAME(03), and filename:
+      - `@t<Title>@s<Artist>...` (SM Karaoke / Platinum / videoke markers)
+      - `@<Title>$3<Artist>` (lyric track name)
+      - `TITLE (Artist)` at tick 0 (Kumyoung / videoke markers, guarded against subtitles)
+      - `YXMidiSrc-<source>` and Kumyoung control tracks for `karaoke_source`
+      - 5-7 digit `karaoke_code` from filename or marker (e.g. `62029-D`)
+    """
+    code, _ = extract_karaoke_code_from_filename(filename) if filename else ("", "")
+    source = ""
+    title = ""
+    artist = ""
+    structured = False
+
+    # 1. Detect source platform and marker-level catalog code.
+    tn_values = [v.strip() for v in track_names.values() if v and v.strip()]
+    tn_lower = {v.lower() for v in tn_values}
+    for _tick, raw in markers:
+        s = (raw or "").replace("\x00", "").strip()
+        if not s:
+            continue
+        m_src = _YX_SOURCE_RE.search(s)
+        if m_src and not source:
+            source = m_src.group(1).strip()
+        if not code:
+            m_code = _MARKER_CODE_RE.match(s)
+            if m_code:
+                code = m_code.group(1)
+
+    if not source:
+        if (
+            "effect control" in tn_lower
+            and "port control" in tn_lower
+        ) or len(tn_lower & {"$gs", "$bs", "$rs", "$fs", "$sw"}) >= 2:
+            source = "Kumyoung"
+
+    # 2. Highest priority: explicit `@t<Title>@s<Artist>` marker.
+    for _tick, raw in markers:
+        s = (raw or "").replace("\x00", "").strip()
+        if not s or "@t" not in s.lower():
+            continue
+        m = _VIDEOKE_AT_TAG_RE.search(s)
+        if not m:
+            continue
+        t_cand = clean_midi_display_name(_expand_videoke_linebreaks(m.group(1)))
+        a_raw = (m.group(2) or "").strip()
+        a_cand = "" if a_raw.casefold() in ("none", "n/a", "unknown") else clean_midi_display_name(a_raw)
+        if t_cand:
+            title = t_cand
+            artist = a_cand
+            structured = True
+            if not source:
+                source = "SM Karaoke"
+            break
+
+    # 3. Second priority: lyric track name `@<Title>$3<Artist>`.
+    if not title:
+        for name in tn_values:
+            m = _TRACK_AT_DOLLAR_RE.match(name)
+            if not m:
+                continue
+            t_cand = clean_midi_display_name(_expand_videoke_linebreaks(m.group(1)))
+            a_cand = clean_midi_display_name(m.group(2))
+            if t_cand:
+                title = t_cand
+                artist = a_cand
+                structured = True
+                if not source:
+                    source = "SM Karaoke"
+                break
+
+    # 4. Third priority: tick-0 marker `TITLE (Artist)` (validated so subtitles like `(WE ARE STANDING)` aren't split).
+    if not title:
+        for tick, raw in markers:
+            if tick > 0:
+                continue
+            s = (raw or "").replace("\x00", "").strip()
+            if not s or _SECTION_MARKER_RE.match(s) or _MARKER_CODE_RE.match(s):
+                continue
+            m_paren = _TRAILING_PAREN_ARTIST_RE.match(s)
+            if not m_paren:
+                continue
+            t_part = clean_midi_display_name(m_paren.group(1))
+            a_part = clean_midi_display_name(m_paren.group(2))
+            if not t_part or not a_part or _NOISE_TAG_INNER_RE.match(a_part):
+                continue
+            # If the filename gave an artist, only adopt the parenthesized part as artist when it matches
+            # (fixes typos like `Dierks Bently` -> `Dierks Bentley` without breaking `Holy Ground (We Are Standing)`).
+            if fn_artist and not _is_similar_name(a_part, fn_artist):
+                continue
+            if fn_title and _is_similar_name(a_part, fn_title) and not _is_similar_name(a_part, fn_artist):
+                continue
+            title = t_part
+            artist = a_part
+            structured = True
+            break
+
+    return {
+        "karaoke_code": code,
+        "karaoke_source": source,
+        "title": title,
+        "artist": artist,
+        "structured": "1" if structured else "",
+    }
+
+
 def _clean_kar_raw_line(raw: str) -> str:
     """Pre-clean a single @T line while keeping internal separators (' - ', quotes, 'as sung by') intact."""
     s = (raw or "").replace("\x00", " ").replace("\\'", "'").replace('\\"', '"').replace("`", "'")
@@ -344,10 +512,8 @@ def _title_in_lyrics_score(candidate: str, lyric_blob: str) -> float:
         return 0.0
     words = nc.split()
     if f" {nc} " in lyric_blob:
-        # Multi-word exact phrase in the song's own lyrics is a very strong Title signal.
         return 5.5 if len(words) >= 2 else 2.6
     if len(words) >= 3:
-        # Check any contiguous 2- or 3-word slice of a longer title.
         for win in (3, 2):
             if len(words) >= win:
                 for i in range(len(words) - win + 1):
@@ -362,6 +528,8 @@ def _structural_artist_bias(text: str, raw_hint: str = "") -> float:
     score = 0.0
     if not text:
         return score
+    if _PURE_KARAOKE_CODE_RE.match(text):
+        return -6.0
     if _ARTIST_CUE_RE.search(text):
         score += 3.2
     if raw_hint and _VERSION_HINT_RE.search(raw_hint):
@@ -399,12 +567,7 @@ def orient_artist_title_pair(
 ) -> tuple[str, str]:
     """
     Decide whether (cand_artist, cand_title) is in the right order or inverted (Title - Artist).
-    Combines:
-      1. Title-in-lyrics check (titles appear in the song's own lyrics; artists rarely do)
-      2. Known artist frequency table (library + batch archive)
-      3. Parent folder match
-      4. Structural cues (feat./&/band vs contractions/pronouns/version tags)
-    `prior_bias > 0` slightly favors keeping `(cand_artist, cand_title)` when evidence is tied.
+    `prior_bias > 0` favors keeping `(cand_artist, cand_title)`.
     """
     a = (cand_artist or "").strip()
     t = (cand_title or "").strip()
@@ -415,16 +578,13 @@ def orient_artist_title_pair(
     if not na or not nt or na == nt:
         return a, t
 
-    # Positive `keep_score` => (a=Artist, t=Title). Negative => swap to (t=Artist, a=Title).
     keep_score = prior_bias
 
-    # 1. Lyrics content check (strongest single-file signal).
     if lyric_blob:
         a_in_lyr = _title_in_lyrics_score(a, lyric_blob)
         t_in_lyr = _title_in_lyrics_score(t, lyric_blob)
-        keep_score += (t_in_lyr - a_in_lyr)
+        keep_score += t_in_lyr - a_in_lyr
 
-    # 2. Known artist counts (from library DB and/or archive-wide scan).
     if known_artists:
         a_cnt = known_artists.get(na, 0)
         t_cnt = known_artists.get(nt, 0)
@@ -438,7 +598,6 @@ def orient_artist_title_pair(
             else:
                 keep_score -= 1.5
 
-    # 3. Parent directory hint (e.g. /ABBA/Dancing Queen - ABBA.kar).
     if parent_hint and not is_garbage_or_placeholder(parent_hint):
         np_hint = norm_match_key(parent_hint)
         if np_hint:
@@ -447,7 +606,6 @@ def orient_artist_title_pair(
             elif np_hint == nt and np_hint != na:
                 keep_score -= 3.5
 
-    # 4. Structural artist vs title cues.
     keep_score += _structural_artist_bias(a, raw_artist_hint) - _structural_artist_bias(t, raw_title_hint)
 
     if keep_score < -0.5:
@@ -470,7 +628,6 @@ def parse_kar_header_lines(
     pairs: list[tuple[str, str]] = []
     first = usable[0]
 
-    # Explicit "Danny's Song as sung by Anne Murray." -> guaranteed (Artist=Anne Murray, Title=Danny's Song)
     m_sung = _AS_SUNG_BY_RE.match(first)
     if m_sung:
         t = clean_midi_display_name(m_sung.group(1))
@@ -479,7 +636,6 @@ def parse_kar_header_lines(
             pairs.append((a, t))
             return a, t, pairs
 
-    # Explicit 'AFTER ALL  "Cher & Peter Cetera"' -> quoted side is usually Artist, verify with orientation
     m_quoted = _TITLE_QUOTED_ARTIST_RE.match(first)
     if m_quoted:
         t_raw, a_raw = m_quoted.group(1), m_quoted.group(2)
@@ -500,7 +656,6 @@ def parse_kar_header_lines(
             pairs.append((t, a))
             return a, t, pairs
 
-    # Combined "Artist - Title" (or "Title - Artist") inside @T[0]
     if " - " in first:
         left_raw, right_raw = first.split(" - ", 1)
         left = clean_midi_display_name(left_raw)
@@ -520,7 +675,6 @@ def parse_kar_header_lines(
             pairs.append((t, a))
             return a, t, pairs
 
-    # Standard Soft Karaoke layout (@T[0] = Title, @T[1] = Artist) — verified against swapped @T files.
     t_raw = first
     a_raw = usable[1] if len(usable) >= 2 else ""
     t_clean = clean_midi_display_name(t_raw)
@@ -554,11 +708,13 @@ def extract_filename_pair_candidates(
     """
     Extract all plausible (artist, title) candidates from messy .mid/.kar filenames,
     placing the best-oriented (Artist, Title) pair FIRST.
+    Handles videoke `026443 - Title - Artist.mid` without stripping numeric titles like `1121`.
     """
-    stem = _DOUBLE_MIDI_EXT_RE.sub("", Path(filename).name)
-    stem = stem.replace("\x00", " ").replace("`", "'")
+    karaoke_code, stem = extract_karaoke_code_from_filename(filename)
     stem = _CONTRACTION_UNDERSCORE_RE.sub("'", stem)
-    stem = _LEADING_TRACKNUM_RE.sub("", stem).strip(" =")
+    if not karaoke_code:
+        stem = _LEADING_TRACKNUM_RE.sub("", stem)
+    stem = stem.strip(" =")
     stem = _TRAILING_KEY_RE.sub("", stem).strip(" -=")
 
     pairs: list[tuple[str, str]] = []
@@ -589,6 +745,16 @@ def extract_filename_pair_candidates(
                 seen.add(key)
                 pairs.append(pair)
 
+    if not stem:
+        return pairs
+
+    # 0. Videoke catalog convention: `NNNNNN - Title - Artist` -> RHS is strongly Artist.
+    if karaoke_code and " - " in stem:
+        title_raw, artist_raw = stem.rsplit(" - ", 1)
+        if title_raw.strip() and artist_raw.strip():
+            _add(artist_raw, title_raw, allow_swap=True, prior_bias=5.0)
+            return pairs
+
     # 1. 'TITLE[KAR][Gm]=ARTIST' format -> RHS is strongly Artist
     if "=" in stem:
         left, right = stem.rsplit("=", 1)
@@ -602,7 +768,7 @@ def extract_filename_pair_candidates(
     if m_lead and not _NOISE_TAG_INNER_RE.match(m_lead.group(1).strip()):
         _add(m_lead.group(1), m_lead.group(2), allow_swap=True, prior_bias=2.0)
 
-    # 3. Dash separators: ' - ', ' -- ', '--', or tight '-' (often swapped 'Title - Artist' in karaoke packs!)
+    # 3. Dash separators: ' - ', ' -- ', '--', or tight '-'
     sep_split: Optional[tuple[str, str]] = None
     if " - " in stem:
         parts = stem.split(" - ", 1)

@@ -15,6 +15,25 @@ import {
 } from './settings.service';
 import { ToastService } from './toast.service';
 
+const SETUP_DISMISSED_KEY = 'kanta.setup.dismissed';
+
+function readDismissed(): boolean {
+  try {
+    return globalThis.localStorage?.getItem(SETUP_DISMISSED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeDismissed(value: boolean): void {
+  try {
+    if (value) globalThis.localStorage?.setItem(SETUP_DISMISSED_KEY, '1');
+    else globalThis.localStorage?.removeItem(SETUP_DISMISSED_KEY);
+  } catch {
+    // storage unavailable
+  }
+}
+
 export interface SetupJob {
   running: boolean;
   step: string;
@@ -70,6 +89,8 @@ export interface SetupStatus {
   output_configured: boolean;
   output_dir: string;
   suggested_output_dir: string;
+  midi_library_dir?: string;
+  default_midi_library_dir?: string;
   output_mode: OutputMode;
   output_quality?: OutputQuality;
   separation_quality?: SeparationQuality;
@@ -94,12 +115,17 @@ export class SetupService {
   private activePreview: SetupPreviewParams | null = null;
 
   readonly status = signal<SetupStatus | null>(null);
-  readonly dismissed = signal(false);
+  readonly dismissed = signal(readDismissed());
   readonly minimized = signal(false);
+  /** Keeps the wizard mounted while the user finishes optional steps (e.g. Singer Profile) or reopens from Settings. */
+  readonly stayOpen = signal(false);
 
   readonly needsSetup = computed(() => {
     const status = this.status();
-    return !!status && !this.dismissed() && (!status.ready || !status.output_configured || status.job.running);
+    if (!status) return false;
+    if (this.stayOpen()) return true;
+    if (this.dismissed()) return status.job.running;
+    return !status.ready || !status.output_configured || status.job.running;
   });
 
   constructor() {
@@ -169,8 +195,21 @@ export class SetupService {
     this.poll(500);
   }
 
+  /** Permanently dismisses the setup wizard until the user explicitly reopens it from Settings. */
   dismiss(): void {
+    this.stayOpen.set(false);
+    this.minimized.set(false);
     this.dismissed.set(true);
+    writeDismissed(true);
+  }
+
+  /** Reopens the full setup wizard on demand (e.g. from Settings -> Backup & System). */
+  reopen(): void {
+    writeDismissed(false);
+    this.dismissed.set(false);
+    this.minimized.set(false);
+    this.stayOpen.set(true);
+    void this.refresh();
   }
 
   private announce(prev: SetupStatus | null, next: SetupStatus): void {

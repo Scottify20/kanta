@@ -38,6 +38,7 @@ from app.services.settings import (
     get_output_dirs,
     get_output_mode,
     get_output_quality,
+    get_protected_names,
     get_separation_quality,
     get_ui_defaults,
     get_ui_settings,
@@ -73,6 +74,7 @@ class SettingsUpdate(BaseModel):
     keep_original: Optional[bool] = None
     artist_delimiters: Optional[list[str]] = Field(default=None, max_length=32)
     genre_delimiters: Optional[list[str]] = Field(default=None, max_length=32)
+    protected_names: Optional[list[str]] = Field(default=None, max_length=128)
     ui: Optional[dict[str, Any]] = None
 
 
@@ -125,6 +127,7 @@ def _settings_payload(
         "keep_original": get_keep_original(),
         "artist_delimiters": get_artist_delimiters(),
         "genre_delimiters": get_genre_delimiters(),
+        "protected_names": get_protected_names(),
         "lyrics_providers": get_lyrics_providers(),
         "lyrics_auto_fetch": get_lyrics_auto_fetch(),
         "google_translate_configured": bool(get_google_translate_api_key()),
@@ -182,7 +185,8 @@ def reset_settings(options: ResetSettingsRequest | None = None) -> dict[str, Any
     reset_to_defaults(keep_folders=opts.keep_folders, keep_keys=opts.keep_keys)
     if not opts.keep_profiles:
         profiles_service.replace_profiles([])
-    separator_service.flush_separator_cache()
+    if not separator_service.is_separation_active():
+        separator_service.flush_separator_cache()
     library.invalidate()
     return _settings_payload(get_default_output_dir(), get_output_dirs(), get_model_dir())
 
@@ -218,7 +222,8 @@ def import_backup_endpoint(request: BackupImportRequest) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     applied = result.get("applied") or {}
     if "machine_paths" in applied or "processing_and_library" in applied:
-        separator_service.flush_separator_cache()
+        if not separator_service.is_separation_active():
+            separator_service.flush_separator_cache()
         library.invalidate()
     return {
         **result,
@@ -246,6 +251,7 @@ def update_settings(settings: SettingsUpdate) -> dict[str, Any]:
     prev_midi_dir = str(get_midi_library_dir())
     prev_artist_delims = get_artist_delimiters()
     prev_genre_delims = get_genre_delimiters()
+    prev_protected_names = get_protected_names()
     prev_proc_sig = (
         get_inference_device(),
         get_separation_quality(),
@@ -275,6 +281,7 @@ def update_settings(settings: SettingsUpdate) -> dict[str, Any]:
             keep_original=settings.keep_original,
             artist_delimiters=settings.artist_delimiters,
             genre_delimiters=settings.genre_delimiters,
+            protected_names=settings.protected_names,
             midi_library_dir=settings.midi_library_dir,
             ui=settings.ui,
         )
@@ -289,7 +296,8 @@ def update_settings(settings: SettingsUpdate) -> dict[str, Any]:
         str(get_model_dir()),
     )
     if new_proc_sig != prev_proc_sig:
-        separator_service.flush_separator_cache()
+        if not separator_service.is_separation_active():
+            separator_service.flush_separator_cache()
 
     new_dirs = get_output_dirs()
     new_default = get_default_output_dir()
@@ -300,6 +308,7 @@ def update_settings(settings: SettingsUpdate) -> dict[str, Any]:
         or new_midi_dir != prev_midi_dir
         or get_artist_delimiters() != prev_artist_delims
         or get_genre_delimiters() != prev_genre_delims
+        or get_protected_names() != prev_protected_names
     ):
         library.invalidate()
 
@@ -371,6 +380,16 @@ class PickFolderRequest(BaseModel):
     start: str = ""
 
 
+class PickFileRequest(BaseModel):
+    title: str = "Select file"
+    start: str = ""
+    filters: Optional[list[dict[str, Any]]] = None
+
+
+class OpenFolderRequest(BaseModel):
+    path: str = Field(..., min_length=1, max_length=2048)
+
+
 fs_router = APIRouter(prefix="/api/fs", tags=["Filesystem"])
 
 
@@ -386,6 +405,39 @@ async def pick_native_folder(request: PickFolderRequest) -> dict[str, Optional[s
     except folder_dialog.DialogUnavailable as exc:
         raise HTTPException(status_code=501, detail=str(exc)) from exc
     return {"path": path}
+
+
+@fs_router.post("/pick-file")
+async def pick_native_file(request: PickFileRequest) -> dict[str, Optional[str]]:
+    try:
+        path = await asyncio.to_thread(
+            folder_dialog.pick_file, request.title, request.start, request.filters
+        )
+    except folder_dialog.DialogUnavailable as exc:
+        raise HTTPException(status_code=501, detail=str(exc)) from exc
+    return {"path": path}
+
+
+@fs_router.post("/open-folder")
+async def open_native_folder(request: OpenFolderRequest) -> dict[str, Any]:
+    raw = request.path.strip()
+    if not raw or "\x00" in raw:
+        raise HTTPException(status_code=400, detail="Invalid folder path")
+    target = Path(raw).expanduser().resolve()
+    allowed_roots = [
+        *(p.resolve() for p in get_output_dirs()),
+        get_midi_library_dir().resolve(),
+        get_model_dir().resolve(),
+    ]
+    if not any(target == root or target.is_relative_to(root) for root in allowed_roots):
+        raise HTTPException(status_code=403, detail="Folder is outside configured Kanta directories")
+    if not target.exists():
+        raise HTTPException(status_code=404, detail="Folder not found on disk")
+    try:
+        await asyncio.to_thread(folder_dialog.open_folder, target)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Could not open folder: {exc}") from exc
+    return {"opened": True, "path": str(target)}
 
 
 @fs_router.get("/browse")

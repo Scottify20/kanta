@@ -6,15 +6,55 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 1rem;
+  gap: 0.7rem 0.95rem;
   flex-wrap: wrap;
+
+  &.is-compact {
+    gap: 0.6rem 0.7rem;
+
+    .tabs button {
+      padding: 0 1rem;
+      font-size: 0.92rem;
+    }
+
+    .controls {
+      gap: 0.45rem;
+    }
+
+    .pill-label,
+    .fit-idle-label {
+      display: none;
+    }
+
+    .control-pill {
+      gap: 0.38rem;
+      max-width: 13.5rem;
+      padding-inline: 0.85rem;
+
+      &.fit-trigger.active {
+        padding-left: 0.55rem;
+      }
+
+      &.is-icon-only {
+        padding-inline: 0.78rem;
+      }
+    }
+
+    .pill-group.is-active .control-pill {
+      padding-right: 0.34rem;
+    }
+  }
 }
 
 .tabs {
   position: relative;
   display: inline-flex;
   align-items: center;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
   padding: 0.3rem;
+  box-sizing: border-box;
   border-radius: 99rem;
   background: rgba(255, 255, 255, 0.14);
   box-shadow:
@@ -22,11 +62,16 @@
     inset 0 -1px 0 rgba(255, 255, 255, 0.06),
     0 10px 28px rgba(0, 0, 0, 0.2);
 
+  &::-webkit-scrollbar {
+    display: none;
+  }
+
   button {
     position: relative;
     z-index: 1;
     display: inline-flex;
     align-items: center;
+    flex: none;
     height: 2.55rem;
     padding: 0 1.3rem;
     border: 0;
@@ -76,6 +121,7 @@
   align-items: center;
   gap: 0.65rem;
   flex-wrap: wrap;
+  min-width: 0;
 }
 
 .action-pill {
@@ -192,6 +238,7 @@
   cursor: pointer;
   font: inherit;
   font-size: 0.95rem;
+  white-space: nowrap;
   transition:
     background-color 180ms var(--ease-out),
     box-shadow 180ms var(--ease-out),
@@ -349,6 +396,17 @@
   white-space: nowrap;
 }
 
+.menu-count-badge {
+  flex: none;
+  padding: 0.1rem 0.48rem;
+  border-radius: 99rem;
+  background: rgba(255, 255, 255, 0.09);
+  color: rgba(255, 255, 255, 0.62);
+  font-size: 0.75rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
 .menu-check {
   flex: none;
   color: #fff;
@@ -357,6 +415,12 @@
 
 .filter-menu-list {
   min-width: 16.5rem;
+}
+
+.language-menu-list {
+  min-width: 16.5rem;
+  max-height: min(22rem, 52dvh);
+  overflow-y: auto;
 }
 
 .fit-profile-list {

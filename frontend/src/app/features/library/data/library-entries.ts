@@ -2,7 +2,13 @@ import { AlbumEntry, ArtistEntry, GenreEntry, songCover, songKey } from '../../.
 import { Playlist } from '../../../shared/services/playlists.service';
 import { SongManifest, songAlbum, songArtist, songTitle } from '../../../shared/services/songs.service';
 import { recommendSoloKey, type UserProfile } from '../../../shared/services/party-session.service';
-import { DEFAULT_GENRE_DELIMITERS, splitMetadataValues } from '../../../shared/util/metadata-delimiters';
+import {
+  DEFAULT_GENRE_DELIMITERS,
+  isAlbumPlaceholder,
+  isUnknownPlaceholder,
+  metadataValueKey,
+  splitMetadataValues,
+} from '../../../shared/util/metadata-delimiters';
 
 export type LibraryTab = 'songs' | 'genres' | 'albums' | 'artists' | 'playlists';
 export type LyricsFilter = 'all' | 'word' | 'line' | 'duet' | 'none';
@@ -58,7 +64,6 @@ export interface LibraryEntry {
 }
 
 const BASE_COLLATOR = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
-const VARIANT_COLLATOR = new Intl.Collator(undefined, { sensitivity: 'variant', numeric: true });
 const songEntryCache = new WeakMap<SongManifest, LibraryEntry>();
 
 const yearOf = (song: SongManifest): number => parseInt(String(song.year ?? ''), 10) || 0;
@@ -122,8 +127,7 @@ export const artistEntry = (artist: ArtistEntry): LibraryEntry => ({
   ...stats(artist.songs),
 });
 
-export const genreKey = (genre: string): string =>
-  genre.normalize('NFKC').toLocaleLowerCase();
+export const genreKey = (genre: string): string => metadataValueKey(genre);
 
 export const genreEntry = (genre: string, songs: SongManifest[]): LibraryEntry => ({
   key: `genre:${genreKey(genre)}`,
@@ -157,7 +161,7 @@ export function genreEntries(
 ): LibraryEntry[] {
   const grouped = new Map<string, { label: string; songs: SongManifest[] }>();
   for (const song of songs) {
-    const genres = splitMetadataValues(song.genre, delimiters);
+    const genres = splitMetadataValues(song.genre, delimiters, 'genre');
     for (const label of genres.length ? genres : ['Unknown genre']) {
       const key = genreKey(label);
       const group = grouped.get(key);
@@ -187,6 +191,11 @@ export function playlistEntry(playlist: Playlist, all: Map<string, SongManifest>
   };
 }
 
+function unknownRankForEntry(entry: LibraryEntry): number {
+  if (entry.kind === 'song' || entry.kind === 'playlist') return 0;
+  return isUnknownPlaceholder(entry.title) ? 1 : 0;
+}
+
 export function sortEntries(entries: LibraryEntry[], mode: SortMode): LibraryEntry[] {
   const compareText = BASE_COLLATOR.compare;
   const byTitle = (a: LibraryEntry, b: LibraryEntry): number => compareText(a.title, b.title);
@@ -197,20 +206,39 @@ export function sortEntries(entries: LibraryEntry[], mode: SortMode): LibraryEnt
       if (!x !== !y) return x ? -1 : 1;
       return (desc ? y - x : x - y) || byTitle(a, b);
     };
+  const compareArtist = (a: LibraryEntry, b: LibraryEntry): number => {
+    const aUnk = isUnknownPlaceholder(a.artist) ? 1 : 0;
+    const bUnk = isUnknownPlaceholder(b.artist) ? 1 : 0;
+    if (aUnk !== bUnk) return aUnk - bUnk;
+    return compareText(a.artist, b.artist);
+  };
+  const compareAlbum = (a: LibraryEntry, b: LibraryEntry): number => {
+    const aUnk = isAlbumPlaceholder(a.album) ? 1 : 0;
+    const bUnk = isAlbumPlaceholder(b.album) ? 1 : 0;
+    if (aUnk !== bUnk) return aUnk - bUnk;
+    return compareText(a.album, b.album);
+  };
+
   const compare: Record<SortMode, (a: LibraryEntry, b: LibraryEntry) => number> = {
     az: byTitle,
     za: (a, b) => byTitle(b, a),
     recent: byNumber((e) => e.added, true),
     'best-fit': byTitle,
-    artist: (a, b) => compareText(a.artist, b.artist) || compareText(a.album, b.album) || byTitle(a, b),
-    album: (a, b) => compareText(a.album, b.album) || byTitle(a, b),
+    artist: (a, b) => compareArtist(a, b) || compareAlbum(a, b) || byTitle(a, b),
+    album: (a, b) => compareAlbum(a, b) || byTitle(a, b),
     'year-new': byNumber((e) => e.year, true),
     'year-old': byNumber((e) => e.year, false),
     longest: byNumber((e) => e.duration, true),
     shortest: byNumber((e) => e.duration, false),
     'most-songs': byNumber((e) => e.count, true),
   };
-  return [...entries].sort(compare[mode]);
+
+  return [...entries].sort((a, b) => {
+    const aUnk = unknownRankForEntry(a);
+    const bUnk = unknownRankForEntry(b);
+    if (aUnk !== bUnk) return aUnk - bUnk;
+    return compare[mode](a, b);
+  });
 }
 
 export function sortSongsByVocalFit(
@@ -237,15 +265,21 @@ export function sortSongsByVocalFit(
   return scored.map((item) => item.song);
 }
 
+/** Groups an artist's tracks cleanly by normalized album name with placeholders (Unknown/MIDI Karaoke) last. */
 export function sortArtistSongs(songs: SongManifest[]): SongManifest[] {
-  return [...songs].sort(
-    (a, b) =>
-      BASE_COLLATOR.compare(songAlbum(a), songAlbum(b)) ||
-      VARIANT_COLLATOR.compare(a.album, b.album) ||
+  return [...songs].sort((a, b) => {
+    const aAlb = songAlbum(a);
+    const bAlb = songAlbum(b);
+    const aUnk = isAlbumPlaceholder(aAlb) ? 1 : 0;
+    const bUnk = isAlbumPlaceholder(bAlb) ? 1 : 0;
+    if (aUnk !== bUnk) return aUnk - bUnk;
+    return (
+      BASE_COLLATOR.compare(metadataValueKey(aAlb), metadataValueKey(bAlb)) ||
       (a.disc_number ?? 1) - (b.disc_number ?? 1) ||
       (a.track_number ?? 0) - (b.track_number ?? 0) ||
-      BASE_COLLATOR.compare(songTitle(a), songTitle(b)),
-  );
+      BASE_COLLATOR.compare(songTitle(a), songTitle(b))
+    );
+  });
 }
 
 export const formatRuntime = (seconds: number): string => {

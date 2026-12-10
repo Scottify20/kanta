@@ -9,16 +9,16 @@
   <button
     popup-trigger
     class="mic-toggle"
-    [class.is-mic-active]="micPitch.active()"
-    [class.is-singing]="micPitch.isSinging()"
-    [class.is-clipping]="micPitch.isClipping()"
-    [class.is-feedback-muted]="micPitch.feedbackAlert() !== null"
+    [class.is-mic-active]="micPitch.active() && !micPitch.muted()"
+    [class.is-singing]="micPitch.isSinging() && !micPitch.muted()"
+    [class.is-clipping]="micPitch.isClipping() && !micPitch.muted()"
+    [class.is-feedback-muted]="micPitch.feedbackAlert() !== null || (micPitch.active() && micPitch.muted())"
     type="button"
     aria-label="Mic and Voice FX"
     [appTooltip]="triggerTooltip()"
     (click)="onTriggerInteract()"
   >
-    @if (micPitch.active()) {
+    @if (micPitch.active() && !micPitch.muted()) {
       <span
         class="mic-level-backdrop"
         [style.transform]="'scaleY(' + micPitch.inputLevel() + ')'"
@@ -28,7 +28,7 @@
     <span class="mic-icon-wrap" aria-hidden="true">
       @if (micPitch.feedbackAlert()) {
         <svg lucideVolumeX [size]="17"></svg>
-      } @else if (micPitch.active()) {
+      } @else if (micPitch.active() && !micPitch.muted()) {
         <svg lucideMic [size]="17"></svg>
       } @else {
         <svg lucideMicOff [size]="17"></svg>
@@ -36,6 +36,7 @@
     </span>
     @if (
       micPitch.active() &&
+      !micPitch.muted() &&
       !micPitch.feedbackAlert() &&
       !fxVisuallyBypassed() &&
       voiceFx.activeEffectCount() > 0
@@ -44,291 +45,304 @@
     }
   </button>
 
-  <section popup-content class="mic-fx-popover">
-    <div #scrollHost class="popover-scroll" (scroll)="onScroll($event)">
-      <!-- Sticky Progressive-Blur Overlay Header -->
-      <header class="popover-header" [class.is-stuck]="headerStuck()">
-        <div class="header-top-row">
+  <section #scrollHost popup-content class="mic-fx-popover" (scroll)="onScroll($event)">
+    <!-- Sticky Header: Master Mic Power + Quick Mute + Live VU + 3-Tab Bar -->
+    <header class="popover-header" [class.is-stuck]="headerStuck()">
+      <div class="header-top-row">
+        <div class="header-title-group">
           <strong>Mic &amp; Voice FX</strong>
-          <div class="header-badges">
-            @if (micPitch.isClipping()) {
-              <span
-                class="clip-pill"
-                appTooltip="Raw microphone input is clipping — lower Windows mic gain slightly"
-              >
-                Clip
-              </span>
-            }
-            @if (micPitch.active() && micPitch.detectedNote(); as note) {
-              <span class="pitch-pill" [class.is-singing]="micPitch.isSinging()">{{ note }}</span>
-            }
-            <label
-              class="switch-wrap"
-              [appTooltip]="
-                micPitch.starting()
-                  ? 'Starting microphone…'
-                  : micPitch.active()
-                    ? 'Turn microphone off'
-                    : 'Turn microphone on'
-              "
+          @if (micPitch.isClipping() && !micPitch.muted()) {
+            <span
+              class="clip-pill"
+              appTooltip="Raw microphone input is clipping — lower system mic gain slightly"
             >
-              <span class="visually-hidden">Microphone power</span>
-              <input
-                class="switch"
-                type="checkbox"
-                role="switch"
-                [checked]="micPitch.active()"
-                [disabled]="micPitch.starting() || !micPitch.supported()"
-                (change)="onMicPowerChange($event)"
-              />
-            </label>
-          </div>
+              Clip
+            </span>
+          }
+          @if (micPitch.active() && !micPitch.muted() && micPitch.detectedNote(); as note) {
+            <span class="pitch-pill" [class.is-singing]="micPitch.isSinging()">{{ note }}</span>
+          }
         </div>
 
-        @if (micPitch.active()) {
-          <div class="vu-row">
-            <div class="vu-track" aria-hidden="true">
-              <span
-                class="vu-fill"
-                [class.is-singing]="micPitch.isSinging()"
-                [class.is-clipping]="micPitch.isClipping() || micPitch.feedbackAlert() !== null"
-                [style.transform]="'scaleX(' + micPitch.inputLevel() + ')'"
-              ></span>
-            </div>
-            <span
-              class="vu-meta"
-              [class.is-open]="
-                micPitch.calibrating() ||
-                (micPitch.noiseGateEnabled() ? micPitch.gateOpen() : micPitch.active())
+        <div class="header-right-controls">
+          @if (micPitch.active()) {
+            <button
+              type="button"
+              data-keep-open
+              class="mute-pill-btn"
+              [class.is-muted]="micPitch.muted()"
+              [attr.aria-pressed]="micPitch.muted()"
+              [appTooltip]="
+                (micPitch.muted() ? 'Unmute microphone' : 'Mute microphone') +
+                (micMuteShortcutLabel() ? ' (' + micMuteShortcutLabel() + ')' : '')
               "
+              (click)="toggleMicMute()"
+            >
+              {{ micPitch.muted() ? 'Muted' : 'Mute' }}
+            </button>
+          }
+
+          <label
+            class="switch-wrap"
+            [appTooltip]="
+              micPitch.starting()
+                ? 'Starting microphone…'
+                : micPitch.active()
+                  ? 'Turn microphone off'
+                  : 'Turn microphone on'
+            "
+          >
+            <span class="visually-hidden">Microphone power</span>
+            <input
+              class="switch"
+              type="checkbox"
+              role="switch"
+              [checked]="micPitch.active()"
+              [disabled]="micPitch.starting() || !micPitch.supported()"
+              (change)="onMicPowerChange($event)"
+            />
+          </label>
+        </div>
+      </div>
+
+      @if (micPitch.active()) {
+        <div class="vu-row">
+          <div class="vu-track" aria-hidden="true">
+            <span
+              class="vu-fill"
+              [class.is-singing]="micPitch.isSinging() && !micPitch.muted()"
               [class.is-clipping]="micPitch.isClipping() || micPitch.feedbackAlert() !== null"
-            >
-              {{ vuStatusText() }}
-            </span>
-          </div>
-        }
-      </header>
-
-      <!-- Scrollable Popover Body -->
-      <div class="popover-body">
-        @if (micPitch.error(); as micErr) {
-          <p class="status-banner is-error" role="alert">{{ micErr }}</p>
-        }
-
-        <!-- Acoustic Feedback Auto-Mute Recovery Banner -->
-        @if (micPitch.feedbackAlert()) {
-          <div class="feedback-banner" role="alert">
-            <div class="feedback-banner-head">
-              <span class="feedback-title">
-                <svg lucideVolumeX [size]="14" aria-hidden="true"></svg>
-                <span>Feedback muted ({{ formattedFeedbackFreq() }})</span>
-              </span>
-              <button
-                type="button"
-                class="banner-close-btn"
-                aria-label="Dismiss feedback alert"
-                (click)="dismissFeedbackAlert()"
-              >
-                <svg lucideX [size]="13" aria-hidden="true"></svg>
-              </button>
-            </div>
-            <p class="feedback-copy">
-              Live monitor was muted to stop speaker ringing. Move the mic away from speakers or
-              switch to headphones before resuming.
-            </p>
-            <div class="feedback-actions">
-              <button
-                type="button"
-                class="feedback-btn is-primary"
-                (click)="resumeAfterFeedback(true)"
-              >
-                Resume −22%
-              </button>
-              <button
-                type="button"
-                class="feedback-btn"
-                (click)="dismissFeedbackAlert()"
-              >
-                Dismiss
-              </button>
-            </div>
-          </div>
-        }
-
-        @if (micPitch.calibrating() || micPitch.calibrationMessage()) {
-          <div
-            class="status-banner"
-            [class.is-calibrating]="micPitch.calibrating()"
-            [class.is-warn]="!micPitch.calibrating() && micPitch.lastCalibration()?.clipped"
-            role="status"
-          >
-            @if (micPitch.calibrating()) {
-              <div class="cal-stage-head">
-                <span class="cal-stage-pill">{{ calibrationStageLabel() }}</span>
-                @if (voiceFx.bypassedForCalibration()) {
-                  <span class="cal-fx-note">FX dry during test</span>
-                }
-                <output>{{ calibrationStatusOutput() }}</output>
-              </div>
+              [style.transform]="'scaleX(' + (micPitch.muted() ? 0 : micPitch.inputLevel()) + ')'"
+            ></span>
+            @if (micPitch.noiseGateEnabled() && !micPitch.muted()) {
+              <span
+                class="vu-gate-tick"
+                [style.left.%]="vuGateMarkerPercent()"
+                [class.is-open]="micPitch.gateOpen()"
+              ></span>
             }
-            <div class="status-copy">
-              <span>{{ micPitch.calibrationMessage() }}</span>
-            </div>
-            @if (micPitch.calibrating()) {
-              <span class="cal-progress-track" aria-hidden="true">
+          </div>
+          <span
+            class="vu-meta"
+            [class.is-open]="
+              !micPitch.muted() &&
+              (micPitch.noiseGateEnabled() ? micPitch.gateOpen() : micPitch.active())
+            "
+            [class.is-clipping]="micPitch.isClipping() || micPitch.feedbackAlert() !== null || micPitch.muted()"
+          >
+            {{ vuStatusText() }}
+          </span>
+        </div>
+      }
+
+      <!-- 3-Tab Switcher -->
+      <div
+        class="tab-segment"
+        [style.--tab-index]="activeTabIndex()"
+        role="tablist"
+        aria-label="Mic and Voice FX sections"
+        (keydown)="onTabKeydown($event)"
+      >
+        <span class="tab-indicator" aria-hidden="true"></span>
+        @for (tab of tabs; track tab.id) {
+          <button
+            type="button"
+            role="tab"
+            data-keep-open
+            [class.active]="activeTab() === tab.id"
+            [attr.aria-selected]="activeTab() === tab.id"
+            (click)="selectTab(tab.id)"
+          >
+            <span>{{ tab.label }}</span>
+            @if (tab.id === 'effects' && !fxVisuallyBypassed() && voiceFx.activeEffectCount() > 0) {
+              <span class="tab-badge">{{ voiceFx.activeEffectCount() }}</span>
+            }
+          </button>
+        }
+      </div>
+    </header>
+
+    <!-- Global Error & Feedback Alerts -->
+    @if (micPitch.error(); as micErr) {
+      <p class="status-banner is-error" role="alert">{{ micErr }}</p>
+    }
+
+    @if (micPitch.feedbackAlert()) {
+      <div class="feedback-banner" role="alert">
+        <div class="feedback-banner-head">
+          <span class="feedback-title">
+            <svg lucideVolumeX [size]="14" aria-hidden="true"></svg>
+            <span>Feedback muted ({{ formattedFeedbackFreq() }})</span>
+          </span>
+          <button
+            type="button"
+            data-keep-open
+            class="banner-close-btn"
+            aria-label="Dismiss feedback alert"
+            (click)="dismissFeedbackAlert()"
+          >
+            <svg lucideX [size]="13" aria-hidden="true"></svg>
+          </button>
+        </div>
+        <p class="feedback-copy">
+          Live monitor was muted to stop speaker ringing. Move the mic away from speakers or switch
+          to headphones before resuming.
+        </p>
+        <div class="feedback-actions">
+          <button
+            type="button"
+            data-keep-open
+            class="feedback-btn is-primary"
+            (click)="resumeAfterFeedback(true)"
+          >
+            Resume −22%
+          </button>
+          <button
+            type="button"
+            data-keep-open
+            class="feedback-btn"
+            (click)="dismissFeedbackAlert()"
+          >
+            Dismiss
+          </button>
+        </div>
+      </div>
+    }
+
+    <!-- =================================================================== -->
+    <!-- TAB 1: MIC & VOCAL POCKET                                           -->
+    <!-- =================================================================== -->
+    @if (activeTab() === 'mic') {
+      <div class="tab-body" role="tabpanel">
+        <!-- Grouped Live Monitoring & Input Gain Card -->
+        <div class="glass-card">
+          <!-- Live Monitor + Volume (with 100% unity detent) -->
+          <div
+            class="control-slider"
+            [class.is-muted]="!micPitch.monitorEnabled() || micPitch.muted()"
+            [class.is-dragging]="draggingSlider() === 'monitor'"
+          >
+            <div class="slider-header">
+              <label for="mic-live-monitor" class="channel-label">
                 <span
-                  class="cal-progress-fill"
-                  [class.is-waiting]="micPitch.calibrationStage() === 'waiting-voice'"
-                  [style.transform]="'scaleX(' + micPitch.calibrationProgress() + ')'"
-                ></span>
-              </span>
-            }
-          </div>
-        }
-
-        <!-- Section 1: Live Microphone, Input Trim, Mix Matching, Calibrated Profile & Hardware Drawer -->
-        <div class="popover-section">
-          <div
-            class="preset-segment"
-            [style.--preset-index]="activeCaptureModeIndex()"
-            role="group"
-            aria-label="Microphone input processing"
-          >
-            <span class="preset-indicator" aria-hidden="true"></span>
-            @for (opt of captureModes; track opt.id) {
-              <button
-                type="button"
-                [appTooltip]="opt.tip"
-                [class.active]="micPitch.captureMode() === opt.id"
-                [attr.aria-pressed]="micPitch.captureMode() === opt.id"
-                [disabled]="micPitch.starting() || micPitch.calibrating() || !micPitch.supported()"
-                (click)="setCaptureMode(opt.id)"
-              >
-                {{ opt.label }}
-              </button>
-            }
-          </div>
-
-          <div class="sliders-stack">
-            <!-- Live Monitor + Volume -->
-            <div
-              class="control-slider"
-              [class.is-muted]="!micPitch.monitorEnabled()"
-              [class.is-dragging]="draggingSlider() === 'monitor'"
-            >
-              <div class="slider-header">
-                <label for="mic-live-monitor" class="channel-label">
-                  <span
-                    class="channel-icon"
-                    [class.is-accent]="micPitch.monitorEnabled()"
-                    aria-hidden="true"
-                  >
-                    <svg lucideHeadphones [size]="14"></svg>
-                  </span>
-                  <span>Live monitor</span>
-                </label>
-                <div class="header-right-controls">
-                  <output [class.is-zero]="!micPitch.monitorEnabled()">
-                    {{ micPitch.monitorEnabled() ? monitorVolumePercent() + '%' : 'Off' }}
-                  </output>
-                  <input
-                    id="mic-live-monitor"
-                    class="switch is-compact"
-                    type="checkbox"
-                    role="switch"
-                    [checked]="micPitch.monitorEnabled()"
-                    [disabled]="micPitch.starting() || !micPitch.supported()"
-                    (change)="toggleMonitor($event)"
-                  />
-                </div>
-              </div>
-
-              <div
-                class="slider-control is-accent"
-                [style.--fill]="micPitch.monitorEnabled() ? monitorVolumeRatio() : 0"
-              >
-                <span class="slider-track" aria-hidden="true">
-                  <span class="slider-fill"></span>
+                  class="channel-icon"
+                  [class.is-accent]="micPitch.monitorEnabled() && !micPitch.muted()"
+                  aria-hidden="true"
+                >
+                  <svg lucideHeadphones [size]="15"></svg>
                 </span>
+                <span>Live monitor</span>
+              </label>
+              <div class="header-right-controls">
+                <output [class.is-zero]="!micPitch.monitorEnabled() || micPitch.muted()">
+                  {{
+                    micPitch.muted()
+                      ? 'Muted'
+                      : micPitch.monitorEnabled()
+                        ? monitorVolumePercent() + '%'
+                        : 'Off'
+                  }}
+                </output>
                 <input
-                  type="range"
-                  min="0"
-                  max="1.5"
-                  step="0.02"
-                  [value]="micPitch.monitorVolume()"
-                  [disabled]="!micPitch.monitorEnabled()"
-                  (pointerdown)="startDrag('monitor')"
-                  (pointerup)="endDrag('monitor')"
-                  (pointercancel)="endDrag('monitor')"
-                  (blur)="endDrag('monitor')"
-                  (input)="setMonitorVolume($event)"
-                  aria-label="Live microphone monitor volume"
+                  id="mic-live-monitor"
+                  class="switch is-compact"
+                  type="checkbox"
+                  role="switch"
+                  [checked]="micPitch.monitorEnabled()"
+                  [disabled]="micPitch.starting() || !micPitch.supported()"
+                  (change)="toggleMonitor($event)"
                 />
               </div>
             </div>
 
-            <!-- Calibrated Pre-FX Input Trim -->
             <div
-              class="control-slider"
-              [class.is-dragging]="draggingSlider() === 'trim'"
+              class="slider-control is-accent"
+              [style.--fill]="micPitch.monitorEnabled() && !micPitch.muted() ? monitorVolumeRatio() : 0"
             >
-              <div class="slider-header">
-                <span
-                  class="channel-label is-static"
-                  appTooltip="Matches your microphone loudness to Kanta's -18 LUFS ReplayGain & MIDI mix before Voice FX"
-                >
-                  <span>Input trim</span>
-                </span>
-                <button
-                  type="button"
-                  class="value-pill-btn"
-                  [class.is-active]="inputTrimModified()"
-                  [disabled]="!inputTrimModified()"
-                  [appTooltip]="
-                    inputTrimModified() ? 'Reset calibration & input trim for this mic mode' : ''
-                  "
-                  (click)="resetInputTrim()"
-                >
-                  {{ formattedInputTrim() }}
-                </button>
-              </div>
-
-              <div class="slider-control" [style.--fill]="inputTrimRatio()">
-                <span class="slider-track" aria-hidden="true">
-                  <span class="slider-fill"></span>
-                </span>
-                <input
-                  type="range"
-                  min="-24"
-                  max="12"
-                  step="0.5"
-                  [value]="micPitch.inputTrimDb()"
-                  (pointerdown)="startDrag('trim')"
-                  (pointerup)="endDrag('trim')"
-                  (pointercancel)="endDrag('trim')"
-                  (blur)="endDrag('trim')"
-                  (input)="setInputTrim($event)"
-                  aria-label="Microphone input trim in dB"
-                />
-              </div>
+              <span class="slider-track" aria-hidden="true">
+                <span class="slider-fill"></span>
+              </span>
+              <span class="slider-detent" style="left: 66.67%" aria-hidden="true"></span>
+              <input
+                type="range"
+                min="0"
+                max="1.5"
+                step="0.02"
+                [value]="micPitch.monitorVolume()"
+                [disabled]="!micPitch.monitorEnabled()"
+                (pointerdown)="startDrag('monitor')"
+                (pointerup)="endDrag('monitor')"
+                (pointercancel)="endDrag('monitor')"
+                (blur)="endDrag('monitor')"
+                (dblclick)="resetMonitorVolume()"
+                (input)="setMonitorVolume($event)"
+                aria-label="Live microphone monitor volume"
+              />
             </div>
           </div>
 
-          <!-- Dynamic Post-FX Song, ReplayGain, MIDI & Output Boost Level Matching -->
-          <div class="mix-match-row" [class.is-off]="!micPitch.matchMixLoudness()">
+          <div class="card-divider"></div>
+
+          <!-- Pre-FX Input Trim (with 0 dB detent) -->
+          <div class="control-slider" [class.is-dragging]="draggingSlider() === 'trim'">
+            <div class="slider-header">
+              <span
+                class="channel-label is-static"
+                appTooltip="Matches your microphone loudness to Kanta's -18 LUFS ReplayGain & MIDI mix before Voice FX"
+              >
+                <span>Input trim</span>
+              </span>
+              <button
+                type="button"
+                data-keep-open
+                class="value-pill-btn"
+                [class.is-active]="inputTrimModified()"
+                [disabled]="!inputTrimModified()"
+                [appTooltip]="
+                  inputTrimModified() ? 'Reset calibration & input trim for this mic mode' : ''
+                "
+                (click)="resetInputTrim()"
+              >
+                {{ formattedInputTrim() }}
+              </button>
+            </div>
+
+            <div class="slider-control" [style.--fill]="inputTrimRatio()">
+              <span class="slider-track" aria-hidden="true">
+                <span class="slider-fill"></span>
+              </span>
+              <span class="slider-detent" style="left: 66.67%" aria-hidden="true"></span>
+              <input
+                type="range"
+                min="-24"
+                max="12"
+                step="0.5"
+                [value]="micPitch.inputTrimDb()"
+                (pointerdown)="startDrag('trim')"
+                (pointerup)="endDrag('trim')"
+                (pointercancel)="endDrag('trim')"
+                (blur)="endDrag('trim')"
+                (dblclick)="resetInputTrimOnly()"
+                (input)="setInputTrim($event)"
+                aria-label="Microphone input trim in dB"
+              />
+            </div>
+          </div>
+
+          <div class="card-divider"></div>
+
+          <!-- Auto Mix-Level Matching -->
+          <div class="compact-switch-row" [class.is-off]="!micPitch.matchMixLoudness()">
             <label
               for="mic-match-mix-switch"
-              class="mix-match-copy"
-              appTooltip="Automatically matches Output boost, ReplayGain, MIDI trim, and untagged song loudness post-FX without lowering your voice when you turn down stems"
+              class="row-copy"
+              appTooltip="Automatically matches Output boost, ReplayGain, MIDI trim, and untagged song loudness post-FX"
             >
-              <span class="mix-match-title">Match song &amp; boost level</span>
-              <span class="mix-match-reason">{{ micPitch.mixMatchReason() }}</span>
+              <span class="row-title">Match song &amp; boost level</span>
+              <span class="row-sub">{{ micPitch.mixMatchReason() }}</span>
             </label>
             <div class="header-right-controls">
-              <span
-                class="mix-match-pill"
-                [class.is-active]="hasActiveMixMatchOffset()"
-              >
+              <span class="meta-chip" [class.is-active]="hasActiveMixMatchOffset()">
                 {{ formattedMixMatchDb() }}
               </span>
               <input
@@ -341,305 +355,171 @@
               />
             </div>
           </div>
+        </div>
 
-          <!-- Per-Mode Calibrated Mic Profile Card (Corrective 3-Band EQ + Auto Vocal Leveler) -->
-          @if (micPitch.lastCalibration(); as cal) {
-            <div class="calibration-card" [class.is-bypassed]="micPitch.calibrating()">
-              <div class="calibration-card-head">
-                <div class="cal-card-title-row">
-                  <span class="calibration-card-title">Calibrated mic profile</span>
-                  <div class="cal-card-badges">
-                    <span class="cal-meta-pill">{{ captureModeLabel(cal.captureMode) }}</span>
-                    <span class="cal-meta-pill is-snr">{{ cal.snrDb.toFixed(0) }} dB SNR</span>
-                  </div>
-                </div>
-                <span class="calibration-summary">{{ micPitch.calibrationSummaryText() }}</span>
-              </div>
-
-              <div class="calibration-toggles">
-                <div class="cal-toggle-row">
-                  <label
-                    for="mic-cal-eq"
-                    class="drawer-label"
-                    [appTooltip]="
-                      cal.captureMode === 'denoise'
-                        ? '70 Hz sub-rumble filter + pitch-aware mud cut & SNR-guarded clarity EQ (air boost skipped in Denoise mode)'
-                        : '70 Hz sub-rumble filter + pitch-aware mud cut & SNR-guarded clarity/air EQ before Voice FX'
-                    "
-                  >
-                    Corrective Mic EQ
-                  </label>
-                  <input
-                    id="mic-cal-eq"
-                    class="switch is-compact"
-                    type="checkbox"
-                    role="switch"
-                    [checked]="micPitch.calibrationEqEnabled()"
-                    [disabled]="micPitch.calibrating()"
-                    (change)="toggleCalibrationEq($event)"
-                  />
-                </div>
-
-                <div class="cal-toggle-row">
-                  <label
-                    for="mic-cal-leveler"
-                    class="drawer-label"
-                    [appTooltip]="
-                      'Gentle pre-FX vocal leveler (' +
-                      cal.levelerRatio +
-                      ':1 at ' +
-                      cal.levelerThresholdDb +
-                      ' dB); Voice FX Compressor backs off automatically to prevent double compression'
-                    "
-                  >
-                    Auto Vocal Leveler
-                  </label>
-                  <input
-                    id="mic-cal-leveler"
-                    class="switch is-compact"
-                    type="checkbox"
-                    role="switch"
-                    [checked]="micPitch.calibrationLevelerEnabled()"
-                    [disabled]="micPitch.calibrating()"
-                    (change)="toggleCalibrationLeveler($event)"
-                  />
-                </div>
-              </div>
-            </div>
-          }
-
-          <!-- Collapsible Mic Hardware & Safety Drawer -->
-          <button
-            type="button"
-            class="drawer-toggle"
-            [class.is-open]="micSettingsOpen()"
-            [attr.aria-expanded]="micSettingsOpen()"
-            aria-controls="mic-settings-drawer"
-            (click)="toggleMicSettings()"
-          >
-            <span class="toggle-summary">
-              <svg lucideSlidersHorizontal [size]="12" aria-hidden="true"></svg>
-              <span>{{ micPitch.activeDeviceLabel() }}</span>
+        <!-- Range-Aware Dynamic Vocal Pocket Card (works with PC mic or external PA mixer) -->
+        <div
+          class="glass-card"
+          [class.is-engaged]="vocalPocket.engaged()"
+          [class.is-dragging]="draggingSlider() === 'pocket'"
+        >
+          <div class="slider-header">
+            <span
+              class="channel-label is-static"
+              appTooltip="Gently carves space in the accompaniment around the active singer's range + 2.8 kHz presence so your voice stands out without adding feedback risk"
+            >
+              <span
+                class="channel-icon"
+                [class.is-accent]="vocalPocket.depth() > 0.005"
+                aria-hidden="true"
+              >
+                <svg lucideVolume2 [size]="15"></svg>
+              </span>
+              <span>Vocal pocket</span>
+              @if (vocalPocket.engaged()) {
+                <span class="live-carve-dot" aria-hidden="true"></span>
+              }
             </span>
-            <svg
-              lucideChevronDown
-              class="chevron-icon"
-              [class.is-rotated]="micSettingsOpen()"
-              [size]="13"
-              aria-hidden="true"
-            ></svg>
-          </button>
 
-          <div
-            id="mic-settings-drawer"
-            class="settings-drawer"
-            [class.is-open]="micSettingsOpen()"
-            [attr.aria-hidden]="!micSettingsOpen()"
-          >
-            <div class="settings-drawer-inner">
-              <div class="settings-drawer-content">
-                @if (micPitch.devices().length > 0) {
-                  <label class="drawer-field">
-                    <span>Input device</span>
-                    <select
-                      class="mic-select"
-                      [attr.tabindex]="micSettingsOpen() ? 0 : -1"
-                      [disabled]="micPitch.calibrating()"
-                      [value]="micPitch.selectedDeviceId()"
-                      (change)="setMicDevice($event)"
-                    >
-                      <option value="">System default</option>
-                      @for (dev of micPitch.devices(); track dev.deviceId) {
-                        <option [value]="dev.deviceId">{{ dev.label }}</option>
-                      }
-                    </select>
-                  </label>
-                }
-
-                <div
-                  class="control-slider is-compact"
-                  [class.is-muted]="!micPitch.noiseGateEnabled()"
-                  [class.is-dragging]="draggingSlider() === 'gate'"
-                >
-                  <div class="slider-header">
-                    <label
-                      for="mic-noise-gate-switch"
-                      class="drawer-label"
-                      appTooltip="Optional software noise gate for raw mic mode"
-                    >
-                      Noise gate
-                    </label>
-                    <div class="header-right-controls">
-                      <output [class.is-zero]="!micPitch.noiseGateEnabled()">
-                        {{ micPitch.noiseGateEnabled() ? micPitch.gateThresholdDb() + ' dB' : 'Off' }}
-                      </output>
-                      <input
-                        id="mic-noise-gate-switch"
-                        class="switch is-compact"
-                        type="checkbox"
-                        role="switch"
-                        [attr.tabindex]="micSettingsOpen() ? 0 : -1"
-                        [checked]="micPitch.noiseGateEnabled()"
-                        (change)="toggleNoiseGate($event)"
-                      />
-                    </div>
-                  </div>
-                  <div
-                    class="slider-control is-compact"
-                    [style.--fill]="micPitch.noiseGateEnabled() ? gateRatio() : 0"
-                  >
-                    <span class="slider-track" aria-hidden="true">
-                      <span class="slider-fill"></span>
-                    </span>
-                    <input
-                      type="range"
-                      min="-68"
-                      max="-20"
-                      step="1"
-                      [attr.tabindex]="micSettingsOpen() ? 0 : -1"
-                      [disabled]="!micPitch.noiseGateEnabled()"
-                      [value]="micPitch.gateThresholdDb()"
-                      (pointerdown)="startDrag('gate')"
-                      (pointerup)="endDrag('gate')"
-                      (pointercancel)="endDrag('gate')"
-                      (blur)="endDrag('gate')"
-                      (input)="setGateThreshold($event)"
-                      aria-label="Noise gate threshold"
-                    />
-                  </div>
-                </div>
-
-                <div class="drawer-field">
-                  <span>Vocal detection sensitivity</span>
-                  <div
-                    class="mini-segment"
-                    [style.--seg-index]="activeMicSensitivityIndex()"
-                    role="group"
-                    aria-label="Vocal detection sensitivity"
-                  >
-                    <span class="mini-indicator" aria-hidden="true"></span>
-                    @for (opt of micSensitivities; track opt.id) {
-                      <button
-                        type="button"
-                        [attr.tabindex]="micSettingsOpen() ? 0 : -1"
-                        [appTooltip]="opt.tip"
-                        [class.active]="micPitch.sensitivity() === opt.id"
-                        [attr.aria-pressed]="micPitch.sensitivity() === opt.id"
-                        (click)="setMicSensitivity(opt.id)"
-                      >
-                        {{ opt.label }}
-                      </button>
-                    }
-                  </div>
-                </div>
-
-                <div
-                  class="control-slider is-compact"
-                  [class.is-dragging]="draggingSlider() === 'hold'"
-                >
-                  <div class="slider-header">
-                    <span class="drawer-label">Auto-guide silence hold</span>
-                    <output>{{ melodyGuide.autoResumeDelaySec().toFixed(1) }}s</output>
-                  </div>
-                  <div class="slider-control is-compact" [style.--fill]="holdDelayRatio()">
-                    <span class="slider-track" aria-hidden="true">
-                      <span class="slider-fill"></span>
-                    </span>
-                    <input
-                      type="range"
-                      min="0.5"
-                      max="5"
-                      step="0.1"
-                      [attr.tabindex]="micSettingsOpen() ? 0 : -1"
-                      [value]="melodyGuide.autoResumeDelaySec()"
-                      (pointerdown)="startDrag('hold')"
-                      (pointerup)="endDrag('hold')"
-                      (pointercancel)="endDrag('hold')"
-                      (blur)="endDrag('hold')"
-                      (input)="setAutoResumeDelay($event)"
-                      aria-label="Auto guide melody silence hold delay"
-                    />
-                  </div>
-                </div>
-
-                <div
-                  class="control-slider is-compact"
-                  [class.is-dragging]="draggingSlider() === 'floor'"
-                >
-                  <div class="slider-header">
-                    <span class="drawer-label">Auto-guide duck floor</span>
-                    <output>{{ duckFloorPercent() }}%</output>
-                  </div>
-                  <div class="slider-control is-compact" [style.--fill]="duckFloorRatio()">
-                    <span class="slider-track" aria-hidden="true">
-                      <span class="slider-fill"></span>
-                    </span>
-                    <input
-                      type="range"
-                      min="0"
-                      max="0.4"
-                      step="0.02"
-                      [attr.tabindex]="micSettingsOpen() ? 0 : -1"
-                      [value]="melodyGuide.autoDuckFloor()"
-                      (pointerdown)="startDrag('floor')"
-                      (pointerup)="endDrag('floor')"
-                      (pointercancel)="endDrag('floor')"
-                      (blur)="endDrag('floor')"
-                      (input)="setAutoDuckFloor($event)"
-                      aria-label="Auto guide melody duck floor"
-                    />
-                  </div>
-                </div>
-
-                <div class="drawer-toggles-group">
-                  <div class="drawer-toggle-row">
-                    <label
-                      for="mic-feedback-guard-switch"
-                      class="drawer-label"
-                      appTooltip="Detects sustained narrowband speaker-to-mic howling (350 Hz – 8 kHz) and instantly mutes Live Monitor to protect ears and speakers"
-                    >
-                      Feedback auto-mute
-                    </label>
-                    <input
-                      id="mic-feedback-guard-switch"
-                      class="switch is-compact"
-                      type="checkbox"
-                      role="switch"
-                      [attr.tabindex]="micSettingsOpen() ? 0 : -1"
-                      [checked]="micPitch.feedbackGuardEnabled()"
-                      (change)="toggleFeedbackGuard($event)"
-                    />
-                  </div>
-
-                  <div class="drawer-toggle-row">
-                    <label
-                      for="mic-aec-switch"
-                      class="drawer-label"
-                      appTooltip="Rejects speaker bleed for Auto Guide Melody. Automatically turned off when Live Monitor is active so your voice is not cancelled."
-                    >
-                      Echo cancellation
-                    </label>
-                    <input
-                      id="mic-aec-switch"
-                      class="switch is-compact"
-                      type="checkbox"
-                      role="switch"
-                      [attr.tabindex]="micSettingsOpen() ? 0 : -1"
-                      [checked]="micPitch.echoCancellation()"
-                      (change)="toggleEchoCancellation($event)"
-                    />
-                  </div>
-                </div>
-              </div>
+            <div class="header-right-controls">
+              <output [class.is-zero]="vocalPocket.depth() <= 0.005">
+                {{ vocalPocket.depthPercent() === 0 ? 'Off' : vocalPocket.depthPercent() + '%' }}
+              </output>
+              <button
+                type="button"
+                data-keep-open
+                class="mini-pill-toggle"
+                [class.is-active]="vocalPocket.dynamic()"
+                [disabled]="vocalPocket.depth() <= 0.005"
+                [attr.aria-pressed]="vocalPocket.dynamic()"
+                appTooltip="Deepens the carve while singing and relaxes during instrumental breaks"
+                (click)="vocalPocket.setDynamic(!vocalPocket.dynamic())"
+              >
+                Dynamic
+              </button>
             </div>
+          </div>
+
+          <span class="row-sub">{{ vocalPocket.statusText() }}</span>
+
+          <div class="slider-control is-accent" [style.--fill]="vocalPocket.depth()">
+            <span class="slider-track" aria-hidden="true">
+              <span class="slider-fill"></span>
+            </span>
+            <input
+              type="range"
+              min="0"
+              max="1"
+              step="0.05"
+              [value]="vocalPocket.depth()"
+              (pointerdown)="startDrag('pocket')"
+              (pointerup)="endDrag('pocket')"
+              (pointercancel)="endDrag('pocket')"
+              (blur)="endDrag('pocket')"
+              (dblclick)="resetVocalPocket()"
+              (input)="setVocalPocketDepth($event)"
+              aria-label="Vocal pocket music carve depth"
+            />
+          </div>
+
+          <div class="chip-strip" role="group" aria-label="Vocal pocket presets">
+            @for (preset of vocalPocket.presets; track preset.id) {
+              <button
+                type="button"
+                data-keep-open
+                class="chip-btn"
+                [class.is-active]="vocalPocket.activePreset() === preset.id"
+                [appTooltip]="preset.tip"
+                (click)="applyPocketPreset(preset.id)"
+              >
+                {{ preset.label }}
+              </button>
+            }
           </div>
         </div>
 
-        <!-- Section 2: Dynamic Voice Effects Rack -->
-        <div class="popover-section fx-section" [class.is-bypassed]="fxVisuallyBypassed()">
-          <header class="section-header">
+        <!-- Calibrated Profile Card or Compact Uncalibrated Invite -->
+        @if (micPitch.lastCalibration(); as cal) {
+          <div class="calibration-card">
+            <div class="cal-card-head">
+              <span class="calibration-card-title">Calibrated profile</span>
+              <div class="header-right-controls">
+                <span class="meta-chip">{{ captureModeLabel(cal.captureMode) }}</span>
+                <span class="meta-chip is-active">{{ roundWhole(cal.snrDb) }} dB SNR</span>
+              </div>
+            </div>
+            <span class="calibration-summary">{{ micPitch.calibrationSummaryText() }}</span>
+
+            <div class="calibration-toggles">
+              <label class="cal-toggle-row">
+                <span
+                  class="drawer-label"
+                  appTooltip="70 Hz sub-rumble filter + pitch-notched mud cut & SNR-guarded clarity/air EQ"
+                >
+                  Corrective Mic EQ
+                </span>
+                <input
+                  class="switch is-compact"
+                  type="checkbox"
+                  role="switch"
+                  [checked]="micPitch.calibrationEqEnabled()"
+                  (change)="toggleCalibrationEq($event)"
+                />
+              </label>
+
+              <label class="cal-toggle-row">
+                <span
+                  class="drawer-label"
+                  [appTooltip]="
+                    'Gentle pre-FX vocal leveler (' +
+                    cal.levelerRatio +
+                    ':1 at ' +
+                    cal.levelerThresholdDb +
+                    ' dB)'
+                  "
+                >
+                  Auto Vocal Leveler
+                </span>
+                <input
+                  class="switch is-compact"
+                  type="checkbox"
+                  role="switch"
+                  [checked]="micPitch.calibrationLevelerEnabled()"
+                  (change)="toggleCalibrationLeveler($event)"
+                />
+              </label>
+            </div>
+          </div>
+        } @else {
+          <div class="cal-invite-card">
+            <div class="row-copy">
+              <span class="row-title">Studio mic calibration</span>
+              <span class="row-sub">Auto-match trim, tame mud &amp; tune vocal leveling</span>
+            </div>
+            <button
+              type="button"
+              class="cal-invite-btn"
+              [disabled]="micPitch.starting() || !micPitch.supported()"
+              (click)="openCalibrationModal()"
+            >
+              <svg lucideSparkles [size]="13" aria-hidden="true"></svg>
+              <span>Start</span>
+            </button>
+          </div>
+        }
+      </div>
+    }
+
+    <!-- =================================================================== -->
+    <!-- TAB 2: VOICE EFFECTS RACK                                           -->
+    <!-- =================================================================== -->
+    @if (activeTab() === 'effects') {
+      <div class="tab-body" role="tabpanel">
+        <!-- Master Voice FX + Non-Truncating Preset Pills + Song Auto-Follow -->
+        <div class="glass-card">
+          <div class="compact-switch-row">
             <div class="fx-title-group">
-              <strong>Voice effects</strong>
+              <span class="row-title">Voice effects</span>
               <span
                 class="mode-pill"
                 [class.has-profile]="voiceFx.hasSongProfile() && !voiceFx.bypassedForCalibration()"
@@ -651,26 +531,42 @@
             <label class="switch-wrap" appTooltip="Master Voice FX bypass">
               <span class="visually-hidden">Master Voice FX</span>
               <input
-                class="switch"
+                class="switch is-compact"
                 type="checkbox"
                 role="switch"
                 [checked]="voiceFx.masterEnabled()"
                 (change)="toggleMasterFx($event)"
               />
             </label>
-          </header>
+          </div>
 
-          <div class="auto-follow-row" [class.is-disabled]="fxVisuallyBypassed()">
-            <label
-              for="voice-fx-auto-follow"
+          <!-- 1-Tap Studio FX Presets (flex-wrap so labels never truncate) -->
+          <div class="preset-pills" role="group" aria-label="Voice effect presets">
+            @for (preset of voiceFx.presets; track preset.id) {
+              <button
+                type="button"
+                data-keep-open
+                class="preset-pill"
+                [class.is-active]="voiceFx.activePreset() === preset.id"
+                [appTooltip]="preset.tip"
+                (click)="applyFxPreset(preset.id)"
+              >
+                {{ preset.label }}
+              </button>
+            }
+          </div>
+
+          <div class="card-divider"></div>
+
+          <label class="compact-switch-row" [class.is-off]="fxVisuallyBypassed()">
+            <span
               class="channel-label is-small"
-              appTooltip="Smoothly glides detected effects across song sections (Verse, Chorus, Bridge) using the track's analyzed vocal profile"
+              appTooltip="Smoothly glides detected effects across song sections using the track's analyzed vocal profile"
             >
-              <svg lucideSparkles [size]="13" aria-hidden="true"></svg>
+              <svg lucideSparkles [size]="14" aria-hidden="true"></svg>
               <span>Auto-follow song FX</span>
-            </label>
+            </span>
             <input
-              id="voice-fx-auto-follow"
               class="switch is-compact"
               type="checkbox"
               role="switch"
@@ -678,126 +574,455 @@
               [disabled]="fxVisuallyBypassed()"
               (change)="toggleAutoFollow($event)"
             />
-          </div>
+          </label>
+        </div>
 
-          <div class="fx-stack" role="group" aria-label="Voice effect layers">
-            @for (fx of voiceFx.effects(); track fx.id) {
-              <div
-                class="fx-row"
-                [class.is-enabled]="fx.enabled"
-                [class.is-undetected]="isUndetectedInSong(fx)"
-                [class.is-master-off]="fxVisuallyBypassed()"
-                [class.is-dragging]="draggingSlider() === 'fx-' + fx.id"
-              >
-                <div class="fx-row-head">
-                  <button
-                    type="button"
-                    class="fx-name-btn"
-                    [appTooltip]="effectTooltip(fx)"
-                    [attr.aria-pressed]="fx.enabled"
-                    (click)="toggleEffect(fx.id)"
+        <!-- Grouped Voice Effect Racks -->
+        <div class="fx-groups-stack" [class.is-bypassed]="fxVisuallyBypassed()">
+          @for (group of fxGroups(); track group.id) {
+            <div class="fx-group">
+              <span class="sub-label">{{ group.title }}</span>
+              <div class="fx-stack" role="group" [attr.aria-label]="group.title">
+                @for (fx of group.items; track fx.id) {
+                  <div
+                    class="fx-row"
+                    [class.is-enabled]="fx.enabled"
+                    [class.is-undetected]="isUndetectedInSong(fx)"
+                    [class.is-master-off]="fxVisuallyBypassed()"
+                    [class.is-dragging]="draggingSlider() === 'fx-' + fx.id"
                   >
-                    <span
-                      class="fx-detect-dot"
-                      [class.is-detected]="fx.detected"
-                      [class.is-live]="
-                        !fxVisuallyBypassed() && fx.enabled && effectLivePercent(fx.id) > 4
-                      "
-                      aria-hidden="true"
-                    ></span>
-                    <span class="fx-label">{{ fx.label }}</span>
-                    @if (effectBadgeText(fx); as badge) {
-                      <span class="fx-badge" [class.is-undetected]="isMutedBadge(fx)">
-                        {{ badge }}
-                      </span>
-                    }
-                  </button>
+                    <div class="fx-row-head">
+                      <button
+                        type="button"
+                        data-keep-open
+                        class="fx-name-btn"
+                        [appTooltip]="effectTooltip(fx)"
+                        [attr.aria-pressed]="fx.enabled"
+                        (click)="toggleEffect(fx.id)"
+                      >
+                        <span
+                          class="fx-detect-dot"
+                          [class.is-detected]="fx.detected"
+                          [class.is-live]="
+                            !fxVisuallyBypassed() && fx.enabled && effectLivePercent(fx.id) > 4
+                          "
+                          aria-hidden="true"
+                        ></span>
+                        <span class="fx-label">{{ fx.label }}</span>
+                        @if (effectBadgeText(fx); as badge) {
+                          <span class="fx-badge">{{ badge }}</span>
+                        }
+                      </button>
 
-                  <div class="header-right-controls">
-                    <output
-                      class="fx-pct"
-                      [class.is-zero]="!fx.enabled"
-                      [class.is-live-val]="
+                      <div class="header-right-controls">
+                        <output
+                          class="fx-pct"
+                          [class.is-zero]="!fx.enabled"
+                          [class.is-live-val]="
+                            fx.isAutoFollowing &&
+                            !fxVisuallyBypassed() &&
+                            micPitch.active() &&
+                            !micPitch.muted() &&
+                            audioPlayer.isPlaying()
+                          "
+                        >
+                          {{ effectOutputText(fx) }}
+                        </output>
+                        <input
+                          class="switch is-compact"
+                          type="checkbox"
+                          role="switch"
+                          [attr.aria-label]="'Toggle ' + fx.label"
+                          [checked]="fx.enabled"
+                          (change)="toggleEffect(fx.id)"
+                        />
+                      </div>
+                    </div>
+
+                    <div
+                      class="slider-control is-fx"
+                      [class.is-off]="!fx.enabled || fxVisuallyBypassed()"
+                      [class.is-auto-live]="
                         fx.isAutoFollowing &&
                         !fxVisuallyBypassed() &&
                         micPitch.active() &&
-                        audioPlayer.isPlaying()
+                        !micPitch.muted()
+                      "
+                      [style.--fill]="fx.enabled ? fx.intensity : 0"
+                      [style.--live]="
+                        fx.enabled && !fxVisuallyBypassed() ? effectLiveLevel(fx.id) : 0
                       "
                     >
-                      {{ effectOutputText(fx) }}
-                    </output>
-                    <input
-                      class="switch is-compact"
-                      type="checkbox"
-                      role="switch"
-                      [attr.aria-label]="'Toggle ' + fx.label"
-                      [checked]="fx.enabled"
-                      (change)="toggleEffect(fx.id)"
-                    />
+                      <span class="slider-track" aria-hidden="true">
+                        <span class="slider-fill"></span>
+                        @if (
+                          fx.isAutoFollowing &&
+                          !fxVisuallyBypassed() &&
+                          micPitch.active() &&
+                          !micPitch.muted()
+                        ) {
+                          <span class="slider-live-fill"></span>
+                        }
+                      </span>
+                      <input
+                        type="range"
+                        min="0"
+                        max="1"
+                        step="0.02"
+                        [value]="fx.intensity"
+                        (pointerdown)="startDrag('fx-' + fx.id)"
+                        (pointerup)="endDrag('fx-' + fx.id)"
+                        (pointercancel)="endDrag('fx-' + fx.id)"
+                        (blur)="endDrag('fx-' + fx.id)"
+                        (dblclick)="resetEffectIntensity(fx)"
+                        (input)="onEffectIntensityInput(fx, $event)"
+                        [attr.aria-label]="fx.label + ' intensity'"
+                      />
+                    </div>
                   </div>
-                </div>
-
-                <div
-                  class="slider-control is-fx"
-                  [class.is-off]="!fx.enabled || fxVisuallyBypassed()"
-                  [class.is-auto-live]="
-                    fx.isAutoFollowing && !fxVisuallyBypassed() && micPitch.active()
-                  "
-                  [style.--fill]="fx.enabled ? fx.intensity : 0"
-                  [style.--live]="
-                    fx.enabled && !fxVisuallyBypassed() ? effectLiveLevel(fx.id) : 0
-                  "
-                >
-                  <span class="slider-track" aria-hidden="true">
-                    <span class="slider-fill"></span>
-                    @if (fx.isAutoFollowing && !fxVisuallyBypassed() && micPitch.active()) {
-                      <span class="slider-live-fill"></span>
-                    }
-                  </span>
-                  <input
-                    type="range"
-                    min="0"
-                    max="1"
-                    step="0.02"
-                    [value]="fx.intensity"
-                    (pointerdown)="startDrag('fx-' + fx.id)"
-                    (pointerup)="endDrag('fx-' + fx.id)"
-                    (pointercancel)="endDrag('fx-' + fx.id)"
-                    (blur)="endDrag('fx-' + fx.id)"
-                    (input)="onEffectIntensityInput(fx, $event)"
-                    [attr.aria-label]="fx.label + ' intensity'"
-                  />
-                </div>
+                }
               </div>
-            }
-          </div>
+            </div>
+          }
         </div>
       </div>
+    }
 
-      <!-- Sticky Progressive-Blur Overlay Footer -->
-      <footer class="popover-footer" [class.is-stuck]="footerStuck()">
+    <!-- =================================================================== -->
+    <!-- TAB 3: HARDWARE & CAPTURE SETUP                                     -->
+    <!-- =================================================================== -->
+    @if (activeTab() === 'setup') {
+      <div class="tab-body" role="tabpanel">
+        <!-- Input Device, Capture Mode & USB Channel -->
+        <div class="glass-card">
+          <div class="drawer-field">
+            <div class="field-label-row">
+              <span>Input device</span>
+              <button
+                type="button"
+                data-keep-open
+                class="inline-icon-action"
+                appTooltip="Re-scan connected audio input devices"
+                (click)="micPitch.refreshDevices()"
+              >
+                <svg lucideRefreshCw [size]="12" aria-hidden="true"></svg>
+                <span>Refresh</span>
+              </button>
+            </div>
+            <app-dropdown
+              [options]="deviceOptions()"
+              [value]="micPitch.selectedDeviceId()"
+              [disabled]="micPitch.calibrating()"
+              placeholder="System default"
+              (valueChange)="setMicDeviceId($event)"
+            />
+          </div>
+
+          <div class="drawer-field">
+            <span>Input processing</span>
+            <div
+              class="preset-segment"
+              [style.--preset-index]="activeCaptureModeIndex()"
+              role="group"
+              aria-label="Microphone input processing"
+            >
+              <span class="preset-indicator" aria-hidden="true"></span>
+              @for (opt of captureModes; track opt.id) {
+                <button
+                  type="button"
+                  data-keep-open
+                  [class.active]="micPitch.captureMode() === opt.id"
+                  [attr.aria-pressed]="micPitch.captureMode() === opt.id"
+                  [disabled]="micPitch.starting() || micPitch.calibrating() || !micPitch.supported()"
+                  (click)="setCaptureMode(opt.id)"
+                >
+                  {{ opt.label }}
+                </button>
+              }
+            </div>
+            <span class="mode-caption">{{ activeCaptureModeDescription() }}</span>
+          </div>
+
+          @if (showChannelSelector()) {
+            <div class="drawer-field">
+              <span>USB input channel</span>
+              <div
+                class="mini-segment"
+                [style.--seg-index]="activeChannelModeIndex()"
+                role="group"
+                aria-label="USB audio interface input channel"
+              >
+                <span class="mini-indicator" aria-hidden="true"></span>
+                @for (opt of inputChannelModes; track opt.id) {
+                  <button
+                    type="button"
+                    data-keep-open
+                    [appTooltip]="opt.tip"
+                    [class.active]="micPitch.inputChannelMode() === opt.id"
+                    [attr.aria-pressed]="micPitch.inputChannelMode() === opt.id"
+                    (click)="setInputChannelMode(opt.id)"
+                  >
+                    {{ opt.label }}
+                  </button>
+                }
+              </div>
+            </div>
+          }
+        </div>
+
+        <!-- Noise Gate & Auto-Guide Detection -->
+        <div class="glass-card">
+          <div
+            class="control-slider is-compact"
+            [class.is-muted]="!micPitch.noiseGateEnabled()"
+            [class.is-dragging]="draggingSlider() === 'gate'"
+          >
+            <div class="slider-header">
+              <label
+                for="mic-noise-gate-switch"
+                class="drawer-label"
+                appTooltip="Mutes ambient room noise between sung phrases"
+              >
+                Noise gate
+              </label>
+              <div class="header-right-controls">
+                @if (micPitch.active() && micPitch.noiseGateEnabled()) {
+                  <span class="meta-chip" [class.is-active]="micPitch.gateOpen()">
+                    {{ micPitch.gateOpen() ? 'Open' : 'Gated' }}
+                  </span>
+                }
+                <output [class.is-zero]="!micPitch.noiseGateEnabled()">
+                  {{ micPitch.noiseGateEnabled() ? micPitch.gateThresholdDb() + ' dB' : 'Off' }}
+                </output>
+                <input
+                  id="mic-noise-gate-switch"
+                  class="switch is-compact"
+                  type="checkbox"
+                  role="switch"
+                  [checked]="micPitch.noiseGateEnabled()"
+                  (change)="toggleNoiseGate($event)"
+                />
+              </div>
+            </div>
+            <div
+              class="slider-control is-compact"
+              [style.--fill]="micPitch.noiseGateEnabled() ? gateRatio() : 0"
+            >
+              <span class="slider-track" aria-hidden="true">
+                <span class="slider-fill"></span>
+              </span>
+              <input
+                type="range"
+                min="-68"
+                max="-20"
+                step="1"
+                [disabled]="!micPitch.noiseGateEnabled()"
+                [value]="micPitch.gateThresholdDb()"
+                (pointerdown)="startDrag('gate')"
+                (pointerup)="endDrag('gate')"
+                (pointercancel)="endDrag('gate')"
+                (blur)="endDrag('gate')"
+                (input)="setGateThreshold($event)"
+                aria-label="Noise gate threshold"
+              />
+            </div>
+          </div>
+
+          <div class="card-divider"></div>
+
+          <div class="drawer-field">
+            <span>Vocal detection sensitivity</span>
+            <div
+              class="mini-segment"
+              [style.--seg-index]="activeMicSensitivityIndex()"
+              role="group"
+              aria-label="Vocal detection sensitivity"
+            >
+              <span class="mini-indicator" aria-hidden="true"></span>
+              @for (opt of micSensitivities; track opt.id) {
+                <button
+                  type="button"
+                  data-keep-open
+                  [appTooltip]="opt.tip"
+                  [class.active]="micPitch.sensitivity() === opt.id"
+                  [attr.aria-pressed]="micPitch.sensitivity() === opt.id"
+                  (click)="setMicSensitivity(opt.id)"
+                >
+                  {{ opt.label }}
+                </button>
+              }
+            </div>
+          </div>
+
+          <div
+            class="control-slider is-compact"
+            [class.is-dragging]="draggingSlider() === 'hold'"
+          >
+            <div class="slider-header">
+              <span class="drawer-label">Auto-guide silence hold</span>
+              <output>{{ melodyGuide.autoResumeDelaySec().toFixed(1) }}s</output>
+            </div>
+            <div class="slider-control is-compact" [style.--fill]="holdDelayRatio()">
+              <span class="slider-track" aria-hidden="true">
+                <span class="slider-fill"></span>
+              </span>
+              <input
+                type="range"
+                min="0.5"
+                max="5"
+                step="0.1"
+                [value]="melodyGuide.autoResumeDelaySec()"
+                (pointerdown)="startDrag('hold')"
+                (pointerup)="endDrag('hold')"
+                (pointercancel)="endDrag('hold')"
+                (blur)="endDrag('hold')"
+                (input)="setAutoResumeDelay($event)"
+                aria-label="Auto guide melody silence hold delay"
+              />
+            </div>
+          </div>
+
+          <div
+            class="control-slider is-compact"
+            [class.is-dragging]="draggingSlider() === 'floor'"
+          >
+            <div class="slider-header">
+              <span class="drawer-label">Auto-guide duck floor</span>
+              <output>{{ duckFloorPercent() }}%</output>
+            </div>
+            <div class="slider-control is-compact" [style.--fill]="duckFloorRatio()">
+              <span class="slider-track" aria-hidden="true">
+                <span class="slider-fill"></span>
+              </span>
+              <input
+                type="range"
+                min="0"
+                max="0.4"
+                step="0.02"
+                [value]="melodyGuide.autoDuckFloor()"
+                (pointerdown)="startDrag('floor')"
+                (pointerup)="endDrag('floor')"
+                (pointercancel)="endDrag('floor')"
+                (blur)="endDrag('floor')"
+                (input)="setAutoDuckFloor($event)"
+                aria-label="Auto guide melody duck floor"
+              />
+            </div>
+          </div>
+        </div>
+
+        <!-- Protection & Low-Latency Audio Engine -->
+        <div class="glass-card">
+          <label class="drawer-toggle-row">
+            <span class="row-copy">
+              <span class="drawer-label">Feedback auto-mute</span>
+              <span class="row-sub">350 Hz – 8.5 kHz narrowband guard · Vocal-safe</span>
+            </span>
+            <input
+              class="switch is-compact"
+              type="checkbox"
+              role="switch"
+              [checked]="micPitch.feedbackGuardEnabled()"
+              (change)="toggleFeedbackGuard($event)"
+            />
+          </label>
+
+          <label class="drawer-toggle-row" [class.is-disabled-row]="micPitch.monitorEnabled()">
+            <span class="row-copy">
+              <span class="drawer-label">Echo cancellation</span>
+              <span class="row-sub">
+                {{
+                  micPitch.monitorEnabled()
+                    ? 'Auto-disabled while Live Monitor is on'
+                    : 'Rejects speaker bleed when monitoring is off'
+                }}
+              </span>
+            </span>
+            <input
+              class="switch is-compact"
+              type="checkbox"
+              role="switch"
+              [checked]="micPitch.echoCancellation() && !micPitch.monitorEnabled()"
+              [disabled]="micPitch.monitorEnabled()"
+              (change)="toggleEchoCancellation($event)"
+            />
+          </label>
+
+          @if (micPitch.nativeMonitor.supported()) {
+            <label class="drawer-toggle-row">
+              <span class="row-copy">
+                <span class="drawer-label">Low-latency WASAPI engine</span>
+                <span class="row-sub">
+                  {{
+                    micPitch.nativeMonitor.running()
+                      ? (micPitch.nativeMonitor.healthSummary() || 'Direct Windows audio active')
+                      : micPitch.nativeMonitor.preferNative()
+                        ? 'Ready (~10 ms shared mode)'
+                        : 'Using Web Audio fallback'
+                  }}
+                </span>
+              </span>
+              <input
+                class="switch is-compact"
+                type="checkbox"
+                role="switch"
+                [checked]="micPitch.nativeMonitor.preferNative()"
+                (change)="setPreferNativeMonitor($event)"
+              />
+            </label>
+          }
+        </div>
+      </div>
+    }
+
+    <!-- Sticky Context-Aware Footer -->
+    <footer class="popover-footer" [class.is-stuck]="footerStuck()">
+      @if (activeTab() === 'effects') {
         <button
           type="button"
-          class="footer-btn is-calibrate"
-          [class.is-active]="micPitch.calibrating()"
-          [disabled]="micPitch.starting() || !micPitch.supported()"
-          appTooltip="2-step calibration: 1.5s room noise profile + 3.5s voice capture (auto-bypasses FX during test)"
-          (click)="toggleCalibration()"
-        >
-          <svg lucideMic [size]="13" aria-hidden="true"></svg>
-          <span>{{ calibrationButtonLabel() }}</span>
-        </button>
-
-        <button
-          type="button"
+          data-keep-open
           class="footer-btn"
           appTooltip="Reset all voice effect switches and levels to defaults"
           (click)="voiceFx.resetDefaults()"
         >
-          <svg lucideRotateCcw [size]="12" aria-hidden="true"></svg>
+          <svg lucideRotateCcw [size]="13" aria-hidden="true"></svg>
           <span>Reset FX</span>
         </button>
-      </footer>
-    </div>
+      } @else if (activeTab() === 'setup') {
+        <button
+          type="button"
+          data-keep-open
+          class="footer-btn"
+          appTooltip="Re-scan connected audio input devices"
+          (click)="micPitch.refreshDevices()"
+        >
+          <svg lucideRefreshCw [size]="13" aria-hidden="true"></svg>
+          <span>Refresh mics</span>
+        </button>
+      } @else {
+        <button
+          type="button"
+          data-keep-open
+          class="footer-btn"
+          [disabled]="!inputTrimModified()"
+          appTooltip="Reset input trim & calibration profile"
+          (click)="resetInputTrim()"
+        >
+          <svg lucideRotateCcw [size]="13" aria-hidden="true"></svg>
+          <span>Reset trim</span>
+        </button>
+      }
+
+      <button
+        type="button"
+        class="footer-btn is-calibrate"
+        [disabled]="micPitch.starting() || !micPitch.supported()"
+        appTooltip="Open guided 2-step studio calibration with live spectrum & A/B preview"
+        (click)="openCalibrationModal()"
+      >
+        <svg lucideMic [size]="14" aria-hidden="true"></svg>
+        <span>{{ micPitch.lastCalibration() ? 'Recalibrate' : 'Calibrate mic' }}</span>
+      </button>
+    </footer>
   </section>
 </app-popup-panel>

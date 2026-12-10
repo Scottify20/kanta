@@ -40,6 +40,7 @@ VOCAL_RANGE_FIELDS = {
     "vocal_max_hz": "max_hz",
     "vocal_median_hz": "median_hz",
     "formant_base_hz": "formant_base_hz",
+    "vocal_formant_hz": "vocal_formant_hz",
     "vocal_gender": "vocal_gender",
     "vocal_min_note": "min_note",
     "vocal_max_note": "max_note",
@@ -76,6 +77,11 @@ _REQUIRED_RECORD_KEYS = (
     "midi_melody_channels",
     "midi_melody_tracks",
     "midi_melody_layers",
+    "midi_muted_channels",
+    "midi_melody_disabled",
+    "karaoke_code",
+    "karaoke_source",
+    "language",
     "is_midi_only",
     "has_audio_stems",
     "has_complete_stems",
@@ -281,6 +287,12 @@ def _vocal_range_from_sidecar(sidecar_data: dict[str, Any]) -> dict[str, Any]:
         if isinstance(vocal_range, dict)
         else {field: None for field in VOCAL_RANGE_FIELDS}
     )
+    if result.get("vocal_gender") is None:
+        midi_meta = sidecar_data.get("midi_karaoke")
+        if isinstance(midi_meta, dict):
+            mg = midi_meta.get("vocal_gender")
+            if mg in ("male", "female", "neutral"):
+                result["vocal_gender"] = mg
     duet_ranges = sidecar_data.get("duet_vocal_ranges")
     result["duet_vocal_ranges"] = duet_ranges if isinstance(duet_ranges, dict) else None
     result["has_vocal_profile"] = isinstance(sidecar_data.get("vocal_profile"), dict)
@@ -367,7 +379,11 @@ def build_song_record(
 
     masters = top_level_audio(song_dir)
     stem_files = files_in(song_dir / "stems")
-    stem_entries = [{"name": f.name, "url": media(f)} for f in stem_files]
+    # Include mtime cache-buster so Lead <-> Backing swaps and 3-stem re-splits reload cleanly.
+    stem_entries = [
+        {"name": f.name, "url": f"{media(f)}?v={mtime_ns(f) // 1_000_000}"}
+        for f in stem_files
+    ]
     stem_names_low = [f.name.casefold() for f in stem_files]
     has_v_stem = any("(vocals)." in n or "(lead vocals)." in n for n in stem_names_low)
     has_i_stem = any("(instrumental)." in n for n in stem_names_low)
@@ -397,6 +413,13 @@ def build_song_record(
     midi_meta = sidecar_data.get("midi_karaoke")
     midi_meta = midi_meta if isinstance(midi_meta, dict) else {}
 
+    raw_karaoke_code = sidecar_data.get("karaoke_code") or midi_meta.get("karaoke_code")
+    karaoke_code = str(raw_karaoke_code).strip() if raw_karaoke_code else None
+    raw_karaoke_source = sidecar_data.get("karaoke_source") or midi_meta.get("karaoke_source")
+    karaoke_source = str(raw_karaoke_source).strip() if raw_karaoke_source else None
+    raw_language = sidecar_data.get("language") or midi_meta.get("language")
+    language = str(raw_language).strip() if raw_language else None
+
     raw_mel_channels = midi_meta.get("melody_channels")
     if isinstance(raw_mel_channels, list) and all(isinstance(c, int) for c in raw_mel_channels):
         midi_melody_channels = raw_mel_channels
@@ -415,6 +438,14 @@ def build_song_record(
 
     raw_mel_layers = midi_meta.get("melody_layers")
     midi_melody_layers = raw_mel_layers if isinstance(raw_mel_layers, list) else []
+
+    raw_muted_channels = midi_meta.get("muted_channels")
+    midi_muted_channels = (
+        sorted({int(c) for c in raw_muted_channels if isinstance(c, int) and 0 <= int(c) <= 15})
+        if isinstance(raw_muted_channels, list)
+        else []
+    )
+    midi_melody_disabled = bool(midi_meta.get("melody_disabled"))
 
     melody_file = song_dir / "melody" / "melody.json"
     has_melody = melody_file.is_file() and melody_file.stat().st_size > 2
@@ -465,9 +496,16 @@ def build_song_record(
         "display_title": clean_display_title,
         "display_artist": names.get("artist") or artist,
         "display_album": names.get("album") or album,
+        "karaoke_code": karaoke_code,
+        "karaoke_source": karaoke_source,
+        "language": language,
         "stems": stem_entries,
         "lyrics": [
-            {"name": f.name, "url": media(f), "level": classify_lyrics_file(f)}
+            {
+                "name": f.name,
+                "url": f"{media(f)}?v={mtime_ns(f) // 1_000_000_000}",
+                "level": classify_lyrics_file(f),
+            }
             for f in files_in(lyrics_dir)
             if f.suffix.lower() in {".ttml", ".lrc"}
         ],
@@ -492,6 +530,8 @@ def build_song_record(
         "midi_melody_channels": midi_melody_channels,
         "midi_melody_tracks": midi_melody_tracks,
         "midi_melody_layers": midi_melody_layers,
+        "midi_muted_channels": midi_muted_channels,
+        "midi_melody_disabled": midi_melody_disabled,
         "midi_duration_seconds": midi_meta.get("duration_seconds"),
         "midi_alignment": midi_meta.get("alignment"),
         "covers": covers,

@@ -1,4 +1,4 @@
-import { Injectable, inject, signal } from '@angular/core';
+import { Injectable, computed, inject, signal } from '@angular/core';
 import { Subject } from 'rxjs';
 
 import { SoundFontsService } from './soundfonts.service';
@@ -9,6 +9,8 @@ export interface MidiPlaybackSource {
   melodyChannel?: number | null;
   /** All detected/selected melody layer channels (0-indexed, 0..15, excluding percussion ch 9). */
   melodyChannels?: number[] | null;
+  /** Persisted disabled/muted channels (0-indexed, 0..15) excluded from actual MIDI playback. */
+  mutedChannels?: number[] | null;
   fallbackDuration?: number | null;
   /** Internal semitone offset (mod 12) to match studio recording key without mutating user Key UI. */
   keyCompensationSemitones?: number;
@@ -94,6 +96,13 @@ interface SpessaModuleLike {
   ) => SpessaSequencerLike;
 }
 
+interface SavedMainPlayerState {
+  source: MidiPlaybackSource;
+  currentTime: number;
+  audioContext: AudioContext;
+  destination: AudioNode;
+}
+
 const WORKLET_URL = '/spessasynth_processor.min.js';
 const CC_CHANNEL_VOLUME = 7;
 const CC_EXPRESSION = 11;
@@ -101,16 +110,21 @@ const GUIDE_CHANNEL = 0;
 const MAX_CACHED_MIDI_BINARIES = 8;
 const SEEK_SETTLE_WINDOW_MS = 550;
 const GAIN_RAMP_SECONDS = 0.025;
+const AUTO_LEVEL_FAST_TIME_CONSTANT_S = 0.16;
+const AUTO_LEVEL_SLOW_TIME_CONSTANT_S = 0.45;
+export const AUTO_LEVEL_MIN_DB = -10;
+export const AUTO_LEVEL_MAX_DB = 14;
+const MAX_LOUDNESS_CACHE_ENTRIES = 250;
 
-/** Nominal -3 dB pad aligns typical SoundFont loudness (-14..-15 LUFS) with -18 LUFS ReplayGain studio tracks. */
-const MIDI_SEQUENCER_BASE_GAIN = 0.71;
-/** Post-ReplayGain reference level so 100% SoundFont Guide Melody sits cleanly over a -18 LUFS instrumental. */
-const GUIDE_SYNTH_BASE_GAIN = 0.56;
+const MIDI_SEQUENCER_BASE_GAIN = 1.41;
+const GUIDE_SYNTH_BASE_GAIN = 0.72;
 
 const MIDI_GAIN_TRIM_KEY = 'kanta.midi.gainTrimDb';
 const MIDI_REVERB_GAIN_KEY = 'kanta.midi.reverbGain';
 const MIDI_CHORUS_GAIN_KEY = 'kanta.midi.chorusGain';
 const MIDI_PROGRAM_OVERRIDE_KEY = 'kanta.midi.melodyProgram';
+const MIDI_LOUDNESS_CACHE_KEY = 'kanta.midi.loudnessCache.v2';
+const MIDI_SF_BASELINE_KEY = 'kanta.midi.sfBaseline.v1';
 
 function readNumber(key: string, fallback: number, min: number, max: number): number {
   try {
@@ -142,6 +156,36 @@ function writeStorage(key: string, value: string): void {
   }
 }
 
+function readDbMap(storageKey: string): Map<string, number> {
+  const map = new Map<string, number>();
+  try {
+    const raw = globalThis.localStorage?.getItem(storageKey);
+    if (!raw) return map;
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object') return map;
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === 'number' && Number.isFinite(v)) {
+        map.set(k, Math.max(AUTO_LEVEL_MIN_DB, Math.min(AUTO_LEVEL_MAX_DB, v)));
+      }
+    }
+  } catch {
+    // ignore malformed cache
+  }
+  return map;
+}
+
+function writeDbMap(storageKey: string, cache: Map<string, number>): void {
+  try {
+    const obj: Record<string, number> = {};
+    for (const [k, v] of cache.entries()) {
+      obj[k] = v;
+    }
+    globalThis.localStorage?.setItem(storageKey, JSON.stringify(obj));
+  } catch {
+    // storage unavailable
+  }
+}
+
 function normalizeMelodyChannels(source: MidiPlaybackSource): Set<number> {
   const result = new Set<number>();
   if (Array.isArray(source.melodyChannels)) {
@@ -164,6 +208,17 @@ function normalizeMelodyChannels(source: MidiPlaybackSource): Set<number> {
   return result;
 }
 
+function normalizeMutedChannels(channels: readonly number[] | null | undefined): Set<number> {
+  const result = new Set<number>();
+  if (!Array.isArray(channels)) return result;
+  for (const ch of channels) {
+    if (typeof ch === 'number' && Number.isInteger(ch) && ch >= 0 && ch <= 15) {
+      result.add(ch);
+    }
+  }
+  return result;
+}
+
 @Injectable({ providedIn: 'root' })
 export class MidiKaraokePlayerService {
   private readonly soundFonts = inject(SoundFontsService);
@@ -175,6 +230,7 @@ export class MidiKaraokePlayerService {
   readonly duration = signal(0);
   readonly loadedSoundFontId = signal<string | null>(null);
   readonly activeMidiUrl = signal<string | null>(null);
+  readonly layerPreviewActive = signal(false);
 
   readonly gainTrimDb = signal(readNumber(MIDI_GAIN_TRIM_KEY, 0, -6, 6));
   readonly reverbGain = signal(readNumber(MIDI_REVERB_GAIN_KEY, 1, 0, 2));
@@ -183,19 +239,30 @@ export class MidiKaraokePlayerService {
     readOptionalInt(MIDI_PROGRAM_OVERRIDE_KEY, 0, 127),
   );
 
+  readonly autoLevelEnabled = signal(true);
+  readonly autoLevelDb = signal(0);
+  readonly effectiveAutoLevelDb = computed(() =>
+    this.autoLevelEnabled() ? this.autoLevelDb() : 0,
+  );
+
   readonly timeUpdated = new Subject<number>();
   readonly durationUpdated = new Subject<number>();
   readonly trackEnded = new Subject<void>();
 
   private context: AudioContext | null = null;
+  private lastDestination: AudioNode | null = null;
   private workletLoaded = false;
   private synth: SpessaSynthLike | null = null;
   private sequencer: SpessaSequencerLike | null = null;
+  private busCompressor: DynamicsCompressorNode | null = null;
   private outputGain: GainNode | null = null;
   private synthInitPromise: Promise<void> | null = null;
 
   private readonly midiBinaryCache = new Map<string, ArrayBuffer>();
   private readonly midiFetchInflight = new Map<string, Promise<ArrayBuffer>>();
+  private readonly loudnessCache = readDbMap(MIDI_LOUDNESS_CACHE_KEY);
+  private readonly soundFontBaselines = readDbMap(MIDI_SF_BASELINE_KEY);
+  private baselineUpdatedForUrl: string | null = null;
 
   private synthUsage: 'sequencer' | 'guide' = 'sequencer';
   private usageSeq = 0;
@@ -204,7 +271,9 @@ export class MidiKaraokePlayerService {
   private guideProgram = 4;
   private activeGuideNotes = new Set<number>();
 
+  private activeSource: MidiPlaybackSource | null = null;
   private melodyChannels = new Set<number>();
+  private mutedChannels = new Set<number>();
   private melodyVolume = 0;
   private backingVolume = 1;
   private semitoneShift = 0;
@@ -212,11 +281,17 @@ export class MidiKaraokePlayerService {
   private tempo = 1;
   private fallbackDuration = 0;
 
-  /** Guards against SpessaSynth reporting stale 0:00 right after load/seek. */
+  // Isolated Metadata Editor layer preview state (never overwritten by applyMixVolumes)
+  private previewMutedChannels = new Set<number>();
+  private previewSoloChannel: number | null = null;
+  private previewLoadInflight: Promise<void> | null = null;
+  private previewSessionSeq = 0;
+  private savedMainPlayerState: SavedMainPlayerState | null = null;
+
   private pendingSeekTarget: number | null = null;
   private pendingSeekUntilMs = 0;
-  /** Remembered start time when loaded paused so play() resumes cleanly at that position. */
   private deferredStartSeconds: number | null = null;
+  private needsInitialStart = false;
 
   private rafId: number | null = null;
   private loadSeq = 0;
@@ -225,7 +300,6 @@ export class MidiKaraokePlayerService {
   private lastUnpauseAttemptMs = 0;
   private pendingSongReady: (() => void) | null = null;
 
-  /** Pre-warms SoundFont + SpessaSynth AudioWorklet + MIDI binary quietly in the background. */
   prewarmSoundFontIfInstalled(): void {
     void this.soundFonts.ensureActiveSoundFontBuffer().catch(() => undefined);
   }
@@ -243,16 +317,87 @@ export class MidiKaraokePlayerService {
     }
   }
 
-  /**
-   * Loads a MIDI/KAR file into SpessaSynth. When `autoPlay` is true, performs a single clean
-   * seek-then-play transition with zero intermediate pause/stopAll storms.
-   */
+  hasCachedAutoLevel(midiUrl: string | null): boolean {
+    if (!midiUrl) return false;
+    return this.loudnessCache.has(this.loudnessKey(midiUrl));
+  }
+
+  setAutoLevelEnabled(enabled: boolean): void {
+    if (this.autoLevelEnabled() === enabled) return;
+    this.autoLevelEnabled.set(enabled);
+    if (!enabled) {
+      this.autoLevelDb.set(0);
+    } else {
+      const url = this.activeMidiUrl();
+      if (url) this.restoreInitialAutoLevel(url);
+    }
+    if (this.synthUsage === 'sequencer' && this.isLoaded() && !this.layerPreviewActive()) {
+      this.applyMixVolumes(false, true, false);
+    }
+  }
+
+  setAutoLevelDb(db: number, persistUrl?: string | null, fastRamp = false): void {
+    const clamped = Number.isFinite(db)
+      ? Math.round(Math.max(AUTO_LEVEL_MIN_DB, Math.min(AUTO_LEVEL_MAX_DB, db)) * 10) / 10
+      : 0;
+    if (Math.abs(clamped - this.autoLevelDb()) >= 0.1) {
+      this.autoLevelDb.set(clamped);
+      if (
+        this.autoLevelEnabled() &&
+        this.synthUsage === 'sequencer' &&
+        this.isLoaded() &&
+        !this.layerPreviewActive()
+      ) {
+        this.applyMixVolumes(false, true, fastRamp);
+      }
+    }
+    if (persistUrl) {
+      const key = this.loudnessKey(persistUrl);
+      const prev = this.loudnessCache.get(key);
+      if (prev === undefined || Math.abs(prev - clamped) >= 0.3) {
+        this.loudnessCache.delete(key);
+        this.loudnessCache.set(key, clamped);
+        while (this.loudnessCache.size > MAX_LOUDNESS_CACHE_ENTRIES) {
+          const oldest = this.loudnessCache.keys().next().value;
+          if (!oldest) break;
+          this.loudnessCache.delete(oldest);
+        }
+        writeDbMap(MIDI_LOUDNESS_CACHE_KEY, this.loudnessCache);
+      }
+
+      if (this.baselineUpdatedForUrl !== key) {
+        this.baselineUpdatedForUrl = key;
+        const sfId = this.loadedSoundFontId() ?? 'default';
+        const curBase = this.soundFontBaselines.get(sfId);
+        const nextBase =
+          curBase === undefined
+            ? clamped
+            : Math.round((curBase * 0.72 + clamped * 0.28) * 10) / 10;
+        this.soundFontBaselines.set(sfId, nextBase);
+        writeDbMap(MIDI_SF_BASELINE_KEY, this.soundFontBaselines);
+      }
+    }
+  }
+
   async loadMidi(
     source: MidiPlaybackSource,
     audioContext: AudioContext,
     destination: AudioNode,
     initialSeekSeconds = 0,
     autoPlay = false,
+  ): Promise<void> {
+    this.layerPreviewActive.set(false);
+    this.savedMainPlayerState = null;
+    this.activeSource = source;
+    await this.loadMidiInternal(source, audioContext, destination, initialSeekSeconds, autoPlay);
+  }
+
+  private async loadMidiInternal(
+    source: MidiPlaybackSource,
+    audioContext: AudioContext,
+    destination: AudioNode,
+    initialSeekSeconds: number,
+    autoPlay: boolean,
   ): Promise<void> {
     const seq = ++this.loadSeq;
     const uSeq = ++this.usageSeq;
@@ -262,19 +407,26 @@ export class MidiKaraokePlayerService {
     this.isLoading.set(true);
     this.isPlaying.set(false);
     this.synthUsage = 'sequencer';
+    this.baselineUpdatedForUrl = null;
+    this.lastDestination = destination;
 
     try {
+      if (audioContext.state === 'suspended') {
+        await audioContext.resume().catch(() => undefined);
+      }
+
       const [, cachedBinary] = await Promise.all([
         this.ensureSynth(audioContext, destination, false),
         this.fetchMidiBinary(source.midiUrl),
       ]);
       if (seq !== this.loadSeq || uSeq !== this.usageSeq || !this.synth || !this.sequencer) return;
 
-      // Silence output cleanly while swapping song data so no 0:00 transient leaks.
+      this.restoreInitialAutoLevel(source.midiUrl);
       this.setOutputGainImmediate(0);
 
       const binary = cachedBinary.slice(0);
       this.melodyChannels = normalizeMelodyChannels(source);
+      this.mutedChannels = normalizeMutedChannels(source.mutedChannels);
       this.fallbackDuration =
         typeof source.fallbackDuration === 'number' &&
         Number.isFinite(source.fallbackDuration) &&
@@ -291,7 +443,6 @@ export class MidiKaraokePlayerService {
       this.sequencer.skipToFirstNoteOn = false;
       this.sequencer.loopCount = 0;
 
-      // Wait for songChange OR non-zero duration (resolves in <20 ms even if songChange fires synchronously).
       const prevDur = this.sequencer.duration;
       const songReady = new Promise<void>((resolve) => {
         let settled = false;
@@ -342,11 +493,11 @@ export class MidiKaraokePlayerService {
         }
 
         this.deferredStartSeconds = null;
+        this.needsInitialStart = false;
         this.unlockNonMelodyPresets();
         this.setPendingSeek(startSec);
         this.currentTime.set(startSec);
 
-        // Set position BEFORE calling play() so SpessaSynth never re-pauses after seeking.
         if (startSec > 0.05) {
           this.sequencer.currentTime = startSec;
         }
@@ -358,7 +509,6 @@ export class MidiKaraokePlayerService {
         this.isPlaying.set(true);
         this.startClock();
 
-        // Re-apply channel mix/pitch once seeked CCs settle inside the worklet.
         setTimeout(() => {
           if (sSeq !== this.seekSeq || !this.isLoaded() || this.synthUsage !== 'sequencer') return;
           if (this.isPlaying() && this.sequencer?.paused) {
@@ -367,11 +517,12 @@ export class MidiKaraokePlayerService {
           this.applyTransposition();
           this.applyMelodyProgram();
           this.applyMixVolumes();
-        }, 55);
+        }, 80);
       } else {
         this.sequencer.pause();
         this.synth.stopAll(true);
         this.deferredStartSeconds = startSec > 0.05 ? startSec : null;
+        this.needsInitialStart = true;
         this.setPendingSeek(startSec);
         if (startSec > 0.05) {
           this.sequencer.currentTime = startSec;
@@ -396,13 +547,53 @@ export class MidiKaraokePlayerService {
       }
     }
     this.melodyChannels = next;
-    if (this.synthUsage === 'sequencer' && this.synth && this.isLoaded()) {
+    if (this.activeSource) {
+      this.activeSource = {
+        ...this.activeSource,
+        melodyChannel: next.size ? Array.from(next)[0] : null,
+        melodyChannels: Array.from(next),
+      };
+    }
+    if (this.savedMainPlayerState) {
+      this.savedMainPlayerState = {
+        ...this.savedMainPlayerState,
+        source: {
+          ...this.savedMainPlayerState.source,
+          melodyChannel: next.size ? Array.from(next)[0] : null,
+          melodyChannels: Array.from(next),
+        },
+      };
+    }
+    if (this.synthUsage === 'sequencer' && this.synth && this.isLoaded() && !this.layerPreviewActive()) {
       for (let ch = 0; ch < this.synth.midiChannels.length; ch++) {
         if (!this.melodyChannels.has(ch)) {
           this.synth.midiChannels[ch]?.setSystemParameter('presetLock', false);
         }
       }
       this.applyMelodyProgram();
+      this.applyMixVolumes();
+    }
+  }
+
+  setMutedChannels(channels: readonly number[]): void {
+    const next = normalizeMutedChannels(channels);
+    this.mutedChannels = next;
+    if (this.activeSource) {
+      this.activeSource = {
+        ...this.activeSource,
+        mutedChannels: Array.from(next),
+      };
+    }
+    if (this.savedMainPlayerState) {
+      this.savedMainPlayerState = {
+        ...this.savedMainPlayerState,
+        source: {
+          ...this.savedMainPlayerState.source,
+          mutedChannels: Array.from(next),
+        },
+      };
+    }
+    if (this.synthUsage === 'sequencer' && this.synth && this.isLoaded() && !this.layerPreviewActive()) {
       this.applyMixVolumes();
     }
   }
@@ -421,15 +612,12 @@ export class MidiKaraokePlayerService {
     this.applyMixVolumes();
   }
 
-  /**
-   * Starts sequencer playback cleanly at `seconds` (sets currentTime FIRST, then calls play()).
-   * Used when returning to an already-loaded MIDI or resuming from a deferred paused seek.
-   */
   async playAt(seconds: number): Promise<void> {
     if (!this.sequencer || !this.isLoaded()) return;
     const seq = ++this.seekSeq;
     const target = this.clampTime(seconds);
     this.deferredStartSeconds = null;
+    this.needsInitialStart = false;
 
     if (this.synthUsage !== 'sequencer') {
       this.activateSequencerMode();
@@ -439,13 +627,13 @@ export class MidiKaraokePlayerService {
     }
     if (seq !== this.seekSeq || !this.sequencer || !this.isLoaded()) return;
 
-    this.setOutputGainImmediate(0);
     this.unlockNonMelodyPresets();
     this.setPendingSeek(target);
     this.currentTime.set(target);
 
-    // Seek BEFORE play() so SpessaSynth restores CCs first and then runs continuously.
-    this.sequencer.currentTime = target;
+    if (target > 0.05) {
+      this.sequencer.currentTime = target;
+    }
     this.sequencer.play();
 
     this.applyTempo();
@@ -468,14 +656,15 @@ export class MidiKaraokePlayerService {
       this.applyTransposition();
       this.applyMelodyProgram();
       this.applyMixVolumes();
-    }, 55);
+    }, 80);
   }
 
   async play(): Promise<void> {
     if (!this.sequencer || !this.isLoaded()) return;
-    if (this.deferredStartSeconds !== null) {
-      const target = this.deferredStartSeconds;
+    if (this.deferredStartSeconds !== null || this.needsInitialStart) {
+      const target = this.deferredStartSeconds ?? 0;
       this.deferredStartSeconds = null;
+      this.needsInitialStart = false;
       await this.playAt(target);
       return;
     }
@@ -521,6 +710,7 @@ export class MidiKaraokePlayerService {
     this.unlockNonMelodyPresets();
     this.setPendingSeek(clamped);
     this.deferredStartSeconds = wasPlaying ? null : clamped;
+    this.needsInitialStart = false;
 
     this.sequencer.currentTime = clamped;
     if (wasPlaying) {
@@ -535,7 +725,9 @@ export class MidiKaraokePlayerService {
       this.applyMelodyProgram();
     }
     this.currentTime.set(clamped);
-    this.timeUpdated.next(clamped);
+    if (!this.layerPreviewActive()) {
+      this.timeUpdated.next(clamped);
+    }
 
     setTimeout(() => {
       if (seq !== this.seekSeq || !this.isLoaded() || this.synthUsage !== 'sequencer') return;
@@ -553,28 +745,30 @@ export class MidiKaraokePlayerService {
 
   setMelodyVolume(volume: number): void {
     this.melodyVolume = Math.max(0, Math.min(1, volume));
-    if (this.synthUsage === 'sequencer') {
+    if (this.synthUsage === 'sequencer' && !this.layerPreviewActive()) {
       this.applyMixVolumes();
     }
   }
 
   setBackingVolume(volume: number): void {
     this.backingVolume = Math.max(0, Math.min(1, volume));
-    if (this.synthUsage === 'sequencer') {
+    if (this.synthUsage === 'sequencer' && !this.layerPreviewActive()) {
       this.applyMixVolumes();
     }
   }
 
   setSemitoneShift(semitones: number): void {
     this.semitoneShift = Number.isFinite(semitones) ? Math.max(-12, Math.min(12, semitones)) : 0;
-    if (this.synthUsage === 'sequencer') {
+    if (this.synthUsage === 'sequencer' && !this.layerPreviewActive()) {
       this.applyTransposition();
     }
   }
 
   setTempo(rate: number): void {
     this.tempo = Number.isFinite(rate) ? Math.max(0.5, Math.min(2.0, rate)) : 1;
-    this.applyTempo();
+    if (!this.layerPreviewActive()) {
+      this.applyTempo();
+    }
   }
 
   setGainTrimDb(db: number): void {
@@ -613,14 +807,10 @@ export class MidiKaraokePlayerService {
         : null;
     this.melodyProgramOverride.set(next);
     writeStorage(MIDI_PROGRAM_OVERRIDE_KEY, next === null ? 'auto' : String(next));
-    if (this.synthUsage === 'sequencer') {
+    if (this.synthUsage === 'sequencer' && !this.layerPreviewActive()) {
       this.applyMelodyProgram(true);
     }
   }
-
-  // ---------------------------------------------------------------------------
-  // Live SoundFont Guide Melody API (used in Studio Audio mode)
-  // ---------------------------------------------------------------------------
 
   async prepareGuideSynth(
     audioContext: AudioContext,
@@ -691,6 +881,166 @@ export class MidiKaraokePlayerService {
     this.activeGuideNotes.clear();
   }
 
+  /**
+   * Starts or resumes a multi-layer MIDI preview for the Metadata Editor.
+   * Snapshots any active main-player MIDI song so closing preview restores it cleanly.
+   */
+  async startLayerPreview(
+    midiUrl: string,
+    mutedChannels: ReadonlySet<number>,
+    soloChannel: number | null,
+    audioContext: AudioContext,
+    destination: AudioNode,
+    seekSeconds?: number,
+  ): Promise<void> {
+    this.previewMutedChannels = new Set(mutedChannels);
+    this.previewSoloChannel = soloChannel;
+
+    if (!this.layerPreviewActive()) {
+      if (this.isLoaded() && this.activeSource && this.context && this.lastDestination) {
+        this.savedMainPlayerState = {
+          source: { ...this.activeSource },
+          currentTime: this.getLiveCurrentTime(),
+          audioContext: this.context,
+          destination: this.lastDestination,
+        };
+      }
+      this.layerPreviewActive.set(true);
+    }
+
+    const session = this.previewSessionSeq;
+    const needsLoad = !this.isLoaded() || this.activeMidiUrl() !== midiUrl;
+
+    if (needsLoad) {
+      if (!this.previewLoadInflight) {
+        const startAt =
+          typeof seekSeconds === 'number' && Number.isFinite(seekSeconds)
+            ? Math.max(0, seekSeconds)
+            : 0;
+        const req = this.loadMidiInternal(
+          { midiUrl, melodyChannel: null, melodyChannels: [], mutedChannels: [] },
+          audioContext,
+          destination,
+          startAt,
+          true,
+        ).finally(() => {
+          if (this.previewLoadInflight === req) {
+            this.previewLoadInflight = null;
+          }
+        });
+        this.previewLoadInflight = req;
+      }
+      await this.previewLoadInflight;
+      if (session !== this.previewSessionSeq || !this.layerPreviewActive()) return;
+      if (
+        typeof seekSeconds === 'number' &&
+        Number.isFinite(seekSeconds) &&
+        Math.abs(this.currentTime() - seekSeconds) > 0.4
+      ) {
+        this.seek(seekSeconds);
+      }
+      this.applyMixVolumes();
+      return;
+    }
+
+    if (typeof seekSeconds === 'number' && Number.isFinite(seekSeconds)) {
+      this.seek(seekSeconds);
+    }
+    this.applyMixVolumes();
+    if (!this.isPlaying()) {
+      const startAt =
+        typeof seekSeconds === 'number' && Number.isFinite(seekSeconds)
+          ? seekSeconds
+          : this.currentTime() > 0.1
+            ? this.currentTime()
+            : 0;
+      await this.playAt(startAt);
+    }
+  }
+
+  /** Live-updates muted/soloed channels during an active Metadata Editor layer preview. */
+  updateLayerPreviewMix(
+    mutedChannels: ReadonlySet<number>,
+    soloChannel: number | null,
+  ): void {
+    this.previewMutedChannels = new Set(mutedChannels);
+    this.previewSoloChannel = soloChannel;
+    if (!this.synth || !this.layerPreviewActive()) return;
+    this.applyMixVolumes();
+  }
+
+  async toggleLayerPreviewPlayPause(
+    midiUrl: string,
+    mutedChannels: ReadonlySet<number>,
+    soloChannel: number | null,
+    audioContext: AudioContext,
+    destination: AudioNode,
+  ): Promise<void> {
+    this.previewMutedChannels = new Set(mutedChannels);
+    this.previewSoloChannel = soloChannel;
+    if (this.layerPreviewActive() && this.isPlaying()) {
+      this.pause();
+      return;
+    }
+    await this.startLayerPreview(midiUrl, mutedChannels, soloChannel, audioContext, destination);
+  }
+
+  seekLayerPreview(
+    seconds: number,
+    mutedChannels: ReadonlySet<number>,
+    soloChannel: number | null,
+  ): void {
+    this.previewMutedChannels = new Set(mutedChannels);
+    this.previewSoloChannel = soloChannel;
+    if (!this.layerPreviewActive() || !this.isLoaded() || this.previewLoadInflight) return;
+    this.seek(seconds);
+  }
+
+  stopLayerPreview(): void {
+    this.previewSessionSeq++;
+    this.previewLoadInflight = null;
+    this.previewMutedChannels.clear();
+    this.previewSoloChannel = null;
+
+    if (!this.layerPreviewActive()) return;
+    this.layerPreviewActive.set(false);
+    this.pause();
+
+    const saved = this.savedMainPlayerState;
+    this.savedMainPlayerState = null;
+
+    if (saved) {
+      if (this.activeMidiUrl() === saved.source.midiUrl && this.isLoaded()) {
+        // Same MIDI file: restore main player state instantaneously without reloading binary.
+        this.activeSource = saved.source;
+        this.melodyChannels = normalizeMelodyChannels(saved.source);
+        this.mutedChannels = normalizeMutedChannels(saved.source.mutedChannels);
+        this.keyCompensationSemitones =
+          typeof saved.source.keyCompensationSemitones === 'number' &&
+          Number.isFinite(saved.source.keyCompensationSemitones)
+            ? Math.max(-6, Math.min(5, Math.trunc(saved.source.keyCompensationSemitones)))
+            : 0;
+        this.applyTempo();
+        this.applyTransposition();
+        this.applyMelodyProgram();
+        this.seek(saved.currentTime);
+        this.applyMixVolumes();
+      } else {
+        this.activeSource = saved.source;
+        void this.loadMidiInternal(
+          saved.source,
+          saved.audioContext,
+          saved.destination,
+          saved.currentTime,
+          false,
+        ).catch(() => undefined);
+      }
+      return;
+    }
+
+    this.unload();
+  }
+
   async reloadSoundFont(): Promise<void> {
     if (!this.synth?.soundBankManager) return;
     const { id, buffer } = await this.soundFonts.ensureActiveSoundFontBuffer();
@@ -704,9 +1054,12 @@ export class MidiKaraokePlayerService {
       await this.synth.isReady;
     }
     this.loadedSoundFontId.set(id);
+    this.baselineUpdatedForUrl = null;
     if (this.synthUsage === 'guide') {
       this.applyGuideSynthState();
     } else if (this.isLoaded()) {
+      const url = this.activeMidiUrl();
+      if (url) this.restoreInitialAutoLevel(url);
       this.applyMelodyProgram();
       this.applyMixVolumes();
     }
@@ -716,9 +1069,16 @@ export class MidiKaraokePlayerService {
     this.loadSeq++;
     this.usageSeq++;
     this.seekSeq++;
+    this.previewSessionSeq++;
+    this.previewLoadInflight = null;
+    this.layerPreviewActive.set(false);
+    this.savedMainPlayerState = null;
+    this.activeSource = null;
     this.pendingSeekTarget = null;
     this.pendingSeekUntilMs = 0;
     this.deferredStartSeconds = null;
+    this.needsInitialStart = false;
+    this.baselineUpdatedForUrl = null;
     this.pendingSongReady?.();
     this.pendingSongReady = null;
     this.stopClock();
@@ -739,7 +1099,9 @@ export class MidiKaraokePlayerService {
     this.isLoaded.set(false);
     this.isLoading.set(false);
     this.activeMidiUrl.set(null);
+    this.autoLevelDb.set(0);
     this.melodyChannels.clear();
+    this.mutedChannels.clear();
     this.keyCompensationSemitones = 0;
     this.fallbackDuration = 0;
     this.currentTime.set(0);
@@ -767,6 +1129,25 @@ export class MidiKaraokePlayerService {
     return live;
   }
 
+  private restoreInitialAutoLevel(midiUrl: string): void {
+    if (!this.autoLevelEnabled()) {
+      this.autoLevelDb.set(0);
+      return;
+    }
+    const perSong = this.loudnessCache.get(this.loudnessKey(midiUrl));
+    if (perSong !== undefined) {
+      this.autoLevelDb.set(perSong);
+      return;
+    }
+    const sfBaseline = this.soundFontBaselines.get(this.loadedSoundFontId() ?? 'default') ?? 0;
+    this.autoLevelDb.set(sfBaseline);
+  }
+
+  private loudnessKey(midiUrl: string): string {
+    const sfId = this.loadedSoundFontId() ?? 'default';
+    return `${sfId}|${midiUrl.split('?')[0]}`;
+  }
+
   private setOutputGainImmediate(value: number): void {
     if (!this.outputGain) return;
     const param = this.outputGain.gain;
@@ -775,16 +1156,31 @@ export class MidiKaraokePlayerService {
     param.setValueAtTime(value, now);
   }
 
-  private rampOutputGainTo(target: number, fromZero = false): void {
+  private rampOutputGainTo(
+    target: number,
+    fromZero = false,
+    smoothAuto = false,
+    fastAuto = false,
+  ): void {
     if (!this.outputGain) return;
     const param = this.outputGain.gain;
     const now = this.outputGain.context.currentTime;
-    const startVal = fromZero ? 0 : param.value;
-    if (typeof param.cancelAndHoldAtTime === 'function' && !fromZero) {
+    if (smoothAuto && !fromZero) {
+      const tc = fastAuto ? AUTO_LEVEL_FAST_TIME_CONSTANT_S : AUTO_LEVEL_SLOW_TIME_CONSTANT_S;
+      param.setTargetAtTime(target, now, tc);
+      return;
+    }
+    if (fromZero) {
+      param.cancelScheduledValues(now);
+      param.setValueAtTime(0, now);
+      param.setTargetAtTime(target, now, 0.015);
+      return;
+    }
+    if (typeof param.cancelAndHoldAtTime === 'function') {
       param.cancelAndHoldAtTime(now);
     } else {
       param.cancelScheduledValues(now);
-      param.setValueAtTime(startVal, now);
+      param.setValueAtTime(param.value, now);
     }
     param.linearRampToValueAtTime(target, now + GAIN_RAMP_SECONDS);
   }
@@ -808,6 +1204,12 @@ export class MidiKaraokePlayerService {
 
   private unlockNonMelodyPresets(): void {
     if (!this.synth || this.synthUsage !== 'sequencer') return;
+    if (this.layerPreviewActive()) {
+      for (let ch = 0; ch < this.synth.midiChannels.length; ch++) {
+        this.synth.midiChannels[ch]?.setSystemParameter('presetLock', false);
+      }
+      return;
+    }
     const override = this.melodyProgramOverride();
     for (let ch = 0; ch < this.synth.midiChannels.length; ch++) {
       const keepLocked = override !== null && this.melodyChannels.has(ch);
@@ -879,7 +1281,7 @@ export class MidiKaraokePlayerService {
 
     const initTask = (async () => {
       if (this.context !== audioContext) {
-        this.disposeSynth();
+        this.disposeSynthNodes();
         this.context = audioContext;
         this.workletLoaded = false;
       }
@@ -892,19 +1294,29 @@ export class MidiKaraokePlayerService {
       if (!this.synth) {
         const lib = (await import('spessasynth_lib')) as unknown as SpessaModuleLike;
         const synth = new lib.WorkletSynthesizer(audioContext);
+
+        const compressor = audioContext.createDynamicsCompressor();
+        compressor.threshold.value = -20;
+        compressor.knee.value = 12;
+        compressor.ratio.value = 3;
+        compressor.attack.value = 0.012;
+        compressor.release.value = 0.22;
+
         const gain = audioContext.createGain();
         gain.gain.value = silentInit ? 0 : MIDI_SEQUENCER_BASE_GAIN;
-        synth.connect(gain);
+
+        synth.connect(compressor);
+        compressor.connect(gain);
         gain.connect(destination);
 
         this.synth = synth;
+        this.busCompressor = compressor;
         this.outputGain = gain;
 
-        // Load SoundFont BEFORE awaiting synth.isReady & creating Sequencer (per spessasynth_lib v4 docs).
-        await this.reloadSoundFont();
         if (synth.isReady) {
           await synth.isReady;
         }
+        await this.reloadSoundFont();
 
         const seq = new lib.Sequencer(synth, { skipToFirstNoteOn: false, autoPlay: false });
         seq.skipToFirstNoteOn = false;
@@ -971,7 +1383,9 @@ export class MidiKaraokePlayerService {
     const dur = this.sequencer.duration;
     if (Number.isFinite(dur) && dur > 0 && Math.abs(dur - this.duration()) > 0.05) {
       this.duration.set(dur);
-      this.durationUpdated.next(dur);
+      if (!this.layerPreviewActive()) {
+        this.durationUpdated.next(dur);
+      }
     }
   }
 
@@ -980,6 +1394,12 @@ export class MidiKaraokePlayerService {
     if (this.pendingSeekTarget !== null && performance.now() < this.pendingSeekUntilMs) return;
     this.stopClock();
     this.isPlaying.set(false);
+    if (this.layerPreviewActive()) {
+      // Preview reached end: reset cleanly to 0 without advancing the main karaoke queue.
+      this.currentTime.set(0);
+      this.deferredStartSeconds = 0;
+      return;
+    }
     this.currentTime.set(this.duration());
     this.trackEnded.next();
   }
@@ -994,7 +1414,9 @@ export class MidiKaraokePlayerService {
       const t = this.getLiveCurrentTime();
       if (Math.abs(t - this.currentTime()) >= 0.025) {
         this.currentTime.set(t);
-        this.timeUpdated.next(t);
+        if (!this.layerPreviewActive()) {
+          this.timeUpdated.next(t);
+        }
       }
 
       const dur = this.duration();
@@ -1005,10 +1427,9 @@ export class MidiKaraokePlayerService {
         return;
       }
 
-      // Self-healing watchdog: if SpessaSynth settled back to paused mid-track, re-issue play().
-      if (this.sequencer.paused && !atTrackEnd && this.unpauseRetries < 6) {
+      if (this.sequencer.paused && !atTrackEnd && this.unpauseRetries < 12) {
         const now = performance.now();
-        if (now - this.lastUnpauseAttemptMs >= 120) {
+        if (now - this.lastUnpauseAttemptMs >= 100) {
           this.unpauseRetries++;
           this.lastUnpauseAttemptMs = now;
           if (this.context && this.context.state === 'suspended') {
@@ -1048,8 +1469,28 @@ export class MidiKaraokePlayerService {
     }
   }
 
-  private applyMixVolumes(fromZero = false): void {
+  private applyMixVolumes(fromZero = false, smoothAuto = false, fastAuto = false): void {
     const trimFactor = 10 ** (this.gainTrimDb() / 20);
+
+    // Editor layer preview owns channel mute/solo directly so timers/seeks never undo it.
+    if (this.layerPreviewActive()) {
+      this.rampOutputGainTo(MIDI_SEQUENCER_BASE_GAIN * trimFactor, fromZero, false, false);
+      if (!this.synth) return;
+      const channels = this.synth.midiChannels;
+      for (let ch = 0; ch < channels.length; ch++) {
+        const chObj = channels[ch];
+        if (!chObj) continue;
+        const audible =
+          this.previewSoloChannel !== null
+            ? ch === this.previewSoloChannel
+            : !this.previewMutedChannels.has(ch);
+        chObj.setSystemParameter('isMuted', !audible);
+        chObj.setSystemParameter('gain', audible ? 1 : 0);
+      }
+      return;
+    }
+
+    const autoLevelFactor = 10 ** (this.effectiveAutoLevelDb() / 20);
     const backingMuted = this.backingVolume <= 0.005;
     const hasMelody = this.melodyChannels.size > 0;
     const melodyMuted = hasMelody && this.melodyVolume <= 0.005;
@@ -1057,8 +1498,8 @@ export class MidiKaraokePlayerService {
     const targetOutGain =
       backingMuted && (!hasMelody || melodyMuted)
         ? 0
-        : MIDI_SEQUENCER_BASE_GAIN * trimFactor;
-    this.rampOutputGainTo(targetOutGain, fromZero);
+        : MIDI_SEQUENCER_BASE_GAIN * trimFactor * autoLevelFactor;
+    this.rampOutputGainTo(targetOutGain, fromZero, smoothAuto, fastAuto);
 
     if (!this.synth) return;
 
@@ -1066,7 +1507,10 @@ export class MidiKaraokePlayerService {
     for (let ch = 0; ch < channels.length; ch++) {
       const chObj = channels[ch];
       if (!chObj) continue;
-      if (this.melodyChannels.has(ch)) {
+      if (this.mutedChannels.has(ch)) {
+        chObj.setSystemParameter('isMuted', true);
+        chObj.setSystemParameter('gain', 0);
+      } else if (this.melodyChannels.has(ch)) {
         chObj.setSystemParameter('isMuted', melodyMuted);
         chObj.setSystemParameter('gain', melodyMuted ? 0 : this.melodyVolume);
       } else {
@@ -1088,7 +1532,7 @@ export class MidiKaraokePlayerService {
   }
 
   private applyMelodyProgram(reseekIfAuto = false): void {
-    if (!this.synth || this.melodyChannels.size === 0) return;
+    if (!this.synth || this.layerPreviewActive() || this.melodyChannels.size === 0) return;
     const override = this.melodyProgramOverride();
     if (override === null) {
       for (const ch of this.melodyChannels) {
@@ -1120,33 +1564,44 @@ export class MidiKaraokePlayerService {
 
   private applyTransposition(): void {
     if (!this.synth) return;
-    const totalSemis = Math.max(
-      -12,
-      Math.min(12, this.semitoneShift + this.keyCompensationSemitones),
-    );
+    const totalSemis = this.layerPreviewActive()
+      ? 0
+      : Math.max(-12, Math.min(12, this.semitoneShift + this.keyCompensationSemitones));
     const channels = this.synth.midiChannels;
     for (let ch = 0; ch < channels.length; ch++) {
-      if (ch === 9) continue; // Channel 10 (0-indexed 9) is GM percussion
+      if (ch === 9) continue;
       channels[ch]?.setSystemParameter('keyShift', totalSemis);
     }
   }
 
   private applyTempo(): void {
     if (!this.sequencer) return;
-    this.sequencer.playbackRate = this.tempo;
+    this.sequencer.playbackRate = this.layerPreviewActive() ? 1 : this.tempo;
   }
 
-  private disposeSynth(): void {
-    this.unload();
+  private disposeSynthNodes(): void {
     try {
+      this.sequencer?.pause();
+    } catch {
+      // ignore
+    }
+    try {
+      this.synth?.stopAll(true);
       this.synth?.destroy?.();
     } catch {
       // ignore
     }
+    this.busCompressor?.disconnect();
     this.outputGain?.disconnect();
     this.synth = null;
     this.sequencer = null;
+    this.busCompressor = null;
     this.outputGain = null;
     this.loadedSoundFontId.set(null);
+  }
+
+  private disposeSynth(): void {
+    this.unload();
+    this.disposeSynthNodes();
   }
 }

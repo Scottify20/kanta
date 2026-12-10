@@ -108,6 +108,10 @@ export class ColorPicker {
   private activeDrag: 'sv' | 'hue' | null = null;
 
   readonly hueCssColor = computed(() => `hsl(${this.hue()}, 100%, 50%)`);
+  readonly svAriaText = computed(
+    () =>
+      `Saturation ${Math.round(this.saturation() * 100)}%, Brightness ${Math.round(this.brightness() * 100)}%`,
+  );
   readonly isCustom = computed(
     () => !this.presets().some((c) => c.toLowerCase() === this.value().toLowerCase()),
   );
@@ -160,6 +164,23 @@ export class ColorPicker {
     this.updateSvFromEvent(event);
   }
 
+  onSvKeydown(event: KeyboardEvent): void {
+    const step = event.shiftKey ? 0.08 : 0.02;
+    let s = this.saturation();
+    let v = this.brightness();
+    if (event.key === 'ArrowLeft') s = Math.max(0, s - step);
+    else if (event.key === 'ArrowRight') s = Math.min(1, s + step);
+    else if (event.key === 'ArrowUp') v = Math.min(1, v + step);
+    else if (event.key === 'ArrowDown') v = Math.max(0, v - step);
+    else return;
+
+    event.preventDefault();
+    event.stopPropagation();
+    this.saturation.set(s);
+    this.brightness.set(v);
+    this.emitHex(hsvToHex(this.hue(), s, v));
+  }
+
   startHueDrag(event: PointerEvent): void {
     if (event.button !== 0) return;
     event.preventDefault();
@@ -172,6 +193,21 @@ export class ColorPicker {
   moveHueDrag(event: PointerEvent): void {
     if (this.activeDrag !== 'hue') return;
     this.updateHueFromEvent(event);
+  }
+
+  onHueKeydown(event: KeyboardEvent): void {
+    const step = event.shiftKey ? 15 : 3;
+    let h = this.hue();
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowDown') h = Math.max(0, h - step);
+    else if (event.key === 'ArrowRight' || event.key === 'ArrowUp') h = Math.min(359, h + step);
+    else if (event.key === 'Home') h = 0;
+    else if (event.key === 'End') h = 359;
+    else return;
+
+    event.preventDefault();
+    event.stopPropagation();
+    this.hue.set(h);
+    this.emitHex(hsvToHex(h, this.saturation(), this.brightness()));
   }
 
   endDrag(event: PointerEvent): void {
@@ -193,6 +229,12 @@ export class ColorPicker {
     this.saturation.set(parsed.s);
     this.brightness.set(parsed.v);
     this.emitHex(normalized);
+  }
+
+  onHexKeydown(event: KeyboardEvent): void {
+    // Allow Tab and Escape to bubble so parent popups / modals keep normal focus flow.
+    if (event.key === 'Tab' || event.key === 'Escape') return;
+    event.stopPropagation();
   }
 
   onHexBlur(): void {

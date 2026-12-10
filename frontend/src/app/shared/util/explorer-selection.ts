@@ -83,10 +83,15 @@ export class MarqueeController {
   private startClientY = 0;
   private startHostX = 0;
   private startHostY = 0;
+  private maxHostX = 0;
+  private maxHostY = 0;
+  private maxScrollTop = 0;
   private currentClientX = 0;
   private currentClientY = 0;
   private initialSelection = new Set<string>();
   private rafId: number | null = null;
+  private boundScroller: HTMLElement | null = null;
+  private scrollSyncPending = false;
 
   constructor(private readonly options: MarqueeControllerOptions) {}
 
@@ -97,6 +102,7 @@ export class MarqueeController {
 
     const host = this.options.getBoxHost();
     if (!host) return;
+    const scroller = this.options.getScrollContainer();
 
     this.pointerDown = true;
     this.active = false;
@@ -106,9 +112,16 @@ export class MarqueeController {
     this.currentClientX = event.clientX;
     this.currentClientY = event.clientY;
 
+    // Snapshot true content bounds BEFORE the marquee overlay mounts so it can never inflate scrollHeight.
+    this.maxHostX = Math.max(0, host.clientWidth);
+    this.maxHostY = Math.max(host.clientHeight, host.scrollHeight);
+    this.maxScrollTop = scroller
+      ? Math.max(0, scroller.scrollHeight - scroller.clientHeight)
+      : 0;
+
     const hostRect = host.getBoundingClientRect();
-    this.startHostX = event.clientX - hostRect.left + host.scrollLeft;
-    this.startHostY = event.clientY - hostRect.top + host.scrollTop;
+    this.startHostX = this.clamp(event.clientX - hostRect.left + host.scrollLeft, 0, this.maxHostX);
+    this.startHostY = this.clamp(event.clientY - hostRect.top + host.scrollTop, 0, this.maxHostY);
     this.initialSelection = new Set(this.options.getSelection());
 
     window.addEventListener('pointermove', this.onPointerMove);
@@ -130,11 +143,23 @@ export class MarqueeController {
       if (dist < 4) return;
       this.active = true;
       this.options.onMarqueeStart?.();
+      this.attachScrollListener();
       this.startAutoScrollLoop();
     }
 
     event.preventDefault();
     this.updateBoxAndSelection();
+  };
+
+  private onScrollerScroll = (): void => {
+    if (!this.active || this.scrollSyncPending) return;
+    this.scrollSyncPending = true;
+    requestAnimationFrame(() => {
+      this.scrollSyncPending = false;
+      if (this.active) {
+        this.updateBoxAndSelection();
+      }
+    });
   };
 
   private onPointerUp = (): void => {
@@ -146,13 +171,35 @@ export class MarqueeController {
     }
   };
 
+  private attachScrollListener(): void {
+    this.detachScrollListener();
+    const scroller = this.options.getScrollContainer();
+    if (!scroller) return;
+    this.boundScroller = scroller;
+    scroller.addEventListener('scroll', this.onScrollerScroll, { passive: true });
+  }
+
+  private detachScrollListener(): void {
+    if (this.boundScroller) {
+      this.boundScroller.removeEventListener('scroll', this.onScrollerScroll);
+      this.boundScroller = null;
+    }
+    this.scrollSyncPending = false;
+  }
+
   private updateBoxAndSelection(): void {
     const host = this.options.getBoxHost();
     if (!host) return;
 
     const hostRect = host.getBoundingClientRect();
-    const curX = this.currentClientX - hostRect.left + host.scrollLeft;
-    const curY = this.currentClientY - hostRect.top + host.scrollTop;
+    const scroller = this.options.getScrollContainer();
+    const viewRect = scroller ? scroller.getBoundingClientRect() : hostRect;
+
+    const clampedClientX = this.clamp(this.currentClientX, viewRect.left, viewRect.right);
+    const clampedClientY = this.clamp(this.currentClientY, viewRect.top, viewRect.bottom);
+
+    const curX = this.clamp(clampedClientX - hostRect.left + host.scrollLeft, 0, this.maxHostX);
+    const curY = this.clamp(clampedClientY - hostRect.top + host.scrollTop, 0, this.maxHostY);
 
     const left = Math.min(this.startHostX, curX);
     const top = Math.min(this.startHostY, curY);
@@ -220,7 +267,8 @@ export class MarqueeController {
 
         if (delta !== 0) {
           const before = scroller.scrollTop;
-          scroller.scrollTop += delta;
+          const nextTop = this.clamp(before + delta, 0, this.maxScrollTop);
+          scroller.scrollTop = nextTop;
           if (scroller.scrollTop !== before) {
             this.updateBoxAndSelection();
           }
@@ -238,10 +286,15 @@ export class MarqueeController {
     }
   }
 
+  private clamp(value: number, min: number, max: number): number {
+    return Math.max(min, Math.min(max, value));
+  }
+
   private cleanup(): void {
     this.pointerDown = false;
     this.active = false;
     this.stopAutoScrollLoop();
+    this.detachScrollListener();
     this.options.onBoxChange(null);
     window.removeEventListener('pointermove', this.onPointerMove);
     window.removeEventListener('pointerup', this.onPointerUp);

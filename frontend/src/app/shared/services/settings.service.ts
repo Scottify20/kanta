@@ -6,6 +6,7 @@ import type { UserProfile } from './party-session.models';
 import {
   DEFAULT_ARTIST_DELIMITER_LIST,
   DEFAULT_GENRE_DELIMITER_LIST,
+  setCustomProtectedMetadataNames,
 } from '../util/metadata-delimiters';
 import type {
   AppSettings,
@@ -30,24 +31,57 @@ import type {
 
 export * from './settings.models';
 
+export interface FilePickerFilter {
+  name: string;
+  extensions: string[];
+}
+
+const MIDI_ARCHIVE_PICKER_FILTERS: FilePickerFilter[] = [
+  {
+    name: 'Archives & MIDI/KAR',
+    extensions: ['zip', 'rar', '7z', 'tar', 'gz', 'tgz', 'bz2', 'tbz2', 'xz', 'txz', 'mid', 'midi', 'kar', 'rmi'],
+  },
+  {
+    name: 'Archives (.zip, .rar, .7z, .tar)',
+    extensions: ['zip', 'rar', '7z', 'tar', 'gz', 'tgz', 'bz2', 'tbz2', 'xz', 'txz'],
+  },
+  {
+    name: 'MIDI / KAR files',
+    extensions: ['mid', 'midi', 'kar', 'rmi'],
+  },
+];
+
 @Injectable({ providedIn: 'root' })
 export class SettingsService {
   private readonly http = inject(HttpClient);
   readonly artistDelimiters = signal(DEFAULT_ARTIST_DELIMITER_LIST);
   readonly genreDelimiters = signal(DEFAULT_GENRE_DELIMITER_LIST);
+  readonly protectedNames = signal<string[]>([]);
   /** Reactive Developer Mode state (always defaults to false until loaded from backend). */
   readonly developerMode = signal(false);
   readonly uiSettings = signal<UiDefaults | null>(null);
   private uiDefaultsSeeded = false;
 
+  setProtectedNamesLocal(names: readonly string[]): void {
+    const cleaned = [...names];
+    setCustomProtectedMetadataNames(cleaned);
+    this.protectedNames.set(cleaned);
+  }
+
   /** Seeds unset localStorage UI keys from backend defaults without overwriting user choices. */
-  applyUiDefaults(defaults?: UiDefaults): void {
+  applyUiDefaults(defaults?: UiDefaults & { reduced_glass?: boolean }): void {
     if (!defaults || this.uiDefaultsSeeded || typeof localStorage === 'undefined') return;
     this.uiDefaultsSeeded = true;
     try {
       const seed = (key: string, value: string): void => {
         if (localStorage.getItem(key) === null) localStorage.setItem(key, value);
       };
+      if (typeof defaults.ui_scale === 'number') {
+        seed('kanta.uiScale', String(defaults.ui_scale));
+      }
+      if (typeof defaults.reduced_glass === 'boolean') {
+        seed('kanta.reducedGlass', String(defaults.reduced_glass));
+      }
       if (defaults.lyrics_color_mode && defaults.lyrics_custom_colors?.length === 2) {
         seed(
           'kanta.lyricsColors',
@@ -85,6 +119,15 @@ export class SettingsService {
       if (typeof defaults.volume_boost_db === 'number') {
         seed('kanta.volumeBoostDb', String(defaults.volume_boost_db));
       }
+      if (typeof defaults.midi_gain_trim_db === 'number') {
+        seed('kanta.midi.gainTrimDb', String(defaults.midi_gain_trim_db));
+      }
+      if (typeof defaults.midi_reverb_gain === 'number') {
+        seed('kanta.midi.reverbGain', String(defaults.midi_reverb_gain));
+      }
+      if (typeof defaults.midi_chorus_gain === 'number') {
+        seed('kanta.midi.chorusGain', String(defaults.midi_chorus_gain));
+      }
     } catch {
       // Ignore unavailable storage.
     }
@@ -96,6 +139,9 @@ export class SettingsService {
     }
     if (settings.genre_delimiters?.length) {
       this.genreDelimiters.set(settings.genre_delimiters);
+    }
+    if (Array.isArray(settings.protected_names)) {
+      this.setProtectedNamesLocal(settings.protected_names);
     }
     this.developerMode.set(settings.developer_mode === true);
     if (settings.ui) {
@@ -281,6 +327,50 @@ export class SettingsService {
     }
   }
 
+  async pickFile(
+    title: string,
+    start = '',
+    filters?: FilePickerFilter[],
+  ): Promise<string | null | undefined> {
+    if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
+      try {
+        const { open } = await import('@tauri-apps/plugin-dialog');
+        const picked = await open({
+          directory: false,
+          multiple: false,
+          title,
+          defaultPath: start || undefined,
+          filters,
+        });
+        return typeof picked === 'string' ? picked : null;
+      } catch {
+        return undefined;
+      }
+    }
+    try {
+      const result = await firstValueFrom(
+        this.http.post<{ path: string | null }>(`${API_URL}/api/fs/pick-file`, {
+          title,
+          start,
+          filters,
+        }),
+      );
+      return result.path;
+    } catch {
+      return undefined;
+    }
+  }
+
+  pickArchiveFile(title: string, start = ''): Promise<string | null | undefined> {
+    return this.pickFile(title, start, MIDI_ARCHIVE_PICKER_FILTERS);
+  }
+
+  async openFolder(path: string): Promise<void> {
+    await firstValueFrom(
+      this.http.post<{ opened: boolean; path: string }>(`${API_URL}/api/fs/open-folder`, { path }),
+    );
+  }
+
   getStorageDevices(): Observable<StorageDevice[]> {
     return this.http.get<StorageDevice[]>(`${API_URL}/api/fs/devices`);
   }
@@ -290,7 +380,7 @@ export class SettingsService {
   }
 
   browseFolders(path = ''): Observable<BrowseFoldersResponse> {
-    const params = new HttpParams().set('path', path);
+    const params = path ? new HttpParams().set('path', path) : undefined;
     return this.http.get<BrowseFoldersResponse>(`${API_URL}/api/fs/browse`, { params });
   }
 }

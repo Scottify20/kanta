@@ -1,33 +1,395 @@
 <main class="logs-page">
-  <header class="logs-toolbar">
-    <span class="status" [class.online]="connected()" role="status">{{ connected() ? 'Live' : 'Reconnecting…' }}</span>
-    <label>
-      Level
-      <select [ngModel]="minLevel()" (ngModelChange)="minLevel.set($event)" aria-label="Minimum log level">
-        @for (level of levels; track level) {
-          <option [value]="level">{{ level }}</option>
+  <header class="logs-header">
+    <!-- Row 1: Stream status, severity, search & actions -->
+    <div class="toolbar-row primary">
+      <div class="status-cluster">
+        <span
+          class="status-pill"
+          [class.online]="connected() && !paused()"
+          [class.paused]="paused()"
+          role="status"
+        >
+          <span class="status-dot" aria-hidden="true"></span>
+          @if (paused()) {
+            <span>Paused</span>
+            @if (bufferedEntries().length > 0) {
+              <em class="buffer-badge">+{{ bufferedEntries().length }}</em>
+            }
+          } @else {
+            <span>{{ connected() ? 'Live' : 'Reconnecting…' }}</span>
+          }
+        </span>
+
+        <div class="segmented" role="radiogroup" aria-label="Minimum log level">
+          @for (opt of levelOptions; track opt.id) {
+            <button
+              type="button"
+              role="radio"
+              [attr.aria-checked]="minLevel() === opt.id"
+              [class.selected]="minLevel() === opt.id"
+              [class]="'lvl-' + opt.id.toLowerCase()"
+              (click)="minLevel.set(opt.id)"
+            >
+              {{ opt.label }}
+            </button>
+          }
+        </div>
+
+        @if (stats().errors > 0) {
+          <button
+            type="button"
+            class="counter-pill is-error"
+            [class.active]="minLevel() === 'ERROR'"
+            title="Toggle Errors only"
+            (click)="quickFilterSeverity('ERROR')"
+          >
+            <svg lucideCircleAlert [size]="12" aria-hidden="true"></svg>
+            <span>{{ stats().errors }}</span>
+          </button>
         }
-      </select>
-    </label>
-    <input type="search" placeholder="Filter logs" aria-label="Filter logs" autocomplete="off" [ngModel]="search()" (ngModelChange)="search.set($event)" />
-    <label class="check">
-      <input type="checkbox" [ngModel]="autoScroll()" (ngModelChange)="autoScroll.set($event)" /> Auto-scroll
-    </label>
-    <span class="count">{{ visible().length }} lines</span>
-    <button type="button" (click)="copy()">{{ copied() ? 'Copied' : 'Copy' }}</button>
-    <button type="button" (click)="clear()">Clear</button>
+
+        @if (stats().warnings > 0) {
+          <button
+            type="button"
+            class="counter-pill is-warn"
+            [class.active]="minLevel() === 'WARNING'"
+            title="Toggle Warnings & Errors"
+            (click)="quickFilterSeverity('WARNING')"
+          >
+            <span>{{ stats().warnings }} warn</span>
+          </button>
+        }
+      </div>
+
+      <div class="search-box" [class.invalid]="searchMatcher().invalidRegex">
+        <svg lucideSearch [size]="14" class="search-icon" aria-hidden="true"></svg>
+        <input
+          #searchInput
+          type="search"
+          placeholder="Filter logs… (Ctrl+F)"
+          aria-label="Filter logs"
+          autocomplete="off"
+          [ngModel]="search()"
+          (ngModelChange)="search.set($event)"
+        />
+        @if (search()) {
+          <button
+            type="button"
+            class="search-clear"
+            aria-label="Clear filter"
+            (click)="search.set('')"
+          >
+            <svg lucideX [size]="13" aria-hidden="true"></svg>
+          </button>
+        }
+        <button
+          type="button"
+          class="search-mod"
+          [class.active]="regexMode()"
+          title="Use regular expression"
+          aria-label="Toggle regular expression search"
+          [attr.aria-pressed]="regexMode()"
+          (click)="regexMode.update(v => !v)"
+        >
+          .*
+        </button>
+        <button
+          type="button"
+          class="search-mod"
+          [class.active]="invertSearch()"
+          title="Invert match (hide matching lines)"
+          aria-label="Invert search filter"
+          [attr.aria-pressed]="invertSearch()"
+          (click)="invertSearch.update(v => !v)"
+        >
+          !
+        </button>
+      </div>
+
+      <div class="actions-cluster">
+        <button
+          type="button"
+          class="tool-btn"
+          [class.active]="paused()"
+          [title]="paused() ? 'Resume stream & flush buffered entries' : 'Pause stream (buffers incoming logs)'"
+          (click)="togglePause()"
+        >
+          @if (paused()) {
+            <svg lucidePlay [size]="13" aria-hidden="true"></svg>
+            <span>Resume</span>
+          } @else {
+            <svg lucidePause [size]="13" aria-hidden="true"></svg>
+            <span>Pause</span>
+          }
+        </button>
+
+        <button
+          type="button"
+          class="tool-btn"
+          [class.active]="markerBarOpen()"
+          title="Insert a visual debug marker (Ctrl+M for instant marker)"
+          (click)="openMarkerBar()"
+        >
+          <svg lucideTag [size]="13" aria-hidden="true"></svg>
+          <span>Marker</span>
+        </button>
+
+        <button
+          type="button"
+          class="tool-btn icon-only"
+          [class.active]="groupDuplicates()"
+          title="Collapse consecutive duplicate lines"
+          aria-label="Collapse consecutive duplicate lines"
+          [attr.aria-pressed]="groupDuplicates()"
+          (click)="groupDuplicates.update(v => !v)"
+        >
+          <svg lucideLayers [size]="14" aria-hidden="true"></svg>
+        </button>
+
+        <button
+          type="button"
+          class="tool-btn"
+          [class.active]="wrapLines()"
+          title="Toggle line wrapping"
+          [attr.aria-pressed]="wrapLines()"
+          (click)="wrapLines.update(v => !v)"
+        >
+          <span>Wrap</span>
+        </button>
+
+        <span class="toolbar-sep" aria-hidden="true"></span>
+
+        <button
+          type="button"
+          class="tool-btn"
+          title="Copy visible logs"
+          [disabled]="!visibleRows().length"
+          (click)="copyVisible()"
+        >
+          @if (copied()) {
+            <svg lucideCheck [size]="13" aria-hidden="true"></svg>
+            <span>Copied</span>
+          } @else {
+            <svg lucideCopy [size]="13" aria-hidden="true"></svg>
+            <span>Copy</span>
+          }
+        </button>
+
+        <button
+          type="button"
+          class="tool-btn icon-only"
+          title="Download visible logs (.log)"
+          aria-label="Download logs"
+          [disabled]="!visibleRows().length"
+          (click)="downloadLogs()"
+        >
+          <svg lucideDownload [size]="14" aria-hidden="true"></svg>
+        </button>
+
+        <button
+          type="button"
+          class="tool-btn danger icon-only"
+          title="Clear logs (Ctrl+L)"
+          aria-label="Clear logs"
+          (click)="clear()"
+        >
+          <svg lucideTrash2 [size]="14" aria-hidden="true"></svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- Row 2: Origin + Subsystem category chips -->
+    <div class="toolbar-row secondary">
+      <div class="segmented is-compact" role="radiogroup" aria-label="Log origin">
+        <button
+          type="button"
+          role="radio"
+          [attr.aria-checked]="originFilter() === 'all'"
+          [class.selected]="originFilter() === 'all'"
+          (click)="originFilter.set('all')"
+        >
+          All
+        </button>
+        <button
+          type="button"
+          role="radio"
+          [attr.aria-checked]="originFilter() === 'backend'"
+          [class.selected]="originFilter() === 'backend'"
+          (click)="originFilter.set('backend')"
+        >
+          Backend
+        </button>
+        <button
+          type="button"
+          role="radio"
+          [attr.aria-checked]="originFilter() === 'frontend'"
+          [class.selected]="originFilter() === 'frontend'"
+          (click)="originFilter.set('frontend')"
+        >
+          Frontend
+        </button>
+      </div>
+
+      <div class="category-chips" role="group" aria-label="Subsystem filter">
+        @for (cat of categoryOptions; track cat.id) {
+          @let count = stats().byCategory[cat.id] ?? 0;
+          <button
+            type="button"
+            class="cat-chip"
+            [class]="'cat-chip cat-' + cat.id"
+            [class.selected]="activeCategory() === cat.id"
+            [class.is-empty]="cat.id !== 'all' && count === 0 && activeCategory() !== cat.id"
+            (click)="toggleCategory(cat.id)"
+          >
+            @if (cat.id !== 'all') {
+              <span class="cat-dot" aria-hidden="true"></span>
+            }
+            <span>{{ cat.label }}</span>
+            @if (count > 0) {
+              <small>{{ count }}</small>
+            }
+          </button>
+        }
+      </div>
+
+      <div class="meta-right">
+        @if (hasActiveFilters()) {
+          <button type="button" class="reset-link" (click)="resetFilters()">
+            <svg lucideRotateCcw [size]="11" aria-hidden="true"></svg>
+            <span>Reset</span>
+          </button>
+        }
+        <span class="line-count">{{ visibleRows().length }} / {{ entries().length }}</span>
+      </div>
+    </div>
+
+    <!-- Optional inline marker bar -->
+    @if (markerBarOpen()) {
+      <form class="marker-bar" (ngSubmit)="dropMarker()">
+        <svg lucideTag [size]="13" aria-hidden="true"></svg>
+        <input
+          #markerInput
+          type="text"
+          name="markerLabel"
+          placeholder="Marker label (e.g. Before batch edit)…"
+          autocomplete="off"
+          [ngModel]="markerLabel()"
+          (ngModelChange)="markerLabel.set($event)"
+        />
+        <button type="submit" class="tool-btn active">Drop marker</button>
+        <button type="button" class="tool-btn" (click)="markerBarOpen.set(false)">Cancel</button>
+      </form>
+    }
   </header>
 
-  <div class="log-list" #list (scroll)="onScroll()">
-    @for (entry of visible(); track entry.id) {
-      <div class="log-line" [class]="'log-line level-' + entry.level.toLowerCase()">
-        <span class="time">{{ time(entry) }}</span>
-        <span class="level">{{ entry.level }}</span>
-        <span class="source">{{ entry.source }}</span>
-        <span class="message">{{ entry.message }}</span>
-      </div>
-    } @empty {
-      <p class="empty">No log lines yet.</p>
+  <!-- Log Stream -->
+  <div class="log-viewport">
+    <div
+      #list
+      class="log-list"
+      [class.nowrap]="!wrapLines()"
+      (scroll)="onScroll()"
+    >
+      @for (row of visibleRows(); track row.id) {
+        @if (row.isMarker) {
+          <div class="log-marker" role="separator">
+            <span class="marker-rule"></span>
+            <span class="marker-pill">
+              <svg lucideTag [size]="11" aria-hidden="true"></svg>
+              <strong>{{ row.entry.message }}</strong>
+              <time>{{ formatTime(row.lastTs) }}</time>
+            </span>
+            <span class="marker-rule"></span>
+          </div>
+        } @else {
+          <div
+            class="log-line"
+            [class]="'log-line level-' + row.levelNorm.toLowerCase() + ' cat-' + row.category"
+            [class.is-frontend]="row.origin === 'frontend'"
+            [class.is-multiline]="row.isMultiline"
+            [class.is-expanded]="isExpanded(row.id)"
+            (click)="row.isMultiline && toggleExpand(row.id)"
+          >
+            <time class="time" [attr.title]="row.count > 1 ? 'First: ' + formatTime(row.firstTs) + ' · Last: ' + formatTime(row.lastTs) : formatTime(row.lastTs)">
+              {{ formatTime(row.lastTs) }}
+            </time>
+
+            <span class="level-badge">{{ row.levelShort }}</span>
+
+            <span class="domain-pill" [class.from-ui]="row.origin === 'frontend'">
+              {{ row.categoryLabel }}
+            </span>
+
+            <button
+              type="button"
+              class="source-btn"
+              [attr.title]="'Filter by ' + row.entry.source"
+              (click)="filterBySource(row.entry.source, $event)"
+            >
+              {{ row.entry.source }}
+            </button>
+
+            <div class="message-cell">
+              <div class="message-first">
+                @if (row.isMultiline) {
+                  <span class="expand-chevron" aria-hidden="true">
+                    @if (isExpanded(row.id)) {
+                      <svg lucideChevronDown [size]="13"></svg>
+                    } @else {
+                      <svg lucideChevronRight [size]="13"></svg>
+                    }
+                  </span>
+                }
+                <span class="message-text">{{ row.firstLine }}</span>
+                @if (row.isMultiline && !isExpanded(row.id)) {
+                  <span class="extra-lines-pill">+{{ row.extraLineCount }} lines</span>
+                }
+                @if (row.count > 1) {
+                  <span class="dup-badge" [attr.title]="'Repeated ' + row.count + ' times'">
+                    ×{{ row.count }}
+                  </span>
+                }
+              </div>
+
+              @if (row.isMultiline && isExpanded(row.id)) {
+                <pre class="message-detail">{{ row.restText }}</pre>
+              }
+            </div>
+
+            <button
+              type="button"
+              class="row-copy-btn"
+              title="Copy log entry"
+              aria-label="Copy log entry"
+              (click)="copyRow(row, $event)"
+            >
+              @if (copiedRowId() === row.id) {
+                <svg lucideCheck [size]="12" aria-hidden="true"></svg>
+              } @else {
+                <svg lucideCopy [size]="12" aria-hidden="true"></svg>
+              }
+            </button>
+          </div>
+        }
+      } @empty {
+        <div class="empty">
+          <svg lucideTerminal [size]="24" aria-hidden="true"></svg>
+          @if (entries().length === 0) {
+            <p>Waiting for app activity…</p>
+            <small>Backend events, mutations, warnings, and frontend errors stream here automatically.</small>
+          } @else {
+            <p>No log entries match your current filters.</p>
+            <button type="button" class="tool-btn" (click)="resetFilters()">Reset filters</button>
+          }
+        </div>
+      }
+    </div>
+
+    @if (!autoScroll() && visibleRows().length > 0) {
+      <button type="button" class="jump-bottom-btn" (click)="jumpToBottom()">
+        <svg lucideChevronDown [size]="14" aria-hidden="true"></svg>
+        <span>Jump to latest</span>
+      </button>
     }
   </div>
 </main>

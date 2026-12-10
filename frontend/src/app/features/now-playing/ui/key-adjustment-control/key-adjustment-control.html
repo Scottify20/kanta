@@ -44,6 +44,7 @@
         @for (step of quickSteps; track step) {
           <button
             type="button"
+            data-keep-open
             [disabled]="!audioPlayer.isKeyShiftEnabled()"
             [class.selected]="audioPlayer.semitoneShift() === step"
             [attr.aria-pressed]="audioPlayer.semitoneShift() === step"
@@ -68,6 +69,7 @@
             step="1"
             [value]="audioPlayer.semitoneShift()"
             [disabled]="!audioPlayer.isKeyShiftEnabled()"
+            (dblclick)="setSemitoneShift(0)"
             (input)="updateSemitoneShift($event)"
             aria-label="Fine-tune key in semitones"
           />
@@ -81,6 +83,75 @@
         </div>
       </div>
     </div>
+
+    @if (showTimbreControls()) {
+      <div class="timbre-section">
+        <div class="timbre-head">
+          <span
+            class="timbre-title"
+            appTooltip="Shapes lead & backing vocal formants to match the active singer across key shifts"
+          >
+            Vocal timbre
+          </span>
+          <div class="timbre-head-right">
+            <output [class.is-neutral]="vocalTimbre.leadFormantSemitones() === 0">
+              {{ vocalTimbre.formattedLead() }}
+            </output>
+            @if (vocalTimbre.mode() === 'custom') {
+              <button
+                type="button"
+                data-keep-open
+                class="timbre-reset-btn"
+                aria-label="Reset vocal timbre to Match"
+                appTooltip="Reset to Match singer"
+                (click)="resetVocalTimbre()"
+              >
+                <svg lucideRotateCcw [size]="12" aria-hidden="true"></svg>
+              </button>
+            }
+          </div>
+        </div>
+
+        <div class="timbre-presets" role="radiogroup" aria-label="Vocal timbre preset">
+          @for (preset of vocalTimbre.presets; track preset.value) {
+            <button
+              type="button"
+              data-keep-open
+              [appTooltip]="preset.tip"
+              [class.selected]="vocalTimbre.mode() === preset.value"
+              [attr.aria-pressed]="vocalTimbre.mode() === preset.value"
+              (click)="vocalTimbre.setMode(preset.value)"
+            >
+              {{ preset.label }}
+            </button>
+          }
+        </div>
+
+        <div class="slider-group is-compact">
+          <div class="key-range-wrap">
+            <input
+              type="range"
+              [min]="vocalTimbre.minSemitones"
+              [max]="vocalTimbre.maxSemitones"
+              step="0.5"
+              [value]="vocalTimbre.sliderValue()"
+              (dblclick)="resetVocalTimbre()"
+              (input)="updateVocalFormant($event)"
+              aria-label="Fine-tune vocal formant character in semitones"
+            />
+            <span class="key-center-detent" aria-hidden="true"></span>
+          </div>
+
+          <div class="key-slider-ends" aria-hidden="true">
+            <span>Deeper</span>
+            <span>Neutral</span>
+            <span>Brighter</span>
+          </div>
+        </div>
+
+        <p class="timbre-status">{{ timbreStatusCaption() }}</p>
+      </div>
+    }
 
     @if (keyTransition() || rangeTransition()) {
       <div class="key-results">

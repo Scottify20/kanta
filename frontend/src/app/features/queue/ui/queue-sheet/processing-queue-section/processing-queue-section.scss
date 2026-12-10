@@ -89,3 +89,56 @@
 .track-list li.queue-row {
   cursor: grab;
 }
+
+.queue-section.processing {
+  position: relative;
+}
+
+.processing-drop-overlay {
+  position: absolute;
+  inset: 0.35rem;
+  z-index: 30;
+  display: grid;
+  place-items: center;
+  border-radius: 1.15rem;
+  background: rgba(14, 18, 26, 0.68);
+  backdrop-filter: blur(12px) saturate(160%);
+  -webkit-backdrop-filter: blur(12px) saturate(160%);
+  border: 1.5px dashed rgba(255, 255, 255, 0.28);
+  pointer-events: none;
+  transition: border-color 160ms ease, background-color 160ms ease;
+
+  &.is-active {
+    border-color: rgba(123, 227, 208, 0.72);
+    background: rgba(18, 28, 34, 0.76);
+  }
+}
+
+.drop-overlay-card {
+  display: grid;
+  justify-items: center;
+  gap: 0.45rem;
+  padding: 1.25rem;
+  text-align: center;
+  color: #fff;
+
+  .drop-icon {
+    display: grid;
+    place-items: center;
+    width: 3rem;
+    height: 3rem;
+    border-radius: 50%;
+    background: rgba(123, 227, 208, 0.18);
+    color: #c2fff4;
+  }
+
+  strong {
+    font-size: 0.96rem;
+    font-weight: 660;
+  }
+
+  span {
+    color: rgba(255, 255, 255, 0.66);
+    font-size: 0.82rem;
+  }
+}

@@ -2,6 +2,7 @@ import {
   ChangeDetectionStrategy,
   Component,
   ElementRef,
+  HostListener,
   ViewEncapsulation,
   computed,
   effect,
@@ -62,6 +63,50 @@ export class ContextMenu {
     });
   }
 
+  @HostListener('document:keydown', ['$event'])
+  onFloatingKeydown(event: KeyboardEvent): void {
+    if (!this.isFloating()) return;
+
+    const key = event.key;
+    if (
+      key !== 'Tab' &&
+      key !== 'ArrowDown' &&
+      key !== 'ArrowUp' &&
+      key !== 'Home' &&
+      key !== 'End'
+    ) {
+      return;
+    }
+
+    const items = this.getFocusableItems();
+    if (!items.length) return;
+
+    event.preventDefault();
+    event.stopPropagation();
+
+    const active = document.activeElement as HTMLElement | null;
+    const idx = active ? items.indexOf(active) : -1;
+
+    let target: HTMLElement;
+    if (key === 'Home') {
+      target = items[0];
+    } else if (key === 'End') {
+      target = items[items.length - 1];
+    } else {
+      const backward = key === 'ArrowUp' || (key === 'Tab' && event.shiftKey);
+      const nextIdx =
+        idx === -1
+          ? backward
+            ? items.length - 1
+            : 0
+          : (idx + (backward ? -1 : 1) + items.length) % items.length;
+      target = items[nextIdx];
+    }
+
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: 'nearest' });
+  }
+
   private clampFloatingPosition(clientX: number, clientY: number): void {
     const el = this.host.nativeElement.querySelector<HTMLElement>('.context-menu-list.is-floating');
     if (!el || !el.isConnected) return;
@@ -85,13 +130,21 @@ export class ContextMenu {
   }
 
   openSubmenu(viewId: string, title = 'Back'): void {
+    const hadFocus = this.host.nativeElement.contains(document.activeElement);
     this.navStack.update((stack) => [...stack, { id: viewId, title }]);
     this.viewChange.emit(viewId);
+    if (hadFocus) {
+      requestAnimationFrame(() => this.getFocusableItems()[0]?.focus({ preventScroll: true }));
+    }
   }
 
   back(): void {
+    const hadFocus = this.host.nativeElement.contains(document.activeElement);
     this.navStack.update((stack) => stack.slice(0, -1));
     this.viewChange.emit(this.currentView());
+    if (hadFocus) {
+      requestAnimationFrame(() => this.getFocusableItems()[0]?.focus({ preventScroll: true }));
+    }
   }
 
   reset(): void {
@@ -113,5 +166,13 @@ export class ContextMenu {
     if (this.isFloating()) {
       event.stopPropagation();
     }
+  }
+
+  private getFocusableItems(): HTMLElement[] {
+    const list = this.host.nativeElement.querySelector<HTMLElement>('.context-menu-list');
+    if (!list || !list.isConnected) return [];
+    return Array.from(
+      list.querySelectorAll<HTMLElement>('button:not(:disabled), a[href]'),
+    ).filter((el) => el.getClientRects().length > 0);
   }
 }

@@ -15,23 +15,28 @@
   <div #partyPopupGroup class="party-popup-group" data-popup-hover-group="party-header">
     @if (party.roster().length) {
       <div class="singer-roster" aria-label="Active singer">
-        @if (mergedDuetSingers(); as duet) {
-          <button
-            #currentSingerButton
-            class="singer-chip duet-merged current-singer"
-            type="button"
-            [class.is-activating]="activatingSingerId() === 'duet-merged'"
-            [class.is-handoff-landed]="handoffLanded()"
-            [class.is-morph-hidden]="hidingCurrentSingerForMorph()"
-            [style.--singer-color]="duet.primary.accentColor"
-            [style.--singer-color-2]="duet.secondary.accentColor"
-            [attr.aria-label]="'Duet: ' + duet.primary.name + ' & ' + duet.secondary.name + '. Click to reassign.'"
-            [attr.title]="hoverGroups.isArmed('party-header') ? null : duet.primary.name + ' & ' + duet.secondary.name + ' · Click to reassign'"
-            (pointerenter)="onCurrentSingerHover($event)"
-            (pointerleave)="onCurrentSingerLeave()"
-            (click)="openAssignPopover($event)"
-          >
-            <span #currentSingerBg class="singer-chip-bg" aria-hidden="true"></span>
+        <!-- Single persistent anchor button prevents popover jumps across Duet / Solo / Anyone switches -->
+        <button
+          #currentSingerButton
+          class="singer-chip current-singer"
+          type="button"
+          [class.duet-merged]="!!mergedDuetSingers()"
+          [class.is-guest]="activeSoloSinger()?.isGuest === true"
+          [class.is-anyone]="!mergedDuetSingers() && !activeSoloSinger()"
+          [class.is-activating]="activatingSingerId() === activeChipStateId()"
+          [class.is-handoff-landed]="handoffLanded()"
+          [class.is-morph-hidden]="hidingCurrentSingerForMorph()"
+          [style.--singer-color]="currentChipPrimaryColor()"
+          [style.--singer-color-2]="currentChipSecondaryColor()"
+          [attr.aria-label]="currentChipAriaLabel()"
+          [attr.title]="currentChipTitle()"
+          (pointerenter)="onCurrentSingerHover($event)"
+          (pointerleave)="onCurrentSingerLeave()"
+          (click)="openAssignPopover($event)"
+        >
+          <span #currentSingerBg class="singer-chip-bg" aria-hidden="true"></span>
+
+          @if (mergedDuetSingers(); as duet) {
             <span class="duet-avatars" aria-hidden="true">
               <i class="singer-avatar" [style.background]="duet.primary.accentColor">
                 @if (duet.primary.avatar) { <img [src]="duet.primary.avatar" [alt]="''" /> }
@@ -46,25 +51,7 @@
               <strong>{{ duet.primary.name }} &amp; {{ duet.secondary.name }}</strong>
               <small>Duet · Change</small>
             </span>
-          </button>
-        } @else if (activeSoloSinger(); as singer) {
-          <button
-            #currentSingerButton
-            class="singer-chip current-singer"
-            type="button"
-            [class.is-guest]="singer.isGuest"
-            [class.is-activating]="activatingSingerId() === singer.id"
-            [class.is-handoff-landed]="handoffLanded()"
-            [class.is-morph-hidden]="hidingCurrentSingerForMorph()"
-            [style.--singer-color]="singer.accentColor"
-            [attr.aria-label]="singer.name + '. Click to reassign, right-click for profile options.'"
-            [attr.title]="hoverGroups.isArmed('party-header') ? null : singer.name + ' · Click to reassign · Right-click for options'"
-            (pointerenter)="onCurrentSingerHover($event)"
-            (pointerleave)="onCurrentSingerLeave()"
-            (click)="openAssignPopover($event)"
-            (contextmenu)="openSingerContextMenu($event, singer)"
-          >
-            <span #currentSingerBg class="singer-chip-bg" aria-hidden="true"></span>
+          } @else if (activeSoloSinger(); as singer) {
             <i class="singer-avatar" [style.background]="singer.accentColor">
               @if (singer.avatar) {
                 <img [src]="singer.avatar" [alt]="''" />
@@ -81,42 +68,56 @@
                 {{ rangeLabel(singer) }}
               </small>
             </span>
-          </button>
-        }
+          } @else {
+            <i class="singer-avatar is-anyone" aria-hidden="true">
+              <svg lucideUsers [size]="15"></svg>
+            </i>
+            <span class="singer-chip-copy">
+              <strong>Anyone</strong>
+              <small>Open mic · Assign</small>
+            </span>
+          }
+        </button>
 
-        @if (inactiveSingers().length > 0) {
-          <app-popup-panel
-            popupId="party-roster-more"
-            group="player"
-            hoverGroup="party-header"
-            placement="below"
-            align="end"
-            label="Other singers"
+        <!-- Party & Turns Roster Popover (always available when singers are in the session) -->
+        <app-popup-panel
+          #rosterMoreMenu
+          popupId="party-roster-more"
+          group="player"
+          hoverGroup="party-header"
+          placement="below"
+          align="end"
+          label="Party singers and turns"
+        >
+          <button
+            #rosterMoreButton
+            popup-trigger
+            class="roster-more-group"
+            [class.is-compact]="inactiveSingers().length === 0"
+            [class.is-turns-active]="party.roundRobinEnabled()"
+            type="button"
+            [attr.aria-label]="'Party singers (' + party.roster().length + ')'"
+            [attr.title]="hoverGroups.isArmed('party-header') ? null : 'Party & turns order'"
           >
-            <button
-              #rosterMoreButton
-              popup-trigger
-              class="roster-more-group"
-              type="button"
-              [attr.aria-label]="'Show ' + inactiveSingers().length + ' other singers'"
-            >
-              <span #rosterMoreBg class="roster-more-bg" aria-hidden="true"></span>
-              @for (ghost of exitingAvatars(); track ghost.key) {
-                <i
-                  class="group-avatar exiting-avatar-ghost"
-                  [style.left.px]="ghost.left"
-                  [style.top.px]="ghost.top"
-                  [style.background]="ghost.singer.accentColor"
-                  [style.--avatar-color]="ghost.singer.accentColor"
-                  aria-hidden="true"
-                >
-                  @if (ghost.singer.avatar) {
-                    <img [src]="ghost.singer.avatar" alt="" />
-                  } @else {
-                    {{ singerInitial(ghost.singer) }}
-                  }
-                </i>
-              }
+            <span #rosterMoreBg class="roster-more-bg" aria-hidden="true"></span>
+            @for (ghost of exitingAvatars(); track ghost.key) {
+              <i
+                class="group-avatar exiting-avatar-ghost"
+                [style.left.px]="ghost.left"
+                [style.top.px]="ghost.top"
+                [style.background]="ghost.singer.accentColor"
+                [style.--avatar-color]="ghost.singer.accentColor"
+                aria-hidden="true"
+              >
+                @if (ghost.singer.avatar) {
+                  <img [src]="ghost.singer.avatar" alt="" />
+                } @else {
+                  {{ singerInitial(ghost.singer) }}
+                }
+              </i>
+            }
+
+            @if (inactiveSingers().length > 0) {
               <span class="group-avatars">
                 @for (singer of visibleInactiveSingers(); track singer.id) {
                   <i
@@ -137,26 +138,148 @@
               @if (inactiveSingers().length > 3) {
                 <span class="group-overflow" data-avatar-id="__overflow__">+{{ inactiveSingers().length - 3 }}</span>
               }
-            </button>
+              @if (party.roundRobinEnabled()) {
+                <span class="turns-pill-dot" aria-hidden="true">
+                  <svg lucideRefreshCw [size]="12"></svg>
+                </span>
+              }
+            } @else {
+              <span class="roster-compact-icon" aria-hidden="true">
+                @if (party.roundRobinEnabled()) {
+                  <svg lucideRefreshCw [size]="16"></svg>
+                } @else {
+                  <svg lucideUsers [size]="17"></svg>
+                }
+              </span>
+            }
+          </button>
 
-            <div popup-content class="roster-more-list">
-              <div class="roster-list-header">In this session</div>
-              @for (singer of inactiveSingers(); track singer.id) {
-                <button
-                  type="button"
-                  (click)="openSingerContextMenu($event, singer)"
-                  (contextmenu)="openSingerContextMenu($event, singer)"
-                >
-                  <i [style.background]="singer.accentColor">{{ singerInitial(singer) }}</i>
-                  <span class="roster-row-copy">
-                    <strong>{{ singer.name }}</strong>
-                    <small>{{ singer.isGuest ? 'Guest · ' : '' }}{{ rangeLabel(singer) }}</small>
-                  </span>
-                </button>
+          <section popup-content class="party-roster-popover">
+            <header class="roster-popover-head">
+              <strong>Party &amp; turns</strong>
+              <span class="roster-count">
+                {{ party.roster().length }} {{ party.roster().length === 1 ? 'singer' : 'singers' }}
+              </span>
+            </header>
+
+            <!-- Prominent Round-Robin / Turns Switch Banner -->
+            <label
+              class="turns-banner"
+              [class.is-active]="party.roundRobinEnabled()"
+              data-keep-open
+            >
+              <span class="turns-banner-icon" aria-hidden="true">
+                <svg lucideRefreshCw [size]="16"></svg>
+              </span>
+              <span class="turns-banner-copy">
+                <strong>Turns rotation</strong>
+                <small>
+                  {{
+                    party.roundRobinEnabled()
+                      ? 'Queue rotates in the order below'
+                      : 'Take turns automatically in queue'
+                  }}
+                </small>
+              </span>
+              <input
+                class="switch"
+                type="checkbox"
+                role="switch"
+                aria-label="Enable turns rotation"
+                [checked]="party.roundRobinEnabled()"
+                (change)="toggleRoundRobin($any($event.target).checked)"
+              />
+            </label>
+
+            <div class="roster-section-label">
+              <span>{{ party.roundRobinEnabled() ? 'Turn order' : 'In this session' }}</span>
+              @if (party.roster().length > 1) {
+                <small>Drag to reorder</small>
               }
             </div>
-          </app-popup-panel>
-        }
+
+            <div #rosterListEl class="roster-drag-list" role="list">
+              @for (singer of party.roster(); track singer.id; let i = $index) {
+                @let isSinging = isCurrentlySinging(singer.id);
+                @let isDragging = draggingSingerId() === singer.id;
+                <div
+                  class="roster-drag-row"
+                  role="listitem"
+                  [attr.data-singer-id]="singer.id"
+                  [class.is-draggable]="party.roster().length > 1"
+                  [class.is-dragging]="isDragging"
+                  [class.is-singing]="isSinging"
+                  [style.--singer-color]="singer.accentColor"
+                  tabindex="0"
+                  (pointerdown)="onRosterRowPointerDown($event, singer)"
+                  (keydown)="onRosterRowKeydown($event, singer)"
+                >
+                  @if (party.roster().length > 1) {
+                    <span class="drag-handle" aria-hidden="true">
+                      <svg lucideGripVertical [size]="15"></svg>
+                    </span>
+                  }
+
+                  @if (party.roundRobinEnabled()) {
+                    <span class="turn-index" aria-hidden="true">{{ i + 1 }}</span>
+                  }
+
+                  <i class="roster-avatar" [style.background]="singer.accentColor">
+                    @if (singer.avatar) {
+                      <img [src]="singer.avatar" alt="" />
+                    } @else {
+                      {{ singerInitial(singer) }}
+                    }
+                  </i>
+
+                  <span class="roster-row-copy">
+                    <span class="roster-row-name-line">
+                      <strong>{{ singer.name }}</strong>
+                      @if (isSinging) {
+                        <span class="singing-pill">Singing</span>
+                      } @else if (singer.isGuest) {
+                        <span class="guest-pill">Guest</span>
+                      }
+                    </span>
+                    <small>{{ rangeLabel(singer) }}</small>
+                  </span>
+
+                  <span class="roster-row-actions">
+                    @if (singer.isGuest) {
+                      <button
+                        type="button"
+                        class="row-icon-btn"
+                        aria-label="Save profile permanently"
+                        appTooltip="Save permanently"
+                        (click)="makeGuestPermanent(singer, $event)"
+                      >
+                        <svg lucideBookmark [size]="14"></svg>
+                      </button>
+                    }
+                    <button
+                      type="button"
+                      class="row-icon-btn"
+                      aria-label="Edit singer profile"
+                      appTooltip="Edit profile"
+                      (click)="startEditingProfile(singer, $event)"
+                    >
+                      <svg lucidePencil [size]="14"></svg>
+                    </button>
+                    <button
+                      type="button"
+                      class="row-icon-btn is-danger"
+                      aria-label="Remove singer from session"
+                      appTooltip="Remove"
+                      (click)="promptRemoveSinger(singer, $event)"
+                    >
+                      <svg lucideUserMinus [size]="14"></svg>
+                    </button>
+                  </span>
+                </div>
+              }
+            </div>
+          </section>
+        </app-popup-panel>
       </div>
     }
 
@@ -166,7 +289,7 @@
     />
   </div>
 
-  <!-- Exiting ghost when the last inactive singer leaves the roster pill -->
+  <!-- Exiting ghost when the roster pill leaves -->
   @if (exitingRosterPill(); as pill) {
     <div
       class="roster-more-exiting-ghost"
@@ -281,41 +404,6 @@
             [initialAssignment]="currentSongAssignment()"
             (assignmentChange)="onHeaderAssignmentChange($event)"
           />
-        }
-      </div>
-    </app-popup-panel>
-
-    <app-popup-panel #singerMenu popupId="party-singer-context" group="context-menu" label="Singer options">
-      <div popup-content class="singer-context-menu" role="menu">
-        @if (selectedSinger(); as singer) {
-          <div class="context-header">
-            <i class="context-avatar" [style.background]="singer.accentColor">
-              @if (singer.avatar) { <img [src]="singer.avatar" alt="" /> }
-              @else { {{ singerInitial(singer) }} }
-            </i>
-            <div class="context-meta">
-              <strong>{{ singer.name }}</strong>
-              <small>{{ singer.isGuest ? 'Guest' : 'Saved' }} · {{ rangeLabel(singer) }}</small>
-            </div>
-          </div>
-
-          <button type="button" role="menuitem" (click)="startEditingProfile(singer, $event)">
-            <svg lucidePencil [size]="16"></svg>
-            <span>Edit profile</span>
-          </button>
-
-          @if (singer.isGuest) {
-            <button type="button" role="menuitem" (click)="makeGuestPermanent(singer)">
-              <svg lucideBookmark [size]="16"></svg>
-              <span>Save profile permanently</span>
-            </button>
-          }
-
-          <hr />
-          <button type="button" role="menuitem" class="danger" (click)="promptRemoveSinger(singer, $event)">
-            <svg lucideUserMinus [size]="16"></svg>
-            <span>Remove from session</span>
-          </button>
         }
       </div>
     </app-popup-panel>

@@ -12,10 +12,88 @@ export type BatchLyricsScope = 'missing' | 'upgrade' | 'all';
 export type BatchMetadataConflictPolicy = 'missing_only' | 'overwrite';
 export type BatchMidiArchiveMode = 'attach_only' | 'attach_and_import';
 
+export type SearchKindFilter = 'all' | 'songs' | 'artists' | 'albums' | 'playlists';
+export type SearchSourceFilter = 'all' | 'audio' | 'midi' | 'hybrid';
+
+export interface CatalogLanguage {
+  language: string;
+  count: number;
+}
+
+export interface LibraryScanStatus {
+  scanning: boolean;
+  total_songs: number;
+  etag: string;
+}
+
+export interface SearchCatalogFilters {
+  kind?: SearchKindFilter;
+  source?: SearchSourceFilter;
+  word_sync?: boolean;
+  duets?: boolean;
+  natural_fit?: boolean;
+  language?: string;
+  singer_min_hz?: number | null;
+  singer_max_hz?: number | null;
+  singer_tessitura_max_hz?: number | null;
+}
+
 export interface SongTarget {
   artist: string;
   album: string;
   title: string;
+}
+
+export interface MetadataSearchCandidate {
+  id: string;
+  source: 'iTunes' | 'Deezer' | 'MusicBrainz' | string;
+  title: string | null;
+  artist: string | null;
+  album: string | null;
+  album_artist: string | null;
+  genre: string | null;
+  year: number | null;
+  track_number: number | null;
+  disc_number: number | null;
+  duration_seconds: number | null;
+  cover_url: string | null;
+  preview_cover_url: string | null;
+  confidence: number;
+}
+
+export interface StudioMatchHint {
+  artist: string;
+  album: string;
+  title: string;
+  display_artist: string;
+  display_album: string;
+  display_title: string;
+  cover_url: string | null;
+  has_midi_karaoke: boolean;
+}
+
+export interface BatchSongMetadataEditResult {
+  updated: number;
+  failed: number;
+  errors: { title: string; error: string }[];
+  songs: SongManifest[];
+}
+
+export interface BatchEditProgressEvent {
+  type: 'progress';
+  processed: number;
+  total: number;
+  updated: number;
+  failed: number;
+  progress: number;
+  current_title: string;
+}
+
+export interface PromoteSingleMidiResult {
+  promoted_from?: string;
+  old_key?: string[];
+  new_key?: string[];
+  song?: SongManifest | null;
 }
 
 export interface SongsPageParams {
@@ -24,9 +102,11 @@ export interface SongsPageParams {
   sort?: string;
   lyrics_filter?: string;
   source_filter?: string;
+  language?: string;
   q?: string;
   singer_min_hz?: number | null;
   singer_max_hz?: number | null;
+  singer_tessitura_max_hz?: number | null;
 }
 
 export interface SongsPageResponse {
@@ -35,6 +115,7 @@ export interface SongsPageResponse {
   offset: number;
   limit: number;
   etag: string;
+  scanning?: boolean;
 }
 
 export interface AlbumSummary {
@@ -77,9 +158,11 @@ export interface CatalogPageResponse<T> {
   total: number;
   offset: number;
   limit: number;
+  scanning?: boolean;
 }
 
 export interface ServerSearchAlbumHit {
+  key?: string;
   artist: string;
   album: string;
   display_artist: string;
@@ -111,13 +194,40 @@ export interface ServerSearchResponse {
   playlists: ServerSearchPlaylistHit[];
 }
 
+export interface LyricsProviderCandidate {
+  provider_id?: string;
+  provider: string;
+  level: LyricsLevel;
+  format: 'ttml' | 'lrc';
+  is_duet?: boolean;
+  line_count?: number;
+  content: string;
+}
+
 export interface LyricsCandidate {
   found: boolean;
   provider?: string;
   level?: LyricsLevel;
   format?: 'ttml' | 'lrc';
+  is_duet?: boolean;
+  line_count?: number;
   content?: string;
+  candidates?: LyricsProviderCandidate[];
 }
+
+export type LyricsStreamEvent =
+  | { type: 'start'; total: number }
+  | {
+      type: 'candidate';
+      completed: number;
+      total: number;
+      provider: string;
+      score?: number[];
+      candidate: LyricsProviderCandidate;
+    }
+  | { type: 'progress'; completed: number; total: number; provider: string }
+  | { type: 'done'; completed: number; total: number }
+  | { type: 'error'; detail?: string };
 
 export interface LyricsAutoSyncResult {
   lyrics_file: string;
@@ -138,6 +248,15 @@ export interface LyricsAutoSyncResult {
   applied: boolean;
   locked?: boolean;
   reason: string;
+  song?: SongManifest | null;
+}
+
+export interface MidiLyricsReconcileResult {
+  updated?: boolean;
+  source?: string | null;
+  midi_lyrics_source?: string | null;
+  upgraded_studio?: boolean;
+  song?: SongManifest | null;
 }
 
 export interface SongLyricsSyncInfo {
@@ -190,6 +309,7 @@ export interface MidiTrackCandidate {
   lyric_sync: number;
   lyric_recall: number;
   name_pos: boolean;
+  is_percussion?: boolean;
 }
 
 export interface MidiMelodyLayer {
@@ -222,6 +342,7 @@ export interface MelodyGuide {
   duration_ms: number;
   midi_channel?: number | null;
   midi_track?: number | null;
+  midi_program?: number | null;
   midi_channels?: number[] | null;
   alignment?: MidiAlignmentInfo | null;
   phrases?: [number, number, number][];
@@ -238,10 +359,12 @@ export interface MelodyUploadResult {
   melody_channels?: number[];
   melody_tracks?: number[];
   melody_layers?: MidiMelodyLayer[];
+  muted_channels?: number[];
   alignment?: MidiAlignmentInfo | null;
   applied_to_original?: boolean;
   filled_lyrics?: boolean;
   melody_disabled?: boolean;
+  song?: SongManifest | null;
 }
 
 export interface MidiPromoteResult {
@@ -441,6 +564,8 @@ export type SongMetadataUpdate = Partial<
     | 'master'
     | 'path'
     | 'root_index'
+    | 'karaoke_code'
+    | 'karaoke_source'
     | 'duration_seconds'
     | 'date_added'
     | 'max_offset_ms'
@@ -448,6 +573,7 @@ export type SongMetadataUpdate = Partial<
     | 'vocal_max_hz'
     | 'vocal_median_hz'
     | 'formant_base_hz'
+    | 'vocal_formant_hz'
     | 'vocal_gender'
     | 'has_vocal_profile'
     | 'has_melody_guide'
@@ -463,6 +589,8 @@ export type SongMetadataUpdate = Partial<
     | 'midi_melody_channels'
     | 'midi_melody_tracks'
     | 'midi_melody_layers'
+    | 'midi_muted_channels'
+    | 'midi_melody_disabled'
     | 'midi_duration_seconds'
     | 'midi_alignment'
     | 'processing'
@@ -494,6 +622,9 @@ export interface SongManifest {
   display_title?: string;
   display_artist?: string;
   display_album?: string;
+  karaoke_code?: string | null;
+  karaoke_source?: string | null;
+  language?: string | null;
   stems: SongFile[];
   lyrics: SongFile[];
   lyrics_level?: LyricsLevel;
@@ -513,6 +644,7 @@ export interface SongManifest {
   midi_melody_channels?: number[] | null;
   midi_melody_tracks?: number[] | null;
   midi_melody_layers?: MidiMelodyLayer[] | null;
+  midi_muted_channels?: number[] | null;
   midi_melody_disabled?: boolean;
   midi_duration_seconds?: number | null;
   midi_alignment?: MidiAlignmentInfo | null;
@@ -541,6 +673,7 @@ export interface SongManifest {
   vocal_max_hz?: number | null;
   vocal_median_hz?: number | null;
   formant_base_hz?: number | null;
+  vocal_formant_hz?: number | null;
   vocal_gender?: 'male' | 'female' | 'neutral' | null;
   has_vocal_profile?: boolean;
   processing?: SongProcessingProvenance | null;
@@ -570,11 +703,15 @@ export function sanitizeManifest(song: SongManifest): SongManifest {
   };
 }
 
+function withSanitizedSong<T extends { song?: SongManifest | null }>(res: T): T {
+  return res.song ? { ...res, song: sanitizeManifest(res.song) } : res;
+}
+
 /** Resolves all valid 0-indexed melody channels (excluding drum ch 9) for a MIDI/hybrid song. */
 export function resolveSongMidiMelodyChannels(
-  song: Pick<SongManifest, 'midi_melody_channel' | 'midi_melody_channels'> | null | undefined,
+  song: Pick<SongManifest, 'midi_melody_channel' | 'midi_melody_channels' | 'midi_melody_disabled'> | null | undefined,
 ): number[] {
-  if (!song) return [];
+  if (!song || song.midi_melody_disabled) return [];
   const valid = new Set<number>();
   if (Array.isArray(song.midi_melody_channels)) {
     for (const ch of song.midi_melody_channels) {
@@ -594,6 +731,20 @@ export function resolveSongMidiMelodyChannels(
     valid.add(song.midi_melody_channel);
   }
   return Array.from(valid);
+}
+
+/** Resolves all persisted 0-indexed muted channels (0..15) for a MIDI/hybrid song. */
+export function resolveSongMidiMutedChannels(
+  song: Pick<SongManifest, 'midi_muted_channels'> | null | undefined,
+): number[] {
+  if (!song || !Array.isArray(song.midi_muted_channels)) return [];
+  const valid = new Set<number>();
+  for (const ch of song.midi_muted_channels) {
+    if (typeof ch === 'number' && Number.isInteger(ch) && ch >= 0 && ch <= 15) {
+      valid.add(ch);
+    }
+  }
+  return Array.from(valid).sort((a, b) => a - b);
 }
 
 /** Folds a semitone shift into [-6, +5] so octave offsets (-12, +12) yield 0 key difference. */
@@ -662,6 +813,10 @@ export class SongsService {
     this.playRequested.set(false);
   }
 
+  getLibraryStatus(): Observable<LibraryScanStatus> {
+    return this.http.get<LibraryScanStatus>(`${API_URL}/api/library/status`);
+  }
+
   getSongsPage(options: SongsPageParams = {}): Observable<SongsPageResponse> {
     let params = new HttpParams()
       .set('offset', String(Math.max(0, options.offset ?? 0)))
@@ -669,14 +824,32 @@ export class SongsService {
       .set('sort', options.sort ?? 'az')
       .set('lyrics_filter', options.lyrics_filter ?? 'all')
       .set('source_filter', options.source_filter ?? 'all');
+    if (options.language?.trim() && options.language.trim().toLowerCase() !== 'all') {
+      params = params.set('language', options.language.trim());
+    }
     if (options.q?.trim()) {
       params = params.set('q', options.q.trim());
     }
-    if (typeof options.singer_min_hz === 'number' && Number.isFinite(options.singer_min_hz) && options.singer_min_hz > 0) {
+    if (
+      typeof options.singer_min_hz === 'number' &&
+      Number.isFinite(options.singer_min_hz) &&
+      options.singer_min_hz > 0
+    ) {
       params = params.set('singer_min_hz', String(options.singer_min_hz));
     }
-    if (typeof options.singer_max_hz === 'number' && Number.isFinite(options.singer_max_hz) && options.singer_max_hz > 0) {
+    if (
+      typeof options.singer_max_hz === 'number' &&
+      Number.isFinite(options.singer_max_hz) &&
+      options.singer_max_hz > 0
+    ) {
       params = params.set('singer_max_hz', String(options.singer_max_hz));
+    }
+    if (
+      typeof options.singer_tessitura_max_hz === 'number' &&
+      Number.isFinite(options.singer_tessitura_max_hz) &&
+      options.singer_tessitura_max_hz > 0
+    ) {
+      params = params.set('singer_tessitura_max_hz', String(options.singer_tessitura_max_hz));
     }
     return this.http.get<SongsPageResponse>(`${API_URL}/api/songs/page`, { params }).pipe(
       map((res) => ({
@@ -684,6 +857,131 @@ export class SongsService {
         items: (res.items ?? []).map(sanitizeManifest),
       })),
     );
+  }
+
+  searchSongMetadata(query: {
+    artist?: string;
+    album?: string;
+    title?: string;
+    duration_seconds?: number | null;
+    sources?: string[];
+    limit?: number;
+  }): Observable<{ candidates: MetadataSearchCandidate[] }> {
+    return this.http.post<{ candidates: MetadataSearchCandidate[] }>(
+      `${API_URL}/api/songs/metadata/search`,
+      query,
+    );
+  }
+
+  matchStudioForMidi(artist: string, title: string): Observable<{ match: StudioMatchHint | null }> {
+    const params = new HttpParams().set('artist', artist.trim()).set('title', title.trim());
+    return this.http.get<{ match: StudioMatchHint | null }>(`${API_URL}/api/songs/match-studio`, {
+      params,
+    });
+  }
+
+  promoteSingleMidi(
+    song: SongTarget,
+    target: SongTarget,
+    overwrite = false,
+  ): Observable<PromoteSingleMidiResult> {
+    return this.http
+      .post<PromoteSingleMidiResult>(`${this.songUrl(song)}/promote-midi`, {
+        target_artist: target.artist,
+        target_album: target.album,
+        target_title: target.title,
+        overwrite,
+      })
+      .pipe(map(withSanitizedSong));
+  }
+
+  batchUpdateSongMetadata(
+    songs: SongTarget[],
+    changes: SongMetadataUpdate,
+    coverUrl?: string | null,
+  ): Observable<BatchSongMetadataEditResult> {
+    return this.http
+      .patch<BatchSongMetadataEditResult>(`${API_URL}/api/songs/batch/metadata`, {
+        songs,
+        changes,
+        cover_url: coverUrl ?? null,
+      })
+      .pipe(
+        map((res) => ({
+          ...res,
+          songs: (res.songs ?? []).map(sanitizeManifest),
+        })),
+      );
+  }
+
+  async streamBatchUpdateSongMetadata(
+    songs: SongTarget[],
+    changes: SongMetadataUpdate,
+    onProgress?: (event: BatchEditProgressEvent) => void,
+    coverUrl?: string | null,
+  ): Promise<BatchSongMetadataEditResult> {
+    const response = await fetch(`${API_URL}/api/songs/batch/metadata/stream`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        songs,
+        changes,
+        cover_url: coverUrl ?? null,
+      }),
+    });
+
+    if (!response.ok || !response.body) {
+      let detail = `Could not update songs (${response.status})`;
+      try {
+        const err = (await response.json()) as { detail?: string };
+        if (err?.detail) detail = err.detail;
+      } catch {
+        // ignore parse failure
+      }
+      throw new Error(detail);
+    }
+
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let pending = '';
+    let finalResult: BatchSongMetadataEditResult | null = null;
+
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        pending += value ?? '';
+        const lines = pending.split('\n');
+        pending = done ? '' : (lines.pop() ?? '');
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed) continue;
+          const payload = JSON.parse(trimmed) as
+            | BatchEditProgressEvent
+            | { type: 'error'; detail?: string }
+            | ({ type: 'done' } & BatchSongMetadataEditResult);
+          if (payload.type === 'progress') {
+            onProgress?.(payload);
+          } else if (payload.type === 'error') {
+            throw new Error(payload.detail || 'Batch metadata update failed.');
+          } else if (payload.type === 'done') {
+            finalResult = {
+              updated: payload.updated,
+              failed: payload.failed,
+              errors: payload.errors ?? [],
+              songs: (payload.songs ?? []).map(sanitizeManifest),
+            };
+          }
+        }
+        if (done) break;
+      }
+    } finally {
+      reader.releaseLock();
+    }
+
+    return finalResult ?? { updated: 0, failed: 0, errors: [], songs: [] };
+  }
+
+  getCatalogLanguages(): Observable<{ languages: CatalogLanguage[] }> {
+    return this.http.get<{ languages: CatalogLanguage[] }>(`${API_URL}/api/catalog/languages`);
   }
 
   getAlbumsPage(offset = 0, limit = 150, sort = 'az'): Observable<CatalogPageResponse<AlbumSummary>> {
@@ -717,10 +1015,55 @@ export class SongsService {
       .pipe(map((songs) => (songs ?? []).map(sanitizeManifest)));
   }
 
-  searchCatalog(q: string, limit = 20): Observable<ServerSearchResponse> {
-    const params = new HttpParams()
+  searchCatalog(
+    q: string,
+    limit = 20,
+    filters?: SearchCatalogFilters,
+  ): Observable<ServerSearchResponse> {
+    let params = new HttpParams()
       .set('q', q)
       .set('limit', String(Math.max(1, Math.min(200, limit))));
+
+    if (filters?.kind && filters.kind !== 'all') {
+      params = params.set('kind', filters.kind);
+    }
+    if (filters?.source && filters.source !== 'all') {
+      params = params.set('source', filters.source);
+    }
+    if (filters?.word_sync) {
+      params = params.set('word_sync', 'true');
+    }
+    if (filters?.duets) {
+      params = params.set('duets', 'true');
+    }
+    if (filters?.natural_fit) {
+      params = params.set('natural_fit', 'true');
+    }
+    if (filters?.language?.trim() && filters.language.trim().toLowerCase() !== 'all') {
+      params = params.set('language', filters.language.trim());
+    }
+    if (
+      typeof filters?.singer_min_hz === 'number' &&
+      Number.isFinite(filters.singer_min_hz) &&
+      filters.singer_min_hz > 0
+    ) {
+      params = params.set('singer_min_hz', String(filters.singer_min_hz));
+    }
+    if (
+      typeof filters?.singer_max_hz === 'number' &&
+      Number.isFinite(filters.singer_max_hz) &&
+      filters.singer_max_hz > 0
+    ) {
+      params = params.set('singer_max_hz', String(filters.singer_max_hz));
+    }
+    if (
+      typeof filters?.singer_tessitura_max_hz === 'number' &&
+      Number.isFinite(filters.singer_tessitura_max_hz) &&
+      filters.singer_tessitura_max_hz > 0
+    ) {
+      params = params.set('singer_tessitura_max_hz', String(filters.singer_tessitura_max_hz));
+    }
+
     return this.http.get<ServerSearchResponse>(`${API_URL}/api/search`, { params }).pipe(
       map((res) => ({
         songs: (res.songs ?? []).map(sanitizeManifest),
@@ -767,16 +1110,22 @@ export class SongsService {
   ): Observable<MelodyUploadResult> {
     const body = new FormData();
     body.append('file', file);
-    return this.http.post<MelodyUploadResult>(`${this.songUrl(song)}/melody`, body);
+    return this.http
+      .post<MelodyUploadResult>(`${this.songUrl(song)}/melody`, body)
+      .pipe(map(withSanitizedSong));
   }
 
   deleteSongMelodyGuide(
     song: Pick<SongManifest, 'artist' | 'album' | 'title'>,
-  ): Observable<{ has_melody_guide: boolean }> {
-    return this.http.delete<{ has_melody_guide: boolean }>(`${this.songUrl(song)}/melody`);
+  ): Observable<{ has_melody_guide: boolean; song?: SongManifest | null }> {
+    return this.http
+      .delete<{ has_melody_guide: boolean; song?: SongManifest | null }>(
+        `${this.songUrl(song)}/melody`,
+      )
+      .pipe(map(withSanitizedSong));
   }
 
-listSongMidiTracks(
+  listSongMidiTracks(
     song: Pick<SongManifest, 'artist' | 'album' | 'title'>,
   ): Observable<{
     file: string;
@@ -787,6 +1136,7 @@ listSongMidiTracks(
     selected_tracks?: number[];
     selected_channels?: number[];
     selected_layers?: MidiMelodyLayer[];
+    muted_channels?: number[];
     candidates: MidiTrackCandidate[];
   }> {
     return this.http.get<{
@@ -798,6 +1148,7 @@ listSongMidiTracks(
       selected_tracks?: number[];
       selected_channels?: number[];
       selected_layers?: MidiMelodyLayer[];
+      muted_channels?: number[];
       candidates: MidiTrackCandidate[];
     }>(`${this.songUrl(song)}/midi/tracks`);
   }
@@ -809,20 +1160,28 @@ listSongMidiTracks(
       channel?: number | null;
       streams?: { track: number; channel: number }[] | null;
       channels?: number[] | null;
+      muted_channels?: number[] | null;
+      update_melody?: boolean;
       disable_melody?: boolean;
       apply_aligned_melody?: boolean;
     },
-  ): Observable<Record<string, unknown>> {
-    return this.http.post<Record<string, unknown>>(
-      `${this.songUrl(song)}/midi/select-track`,
-      options,
-    );
+  ): Observable<Record<string, unknown> & { song?: SongManifest | null }> {
+    return this.http
+      .post<Record<string, unknown> & { song?: SongManifest | null }>(
+        `${this.songUrl(song)}/midi/select-track`,
+        options,
+      )
+      .pipe(map(withSanitizedSong));
   }
 
   deleteSongMidiKaraoke(
     song: Pick<SongManifest, 'artist' | 'album' | 'title'>,
-  ): Observable<{ has_midi_karaoke: boolean }> {
-    return this.http.delete<{ has_midi_karaoke: boolean }>(`${this.songUrl(song)}/midi`);
+  ): Observable<{ has_midi_karaoke: boolean; song?: SongManifest | null }> {
+    return this.http
+      .delete<{ has_midi_karaoke: boolean; song?: SongManifest | null }>(
+        `${this.songUrl(song)}/midi`,
+      )
+      .pipe(map(withSanitizedSong));
   }
 
   analyzeSongVocalRange(song: SongManifest, force = false): Promise<SongManifest | null> {
@@ -874,6 +1233,17 @@ listSongMidiTracks(
     });
   }
 
+  swapSongVocalStems(
+    song: Pick<SongManifest, 'artist' | 'album' | 'title'>,
+  ): Observable<{ swapped: boolean; lead_file: string; backing_file: string; song?: SongManifest | null }> {
+    return this.http
+      .post<{ swapped: boolean; lead_file: string; backing_file: string; song?: SongManifest | null }>(
+        `${this.songUrl(song)}/stems/swap-vocals`,
+        {},
+      )
+      .pipe(map(withSanitizedSong));
+  }
+
   getLibraryStats(): Observable<LibraryStats> {
     return this.http.get<LibraryStats>(`${API_URL}/api/library/stats`);
   }
@@ -899,16 +1269,19 @@ listSongMidiTracks(
 
   startLibraryReanalysis(
     options: BatchSongAnalysisOptions,
-  ): Observable<{ task_id: string; status: string }> {
-    return this.http.post<{ task_id: string; status: string }>(
-      `${API_URL}/api/songs/reanalyze`,
-      options,
-    );
+  ): Observable<{ task_id: string; status: string; step?: string; queued_upgrades?: number }> {
+    return this.http.post<{
+      task_id: string;
+      status: string;
+      step?: string;
+      queued_upgrades?: number;
+    }>(`${API_URL}/api/songs/reanalyze`, options);
   }
 
   startBatchLyrics(options: {
     scope: BatchLyricsScope;
     include_locked?: boolean;
+    songs?: SongTarget[];
   }): Observable<{ task_id: string; status: string }> {
     return this.http.post<{ task_id: string; status: string }>(
       `${API_URL}/api/batch/lyrics`,
@@ -920,6 +1293,7 @@ listSongMidiTracks(
     fields: string[];
     conflict_policy: BatchMetadataConflictPolicy;
     dry_run: boolean;
+    songs?: SongTarget[];
   }): Observable<{ task_id: string; status: string }> {
     return this.http.post<{ task_id: string; status: string }>(
       `${API_URL}/api/batch/metadata`,
@@ -930,6 +1304,7 @@ listSongMidiTracks(
   startBatchCovers(options: {
     overwrite: boolean;
     dry_run: boolean;
+    songs?: SongTarget[];
   }): Observable<{ task_id: string; status: string }> {
     return this.http.post<{ task_id: string; status: string }>(
       `${API_URL}/api/batch/covers`,
@@ -970,15 +1345,37 @@ listSongMidiTracks(
     );
   }
 
-  autoFetchLyrics(song: {
-    artist: string;
-    album: string;
-    title: string;
-  }): Observable<{ lyrics_level: LyricsLevel; changed: boolean }> {
-    return this.http.post<{ lyrics_level: LyricsLevel; changed: boolean }>(
-      `${this.songUrl(song)}/lyrics/auto-fetch`,
-      {},
-    );
+  autoFetchLyrics(
+    song: { artist: string; album: string; title: string },
+    options: { reflow_midi?: boolean } = {},
+  ): Observable<{ lyrics_level: LyricsLevel; changed: boolean; song?: SongManifest | null }> {
+    return this.http
+      .post<{ lyrics_level: LyricsLevel; changed: boolean; song?: SongManifest | null }>(
+        `${this.songUrl(song)}/lyrics/auto-fetch`,
+        { reflow_midi: options.reflow_midi === true },
+      )
+      .pipe(map(withSanitizedSong));
+  }
+
+  reconcileSongMidiLyrics(
+    song: Pick<SongManifest, 'artist' | 'album' | 'title'>,
+  ): Observable<MidiLyricsReconcileResult> {
+    return this.http
+      .post<MidiLyricsReconcileResult>(`${this.songUrl(song)}/lyrics/reconcile-midi`, {})
+      .pipe(map(withSanitizedSong));
+  }
+
+  enrichSongMetadata(
+    song: Pick<SongManifest, 'artist' | 'album' | 'title'>,
+    options: { fetch_cover?: boolean; fetch_metadata?: boolean; force?: boolean } = {},
+  ): Observable<{ changed: boolean; song?: SongManifest | null }> {
+    return this.http
+      .post<{ changed: boolean; song?: SongManifest | null }>(`${this.songUrl(song)}/enrich`, {
+        fetch_cover: options.fetch_cover !== false,
+        fetch_metadata: options.fetch_metadata !== false,
+        force: options.force === true,
+      })
+      .pipe(map(withSanitizedSong));
   }
 
   listSongs(refresh = false): Observable<SongManifest[]> {
@@ -1022,21 +1419,25 @@ listSongMidiTracks(
   saveLyricsTiming(
     song: Pick<SongManifest, 'artist' | 'album' | 'title'>,
     offsetMs: number,
-  ): Observable<{ offset_ms: number }> {
-    return this.http.put<{ offset_ms: number }>(`${this.songUrl(song)}/lyrics-timing`, {
-      offset_ms: offsetMs,
-    });
+  ): Observable<{ offset_ms: number; song?: SongManifest | null }> {
+    return this.http
+      .put<{ offset_ms: number; song?: SongManifest | null }>(`${this.songUrl(song)}/lyrics-timing`, {
+        offset_ms: offsetMs,
+      })
+      .pipe(map(withSanitizedSong));
   }
 
   autoSyncLyrics(
     song: Pick<SongManifest, 'artist' | 'album' | 'title'>,
     options: { apply?: boolean; force?: boolean; max_search_ms?: number } = {},
   ): Observable<LyricsAutoSyncResult> {
-    return this.http.post<LyricsAutoSyncResult>(`${this.songUrl(song)}/lyrics/auto-sync`, {
-      apply: options.apply ?? true,
-      force: options.force ?? false,
-      max_search_ms: options.max_search_ms ?? 10000,
-    });
+    return this.http
+      .post<LyricsAutoSyncResult>(`${this.songUrl(song)}/lyrics/auto-sync`, {
+        apply: options.apply ?? true,
+        force: options.force ?? false,
+        max_search_ms: options.max_search_ms ?? 10000,
+      })
+      .pipe(map(withSanitizedSong));
   }
 
   updateSongMetadata(
@@ -1051,10 +1452,15 @@ listSongMidiTracks(
   uploadSongCover(
     song: Pick<SongManifest, 'artist' | 'album' | 'title'>,
     file: File,
-  ): Observable<{ cover_url: string | null }> {
+  ): Observable<{ cover_url: string | null; song?: SongManifest | null }> {
     const body = new FormData();
     body.append('file', file);
-    return this.http.put<{ cover_url: string | null }>(`${this.songUrl(song)}/cover`, body);
+    return this.http
+      .put<{ cover_url: string | null; song?: SongManifest | null }>(
+        `${this.songUrl(song)}/cover`,
+        body,
+      )
+      .pipe(map(withSanitizedSong));
   }
 
   searchSongCovers(
@@ -1070,28 +1476,35 @@ listSongMidiTracks(
   applySongCover(
     song: Pick<SongManifest, 'artist' | 'album' | 'title'>,
     url: string,
-  ): Observable<{ cover_url: string | null }> {
-    return this.http.put<{ cover_url: string | null }>(`${this.songUrl(song)}/cover/apply`, {
-      url,
-    });
+  ): Observable<{ cover_url: string | null; song?: SongManifest | null }> {
+    return this.http
+      .put<{ cover_url: string | null; song?: SongManifest | null }>(
+        `${this.songUrl(song)}/cover/apply`,
+        { url },
+      )
+      .pipe(map(withSanitizedSong));
   }
 
   deleteSongCover(
     song: Pick<SongManifest, 'artist' | 'album' | 'title'>,
-  ): Observable<{ cover_url: null }> {
-    return this.http.delete<{ cover_url: null }>(`${this.songUrl(song)}/cover`);
+  ): Observable<{ cover_url: null; song?: SongManifest | null }> {
+    return this.http
+      .delete<{ cover_url: null; song?: SongManifest | null }>(`${this.songUrl(song)}/cover`)
+      .pipe(map(withSanitizedSong));
   }
 
   uploadSongLyrics(
     song: Pick<SongManifest, 'artist' | 'album' | 'title'>,
     file: File,
-  ): Observable<{ name: string; lyrics_level: LyricsLevel }> {
+  ): Observable<{ name: string; lyrics_level: LyricsLevel; song?: SongManifest | null }> {
     const body = new FormData();
     body.append('file', file);
-    return this.http.post<{ name: string; lyrics_level: LyricsLevel }>(
-      `${this.songUrl(song)}/lyrics`,
-      body,
-    );
+    return this.http
+      .post<{ name: string; lyrics_level: LyricsLevel; song?: SongManifest | null }>(
+        `${this.songUrl(song)}/lyrics`,
+        body,
+      )
+      .pipe(map(withSanitizedSong));
   }
 
   refetchSongLyrics(
@@ -1101,20 +1514,74 @@ listSongMidiTracks(
     return this.http.post<LyricsCandidate>(`${this.songUrl(song)}/lyrics/refetch`, { mode });
   }
 
+  async streamRefetchSongLyrics(
+    song: Pick<SongManifest, 'artist' | 'album' | 'title'>,
+    mode: LyricsFetchMode,
+    onEvent: (event: LyricsStreamEvent) => void,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const response = await fetch(`${this.songUrl(song)}/lyrics/refetch/stream`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode }),
+      signal,
+    });
+
+    if (!response.ok || !response.body) {
+      let detail = `Could not search lyrics providers (${response.status})`;
+      try {
+        const err = (await response.json()) as { detail?: string };
+        if (err?.detail) detail = err.detail;
+      } catch {
+        // ignore parse failure
+      }
+      throw new Error(detail);
+    }
+
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let pending = '';
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        pending += value ?? '';
+        const lines = pending.split('\n');
+        pending = done ? '' : (lines.pop() ?? '');
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed) continue;
+          const payload = JSON.parse(trimmed) as LyricsStreamEvent;
+          if (payload.type === 'error') {
+            throw new Error(payload.detail || 'Lyrics provider search failed.');
+          }
+          onEvent(payload);
+        }
+        if (done) break;
+      }
+    } finally {
+      reader.releaseLock();
+    }
+  }
+
   applySongLyrics(
     song: Pick<SongManifest, 'artist' | 'album' | 'title'>,
     lyrics: Pick<LyricsCandidate, 'format' | 'content'>,
-  ): Observable<{ name: string; lyrics_level: LyricsLevel }> {
-    return this.http.put<{ name: string; lyrics_level: LyricsLevel }>(
-      `${this.songUrl(song)}/lyrics/apply`,
-      lyrics,
-    );
+  ): Observable<{ name: string; lyrics_level: LyricsLevel; song?: SongManifest | null }> {
+    return this.http
+      .put<{ name: string; lyrics_level: LyricsLevel; song?: SongManifest | null }>(
+        `${this.songUrl(song)}/lyrics/apply`,
+        lyrics,
+      )
+      .pipe(map(withSanitizedSong));
   }
 
   deleteSongLyrics(
     song: Pick<SongManifest, 'artist' | 'album' | 'title'>,
-  ): Observable<{ lyrics_level: LyricsLevel }> {
-    return this.http.delete<{ lyrics_level: LyricsLevel }>(`${this.songUrl(song)}/lyrics`);
+  ): Observable<{ lyrics_level: LyricsLevel; song?: SongManifest | null }> {
+    return this.http
+      .delete<{ lyrics_level: LyricsLevel; song?: SongManifest | null }>(
+        `${this.songUrl(song)}/lyrics`,
+      )
+      .pipe(map(withSanitizedSong));
   }
 
   analyzeSongReplayGain(

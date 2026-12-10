@@ -1,10 +1,33 @@
-<div class="cover" [class.round]="entry().kind === 'artist'" [class.mosaic]="!single()">
-  @if (single() && entry().covers[0]) {
-    <img [src]="entry().covers[0]" [alt]="entry().title + ' cover'" decoding="async" />
+<div
+  class="cover"
+  [class.round]="entry().kind === 'artist'"
+  [class.is-editable]="entry().kind === 'artist'"
+  [class.mosaic]="!single()"
+>
+  @if (single() && covers()[0]; as singleCover) {
+    <img [src]="singleCover" [alt]="entry().title + ' cover'" decoding="async" />
   } @else if (!single()) {
     @for (url of covers(); track $index) {
       <span [style.background-image]="url ? 'url(' + url + ')' : null"></span>
     }
+  } @else if (entry().kind === 'artist') {
+    <span class="cover-fallback" aria-hidden="true">
+      <svg lucideUser [size]="48"></svg>
+    </span>
+  }
+
+  @if (entry().kind === 'artist') {
+    <button
+      type="button"
+      class="cover-edit-overlay"
+      aria-label="Edit artist photo in metadata editor"
+      (click)="editArtistPhoto.emit()"
+    >
+      <span class="cover-edit-pill">
+        <svg lucidePencil [size]="15" aria-hidden="true"></svg>
+        <span>Edit photo</span>
+      </span>
+    </button>
   }
 </div>
 
@@ -14,15 +37,19 @@
   <p class="summary">{{ summary() }}</p>
 
   @if (artistInfo()?.bio; as bio) {
-    <p class="bio" [class.expanded]="bioExpanded()">{{ bio }}</p>
-    <div class="bio-meta">
-      <button type="button" class="link" (click)="bioExpanded.set(!bioExpanded())">
-        {{ bioExpanded() ? 'Show less' : 'Read more' }}
-      </button>
-      @if (artistInfo()?.sources?.length) {
-        <small>via {{ artistInfo()!.sources.join(', ') }}</small>
-      }
-    </div>
+    <p #bioEl class="bio" [class.expanded]="bioExpanded()">{{ bio }}</p>
+    @if (showBioMeta()) {
+      <div class="bio-meta">
+        @if (showBioToggle()) {
+          <button type="button" class="link" (click)="bioExpanded.set(!bioExpanded())">
+            {{ bioExpanded() ? 'See less' : 'See more' }}
+          </button>
+        }
+        @if (artistInfo()?.sources?.length) {
+          <small>via {{ artistInfo()!.sources.join(', ') }}</small>
+        }
+      </div>
+    }
   }
 
   <div class="actions">

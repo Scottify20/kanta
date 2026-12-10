@@ -1,11 +1,15 @@
 import {
+  AfterViewInit,
   ChangeDetectionStrategy,
   Component,
+  DestroyRef,
   ElementRef,
   HostListener,
+  Injector,
   NgZone,
   OnDestroy,
   OnInit,
+  afterNextRender,
   computed,
   effect,
   inject,
@@ -14,14 +18,17 @@ import {
   signal,
   untracked,
   viewChild,
+  viewChildren,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import {
   LucideCheck,
   LucideCircleAlert,
   LucideMic,
+  LucideMinus,
   LucideMusic,
   LucidePlay,
+  LucidePlus,
   LucideRotateCcw,
   LucideSlidersHorizontal,
   LucideSparkles,
@@ -30,7 +37,7 @@ import {
   LucideX,
 } from '@lucide/angular';
 
-import { InfoTip } from '../../../../shared/components/info-tip/info-tip';
+import { Dropdown, DropdownOption } from '../../../../shared/components/dropdown/dropdown';
 import { NoteSelector } from '../../../../shared/components/note-selector/note-selector';
 import { Tooltip } from '../../../../shared/directives/tooltip';
 import { AudioPlayerService } from '../../../../shared/services/audio-player.service';
@@ -56,6 +63,7 @@ import { VocalRangeAudioCue } from './vocal-range-audio';
 
 export type VocalRangeStep = 'comfort' | 'lowest' | 'highest';
 export type VocalRangeMode = 'mic' | 'manual' | 'presets';
+type LiveCoachHintKind = 'idle' | 'quiet' | 'vowel' | 'steady' | 'holding' | 'guard';
 
 interface PianoKey {
   midi: number;
@@ -88,14 +96,29 @@ const RAIL_MAX_MIDI = 84; // C6
 const RAIL_SPAN = RAIL_MAX_MIDI - RAIL_MIN_MIDI;
 const HOLD_CONFIRM_MS = 650;
 const COMFORT_TARGET_MS = 1800;
-const TRAIL_MAX_AGE_MS = 1400;
+const TRAIL_MAX_AGE_MS = 1200;
 const BLACK_PITCH_CLASSES = new Set([1, 3, 6, 8, 10]);
 
-const REGISTER_COLORS: Record<VocalRegisterEstimate, { hex: string; label: string }> = {
-  chest: { hex: '#f0a65b', label: 'Chest' },
-  mixed: { hex: '#5eead4', label: 'Mixed' },
-  head: { hex: '#b392ff', label: 'Head' },
+/** Tilt-normalized F1-F3 vocal-tract scale aligned with backend `vocal_pitch.py`. */
+const FORMANT_WARM_CEILING_HZ = 1480;
+const FORMANT_BRIGHT_FLOOR_HZ = 1660;
+const FORMANT_METER_MIN_HZ = 1240;
+const FORMANT_METER_MAX_HZ = 1920;
+
+const DIALOG_FOCUSABLE =
+  'button:not(:disabled):not([tabindex="-1"]), input:not(:disabled):not([tabindex="-1"]), [tabindex="0"]';
+
+const REGISTER_COLORS: Record<VocalRegisterEstimate, string> = {
+  chest: '#f0b26a',
+  mixed: '#7be3d0',
+  head: '#bba3ff',
 };
+
+const MODE_TABS: readonly { id: VocalRangeMode; label: string }[] = [
+  { id: 'mic', label: 'Live Mic' },
+  { id: 'manual', label: 'Manual' },
+  { id: 'presets', label: 'Presets' },
+];
 
 function clamp(val: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, val));
@@ -161,14 +184,16 @@ const PIANO_KEYS = buildPianoKeys();
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     FormsModule,
+    Dropdown,
     NoteSelector,
     Tooltip,
-    InfoTip,
     LucideCheck,
     LucideCircleAlert,
     LucideMic,
+    LucideMinus,
     LucideMusic,
     LucidePlay,
+    LucidePlus,
     LucideRotateCcw,
     LucideSlidersHorizontal,
     LucideSparkles,
@@ -179,7 +204,7 @@ const PIANO_KEYS = buildPianoKeys();
   templateUrl: './vocal-range-modal.html',
   styleUrl: './vocal-range-modal.scss',
 })
-export class VocalRangeModal implements OnInit, OnDestroy {
+export class VocalRangeModal implements OnInit, AfterViewInit, OnDestroy {
   readonly microphoneDeviceId = input('');
   readonly existingProfile = input<UserProfile | null>(null);
 
@@ -189,42 +214,113 @@ export class VocalRangeModal implements OnInit, OnDestroy {
   readonly micPitch = inject(MicPitchService);
   private readonly audioPlayer = inject(AudioPlayerService);
   private readonly partySession = inject(PartySessionService);
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly injector = inject(Injector);
   private readonly ngZone = inject(NgZone);
+  private readonly destroyRef = inject(DestroyRef);
 
+  private readonly dialogShell = viewChild<ElementRef<HTMLElement>>('dialogShell');
   private readonly canvasRef = viewChild<ElementRef<HTMLCanvasElement>>('stageCanvas');
   private readonly scrollHost = viewChild<ElementRef<HTMLElement>>('scrollHost');
+  private readonly tabsEl = viewChild<ElementRef<HTMLElement>>('tabsEl');
+  private readonly tabButtons = viewChildren<ElementRef<HTMLButtonElement>>('tabBtn');
 
-  readonly pianoKeys = PIANO_KEYS;
+  private readonly previousFocus =
+    typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null;
+
+  readonly modeTabs = MODE_TABS;
   readonly whitePianoKeys = PIANO_KEYS.filter((k) => !k.isBlack);
   readonly blackPianoKeys = PIANO_KEYS.filter((k) => k.isBlack);
 
   readonly mode = signal<VocalRangeMode>('mic');
   readonly step = signal<VocalRangeStep>('comfort');
-  readonly profileName = signal('New Singer');
+  readonly retryingStep = signal<VocalRangeStep | null>(null);
+  readonly profileName = signal('');
   readonly soundEnabled = signal(true);
   readonly headerStuck = signal(false);
   readonly footerStuck = signal(false);
   readonly error = signal('');
   readonly guideMutedBanner = signal(false);
+  readonly rovingPianoMidi = signal(60);
 
-  // Calibrated range & comfort bounds (MIDI)
+  // Sliding Catalog-style tab indicator
+  readonly indicatorLeft = signal(0);
+  readonly indicatorWidth = signal(0);
+  readonly indicatorReady = signal(false);
+
+  // Recorded vocal bounds (MIDI) & measured tilt-normalized F1-F3 vocal-tract formant equivalent
   readonly lowMidi = signal<number | null>(null);
   readonly highMidi = signal<number | null>(null);
   readonly comfortLowMidi = signal<number | null>(null);
   readonly comfortHighMidi = signal<number | null>(null);
   readonly comfortMeasured = signal(false);
+  readonly measuredFormantHz = signal<number | null>(null);
   readonly highPeakRegister = signal<VocalRegisterEstimate | null>(null);
   readonly activeGuideMidi = signal<number | null>(null);
+  readonly customGuideMidi = signal<number | null>(null);
 
-  // Live telemetry driven by rAF sampler
+  // Live microphone telemetry
   readonly liveMidi = signal<number | null>(null);
   readonly liveHz = signal<number | null>(null);
   readonly liveNote = signal<string | null>(null);
   readonly liveCents = signal(0);
   readonly liveRegister = signal<VocalRegisterEstimate>('mixed');
-  readonly liveChestWeight = signal(0.5);
+  readonly liveCoachHint = signal<LiveCoachHintKind>('idle');
   readonly stepProgress = signal(0);
   readonly justLockedStep = signal<VocalRangeStep | null>(null);
+
+  readonly vocalToneLabel = computed(() => {
+    const hz = this.measuredFormantHz();
+    if (hz === null) return null;
+    if (hz < FORMANT_WARM_CEILING_HZ) return 'Warm';
+    if (hz > FORMANT_BRIGHT_FLOOR_HZ) return 'Bright';
+    return 'Balanced';
+  });
+
+  readonly vocalToneSummary = computed(() => {
+    const hz = this.measuredFormantHz();
+    const label = this.vocalToneLabel();
+    return hz !== null && label ? `${label} tone · ${Math.round(hz)} Hz` : null;
+  });
+
+  readonly vocalTonePercent = computed(() => {
+    const hz = this.measuredFormantHz();
+    if (hz === null) return 50;
+    return Math.round(
+      clamp(((hz - FORMANT_METER_MIN_HZ) / (FORMANT_METER_MAX_HZ - FORMANT_METER_MIN_HZ)) * 100, 4, 96),
+    );
+  });
+
+  readonly micInputLevelScale = computed(() => {
+    if (!this.micPitch.active() || this.micPitch.muted()) return 'scaleX(0)';
+    return `scaleX(${clamp(this.micPitch.inputLevel(), 0, 1).toFixed(3)})`;
+  });
+
+  readonly micDeviceOptions = computed<readonly DropdownOption<string>[]>(() => [
+    { value: '', label: 'System default' },
+    ...this.micPitch.devices().map((dev) => ({
+      value: dev.deviceId,
+      label: dev.label,
+    })),
+  ]);
+
+  readonly micNeedsCalibration = computed(
+    () => this.mode() === 'mic' && this.micPitch.supported() && !this.micPitch.lastCalibration(),
+  );
+
+  readonly micCalibrationPercent = computed(() =>
+    Math.round(this.micPitch.calibrationProgress() * 100),
+  );
+
+  readonly micCalibrationButtonLabel = computed(() => {
+    const stage = this.micPitch.calibrationStage();
+    if (stage === 'room') return 'Cancel · Room';
+    if (stage === 'waiting-voice') return 'Cancel · Speak';
+    if (stage === 'voice') return `Cancel · ${this.micCalibrationPercent()}%`;
+    return this.micPitch.lastCalibration() ? 'Recalibrate' : 'Calibrate mic';
+  });
 
   readonly presets = VOCAL_PROFILE_PRESETS.map((preset) => {
     const lowM = preset.minHz ? Math.round(hzToMidi(preset.minHz)) : 48;
@@ -236,7 +332,6 @@ export class VocalRangeModal implements OnInit, OnDestroy {
       label: preset.voiceType,
       rangeText: `${preset.minNote}–${preset.maxNote}`,
       comfortText: `${preset.tessituraMinNote}–${preset.tessituraMaxNote}`,
-      accentColor: preset.accentColor,
       lowMidi: lowM,
       highMidi: highM,
       comfortLowMidi: cLowM,
@@ -248,19 +343,14 @@ export class VocalRangeModal implements OnInit, OnDestroy {
     };
   });
 
-  readonly activeModeIndex = computed(() => {
-    const m = this.mode();
-    return m === 'mic' ? 0 : m === 'manual' ? 1 : 2;
-  });
-
   readonly isCreatingNew = computed(() => this.existingProfile() === null);
 
   readonly modalTitle = computed(() => {
     const existing = this.existingProfile();
-    if (existing && existing.id !== 'draft-guest' && existing.name.trim()) {
+    if (existing && !existing.id.startsWith('draft-') && existing.name.trim()) {
       return `${existing.name.trim()}’s vocal range`;
     }
-    return 'Find your vocal range';
+    return 'Test vocal range';
   });
 
   readonly comfortCenterMidi = computed<number | null>(() => {
@@ -275,12 +365,38 @@ export class VocalRangeModal implements OnInit, OnDestroy {
 
   readonly stepCompletionCount = computed(() => {
     let count = 0;
-    if (this.comfortMeasured() || (this.comfortLowMidi() !== null && this.comfortHighMidi() !== null)) {
-      count++;
-    }
+    if (this.comfortMeasured()) count++;
     if (this.lowMidi() !== null) count++;
     if (this.highMidi() !== null) count++;
     return count;
+  });
+
+  readonly allStepsComplete = computed(
+    () => this.stepCompletionCount() === 3 && this.retryingStep() === null,
+  );
+
+  readonly isCurrentStepLocked = computed(() => this.isStepLocked(this.step()));
+  readonly isCapturingCurrentStep = computed(
+    () =>
+      this.mode() === 'mic' &&
+      !this.micPitch.calibrating() &&
+      (!this.isCurrentStepLocked() || this.retryingStep() === this.step()),
+  );
+
+  readonly currentStepLockedValue = computed(() => {
+    const s = this.step();
+    if (s === 'comfort') {
+      const cLow = this.comfortLowMidi();
+      const cHigh = this.comfortHighMidi();
+      return cLow !== null && cHigh !== null ? `${midiToNote(cLow)}–${midiToNote(cHigh)}` : null;
+    }
+    if (s === 'lowest') return this.lowMidi() !== null ? midiToNote(this.lowMidi()!) : null;
+    return this.highMidi() !== null ? midiToNote(this.highMidi()!) : null;
+  });
+
+  readonly currentStepNumber = computed(() => {
+    const s = this.step();
+    return s === 'comfort' ? 1 : s === 'lowest' ? 2 : 3;
   });
 
   readonly canSave = computed(() => {
@@ -301,36 +417,34 @@ export class VocalRangeModal implements OnInit, OnDestroy {
     () => this.analysis()?.voiceType ?? 'Uncalibrated',
   );
 
-  readonly registerBarSegments = computed(() => {
-    const a = this.analysis();
-    if (!a || a.semitoneSpan <= 0) return null;
-    const total = a.semitoneSpan;
-    const chestSt = Math.max(0, a.registers.chestMax - a.registers.chestMin);
-    const mixedSt = Math.max(0, a.registers.mixedMax - a.registers.mixedMin);
-    const headSt = Math.max(0, a.registers.headMax - a.registers.headMin);
-    const sum = Math.max(1, chestSt + mixedSt + headSt);
-    return {
-      chestPct: (chestSt / sum) * 100,
-      mixedPct: (mixedSt / sum) * 100,
-      headPct: (headSt / sum) * 100,
-      chestRange: `${midiToNote(a.registers.chestMin)}–${midiToNote(a.registers.chestMax)}`,
-      mixedRange: `${midiToNote(a.registers.mixedMin)}–${midiToNote(a.registers.mixedMax)}`,
-      headRange: `${midiToNote(a.registers.headMin)}–${midiToNote(a.registers.headMax)}`,
-    };
-  });
-
-  readonly liveRegisterLabel = computed(() => REGISTER_COLORS[this.liveRegister()].label);
-
   readonly liveRoundedMidi = computed(() => {
     const m = this.liveMidi();
     return m === null ? null : Math.round(m);
   });
 
+  readonly liveCoachMessage = computed(() => {
+    if (this.micPitch.calibrating()) return 'Paused during mic calibration';
+    const hint = this.liveCoachHint();
+    const pct = this.stepProgressPercent();
+    if (hint === 'guard') return 'Listening resumes after tone…';
+    if (hint === 'quiet') return 'Sing a little louder toward the mic';
+    if (hint === 'vowel') {
+      return pct > 0
+        ? `Open to “ahh” for tone match · ${pct}%`
+        : 'Sing an open “ahh” vowel to capture tone';
+    }
+    if (hint === 'steady') return 'Hold one steady note…';
+    if (hint === 'holding') return `Locking note… ${pct}%`;
+    return pct > 0 ? `Capturing sweet spot… ${pct}%` : 'Ready — sing whenever you like';
+  });
+
   readonly suggestedGuideMidi = computed(() => {
+    const override = this.customGuideMidi();
+    if (override !== null) return override;
     const curStep = this.step();
     const center = this.comfortCenterMidi();
     if (curStep === 'comfort') {
-      return center !== null ? Math.round(center) : 57; // A3 neutral starting hum
+      return center !== null ? Math.round(center) : 57; // A3
     }
     if (curStep === 'lowest') {
       const low = this.lowMidi();
@@ -347,6 +461,7 @@ export class VocalRangeModal implements OnInit, OnDestroy {
   });
 
   readonly suggestedGuideLabel = computed(() => midiToNote(this.suggestedGuideMidi()));
+  readonly stepProgressPercent = computed(() => Math.round(this.stepProgress() * 100));
 
   private readonly audioCue = new VocalRangeAudioCue();
   private startedMicHere = false;
@@ -355,35 +470,36 @@ export class VocalRangeModal implements OnInit, OnDestroy {
   private rafId: number | null = null;
   private lastFrameMs = 0;
 
-  // Step 1 (Sweet Spot) accumulation
   private comfortSamples: number[] = [];
+  private comfortFormantSamples: number[] = [];
   private comfortAccumMs = 0;
-
-  // Steps 2 & 3 (Low / High) note hold gate
   private holdCandidateMidi: number | null = null;
   private holdStartedMs: number | null = null;
   private holdRegisterVotes: VocalRegisterEstimate[] = [];
   private smoothedChestWeight = 0.5;
+  private displayOrbMidi: number | null = null;
 
-  // Canvas animation state (updated inside rAF outside Angular)
   private trailPoints: TrailPoint[] = [];
   private particles: CelebrationParticle[] = [];
   private canvasCssWidth = 0;
   private canvasCssHeight = 0;
-  private resizeObserver: ResizeObserver | null = null;
+  private canvasObserver: ResizeObserver | null = null;
+  private tabsObserver: ResizeObserver | null = null;
+  private measureFrame: number | null = null;
   private lockFlashTimer: ReturnType<typeof setTimeout> | null = null;
   private guideKeyTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor() {
-    // Keep guide audio routed to Kanta's selected audio output device.
     effect(() => {
       const sinkId = this.audioPlayer.outputDeviceId();
-      untracked(() => {
-        this.audioCue.setOutputDevice(sinkId);
-      });
+      untracked(() => this.audioCue.setOutputDevice(sinkId));
     });
 
-    // Keep sticky progressive-blur header/footer synced as modal content changes.
+    effect(() => {
+      this.mode();
+      this.scheduleIndicatorMeasure();
+    });
+
     effect((onCleanup) => {
       this.mode();
       this.step();
@@ -416,21 +532,38 @@ export class VocalRangeModal implements OnInit, OnDestroy {
       });
     });
 
-    // Bind ResizeObserver to stage canvas whenever viewChild mounts.
     effect((onCleanup) => {
       const canvas = this.canvasRef()?.nativeElement;
       if (!canvas) return;
       const syncSize = (): void => this.syncCanvasSize(canvas);
       syncSize();
       const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncSize) : null;
-      this.ngZone.runOutsideAngular(() => {
-        ro?.observe(canvas);
-      });
-      this.resizeObserver = ro;
+      this.ngZone.runOutsideAngular(() => ro?.observe(canvas));
+      this.canvasObserver = ro;
       onCleanup(() => {
         ro?.disconnect();
-        if (this.resizeObserver === ro) this.resizeObserver = null;
+        if (this.canvasObserver === ro) this.canvasObserver = null;
       });
+    });
+
+    afterNextRender(
+      () => {
+        this.dialogShell()?.nativeElement.focus({ preventScroll: true });
+      },
+      { injector: this.injector },
+    );
+
+    this.destroyRef.onDestroy(() => {
+      this.tabsObserver?.disconnect();
+      if (this.measureFrame !== null) cancelAnimationFrame(this.measureFrame);
+      const prev = this.previousFocus;
+      if (
+        prev?.isConnected &&
+        (document.activeElement === document.body ||
+          this.host.nativeElement.contains(document.activeElement))
+      ) {
+        prev.focus({ preventScroll: true });
+      }
     });
   }
 
@@ -438,6 +571,13 @@ export class VocalRangeModal implements OnInit, OnDestroy {
     const existing = this.existingProfile();
     if (existing) {
       this.profileName.set(existing.name || 'Singer');
+      if (
+        typeof existing.vocalFormantHz === 'number' &&
+        existing.vocalFormantHz >= 900 &&
+        existing.vocalFormantHz <= 2400
+      ) {
+        this.measuredFormantHz.set(Math.round(existing.vocalFormantHz * 10) / 10);
+      }
       if (existing.minHz && existing.maxHz) {
         const low = Math.round(hzToMidi(existing.minHz));
         const high = Math.round(hzToMidi(existing.maxHz));
@@ -451,34 +591,46 @@ export class VocalRangeModal implements OnInit, OnDestroy {
           const derived = deriveComfortBounds(low, high);
           this.comfortLowMidi.set(derived.comfortLow);
           this.comfortHighMidi.set(derived.comfortHigh);
+          this.comfortMeasured.set(true);
         }
       }
     }
 
-    // Pause active song playback so speaker audio doesn't interfere with pitch detection.
     if (this.audioPlayer.isPlaying()) {
       this.pausedPlaybackHere = true;
       this.audioPlayer.pause();
     }
 
-    // Temporarily mute live monitor during calibration to prevent feedback/bleed.
     if (this.micPitch.monitorEnabled()) {
       this.restoredMonitorState = true;
       void this.micPitch.setMonitorEnabled(false);
     }
 
+    void this.micPitch.refreshDevices();
     void this.ensureMicRunning();
     this.startAnimationLoop();
   }
 
+  ngAfterViewInit(): void {
+    const container = this.tabsEl()?.nativeElement;
+    if (container && typeof ResizeObserver !== 'undefined') {
+      this.tabsObserver = new ResizeObserver(() => this.measureIndicator(false));
+      this.tabsObserver.observe(container);
+    }
+    this.measureIndicator(true);
+  }
+
   ngOnDestroy(): void {
     this.stopAnimationLoop();
-    this.resizeObserver?.disconnect();
-    this.resizeObserver = null;
+    this.canvasObserver?.disconnect();
+    this.canvasObserver = null;
     if (this.lockFlashTimer) clearTimeout(this.lockFlashTimer);
     if (this.guideKeyTimer) clearTimeout(this.guideKeyTimer);
     this.audioCue.dispose();
 
+    if (this.micPitch.calibrating()) {
+      this.micPitch.cancelCalibration();
+    }
     if (this.restoredMonitorState) {
       this.restoredMonitorState = false;
       void this.micPitch.setMonitorEnabled(true);
@@ -490,6 +642,12 @@ export class VocalRangeModal implements OnInit, OnDestroy {
       this.pausedPlaybackHere = false;
       void this.audioPlayer.play().catch(() => undefined);
     }
+  }
+
+  isStepLocked(which: VocalRangeStep): boolean {
+    if (which === 'comfort') return this.comfortMeasured();
+    if (which === 'lowest') return this.lowMidi() !== null;
+    return this.highMidi() !== null;
   }
 
   onScroll(event: Event): void {
@@ -504,43 +662,108 @@ export class VocalRangeModal implements OnInit, OnDestroy {
     const next = !this.soundEnabled();
     this.soundEnabled.set(next);
     this.audioCue.setMuted(!next);
+    if (!next) {
+      this.activeGuideMidi.set(null);
+    }
+  }
+
+  onMicDeviceChange(id: string): void {
+    this.error.set('');
+    this.resetStepAccumulators();
+    void this.micPitch.setDevice(id);
+  }
+
+  toggleMicCalibration(): void {
+    this.error.set('');
+    this.audioCue.stopAll();
+    this.activeGuideMidi.set(null);
+    this.resetStepAccumulators();
+    void this.micPitch.startCalibration();
   }
 
   setMode(next: VocalRangeMode): void {
     this.mode.set(next);
+    this.retryingStep.set(null);
+    this.customGuideMidi.set(null);
     this.error.set('');
     this.resetStepAccumulators();
     if (next === 'mic') {
+      void this.micPitch.refreshDevices();
       void this.ensureMicRunning();
     }
   }
 
   selectStep(next: VocalRangeStep): void {
     this.step.set(next);
+    this.retryingStep.set(null);
+    this.customGuideMidi.set(null);
     this.error.set('');
     this.resetStepAccumulators();
   }
 
+  retryCurrentStep(): void {
+    this.error.set('');
+    this.resetStepAccumulators();
+    this.retryingStep.set(this.step());
+    void this.ensureMicRunning();
+  }
+
+  cancelRetry(): void {
+    this.retryingStep.set(null);
+    this.resetStepAccumulators();
+  }
+
   resetAllMeasurements(): void {
+    this.audioCue.stopAll();
+    this.activeGuideMidi.set(null);
     this.lowMidi.set(null);
     this.highMidi.set(null);
     this.comfortLowMidi.set(null);
     this.comfortHighMidi.set(null);
     this.comfortMeasured.set(false);
+    this.measuredFormantHz.set(null);
     this.highPeakRegister.set(null);
+    this.retryingStep.set(null);
+    this.customGuideMidi.set(null);
     this.step.set('comfort');
     this.error.set('');
     this.resetStepAccumulators();
   }
 
+  nudgeGuideNote(delta: -1 | 1): void {
+    const next = clamp(this.suggestedGuideMidi() + delta, RAIL_MIN_MIDI, RAIL_MAX_MIDI);
+    this.customGuideMidi.set(next);
+    this.playPianoKey(next);
+  }
+
   playPianoKey(midi: number): void {
+    this.rovingPianoMidi.set(midi);
     this.activeGuideMidi.set(midi);
-    this.audioCue.playGuideNote(midi, 0.9);
+    this.audioCue.playGuideNote(midi, 0.88);
     if (this.guideKeyTimer) clearTimeout(this.guideKeyTimer);
     this.guideKeyTimer = setTimeout(() => {
       this.activeGuideMidi.set(null);
       this.guideKeyTimer = null;
     }, 520);
+  }
+
+  onPianoKeydown(midi: number, event: KeyboardEvent): void {
+    let nextMidi: number | null = null;
+    if (event.key === 'ArrowRight') nextMidi = Math.min(RAIL_MAX_MIDI, midi + 1);
+    else if (event.key === 'ArrowLeft') nextMidi = Math.max(RAIL_MIN_MIDI, midi - 1);
+    else if (event.key === 'Home') nextMidi = RAIL_MIN_MIDI;
+    else if (event.key === 'End') nextMidi = RAIL_MAX_MIDI;
+    if (nextMidi === null) return;
+
+    event.preventDefault();
+    event.stopPropagation();
+    this.rovingPianoMidi.set(nextMidi);
+    requestAnimationFrame(() => {
+      const btn = this.host.nativeElement.querySelector<HTMLButtonElement>(
+        `.piano-key[data-midi="${nextMidi}"]`,
+      );
+      btn?.focus({ preventScroll: true });
+    });
   }
 
   playSuggestedGuide(): void {
@@ -550,8 +773,14 @@ export class VocalRangeModal implements OnInit, OnDestroy {
   playRangePreview(): void {
     const a = this.analysis();
     if (!a) return;
+    if (this.guideKeyTimer) {
+      clearTimeout(this.guideKeyTimer);
+      this.guideKeyTimer = null;
+    }
     const mid = Math.round((a.comfortLowMidi + a.comfortHighMidi) / 2);
-    this.audioCue.playRangePreview(a.lowMidi, mid, a.highMidi);
+    this.audioCue.playRangePreview(a.lowMidi, mid, a.highMidi, (stepMidi) => {
+      this.activeGuideMidi.set(stepMidi);
+    });
   }
 
   choosePreset(voiceType: ProfileVoiceType): void {
@@ -567,9 +796,17 @@ export class VocalRangeModal implements OnInit, OnDestroy {
     this.comfortLowMidi.set(cLow);
     this.comfortHighMidi.set(cHigh);
     this.comfortMeasured.set(true);
+    this.measuredFormantHz.set(null);
+    this.retryingStep.set(null);
     this.error.set('');
-    this.audioCue.playRangePreview(low, Math.round((cLow + cHigh) / 2), high);
-    this.spawnCanvasBurst(midiToRailPct((cLow + cHigh) / 2), REGISTER_COLORS.mixed.hex, 18);
+    if (this.guideKeyTimer) {
+      clearTimeout(this.guideKeyTimer);
+      this.guideKeyTimer = null;
+    }
+    this.audioCue.playRangePreview(low, Math.round((cLow + cHigh) / 2), high, (stepMidi) => {
+      this.activeGuideMidi.set(stepMidi);
+    });
+    this.spawnCanvasBurst(midiToRailPct((cLow + cHigh) / 2), REGISTER_COLORS.mixed, 16);
   }
 
   setManualNote(which: 'low' | 'high' | 'comfortLow' | 'comfortHigh', midi: number): void {
@@ -578,6 +815,7 @@ export class VocalRangeModal implements OnInit, OnDestroy {
       const high = this.highMidi();
       if (high !== null && midi >= high) {
         this.error.set('Lowest note must stay below your highest note.');
+        this.audioCue.playSoftErrorCue();
         return;
       }
       this.lowMidi.set(midi);
@@ -587,6 +825,7 @@ export class VocalRangeModal implements OnInit, OnDestroy {
       const low = this.lowMidi();
       if (low !== null && midi <= low) {
         this.error.set('Highest note must stay above your lowest note.');
+        this.audioCue.playSoftErrorCue();
         return;
       }
       this.highMidi.set(midi);
@@ -597,7 +836,8 @@ export class VocalRangeModal implements OnInit, OnDestroy {
       const cHigh = this.comfortHighMidi();
       const clamped = low !== null ? Math.max(low, midi) : midi;
       if (cHigh !== null && clamped >= cHigh) {
-        this.error.set('Comfort low must be below comfort high.');
+        this.error.set('Sweet spot low must be below sweet spot high.');
+        this.audioCue.playSoftErrorCue();
         return;
       }
       this.comfortLowMidi.set(clamped);
@@ -607,7 +847,8 @@ export class VocalRangeModal implements OnInit, OnDestroy {
       const cLow = this.comfortLowMidi();
       const clamped = high !== null ? Math.min(high, midi) : midi;
       if (cLow !== null && clamped <= cLow) {
-        this.error.set('Comfort high must be above comfort low.');
+        this.error.set('Sweet spot high must be above sweet spot low.');
+        this.audioCue.playSoftErrorCue();
         return;
       }
       this.comfortHighMidi.set(clamped);
@@ -633,7 +874,8 @@ export class VocalRangeModal implements OnInit, OnDestroy {
   applyAndSave(): void {
     const a = this.analysis();
     if (!a) {
-      this.error.set('Please measure or pick both a lowest and highest note.');
+      this.error.set('Record or choose both a lowest and highest note first.');
+      this.audioCue.playSoftErrorCue();
       return;
     }
 
@@ -663,6 +905,8 @@ export class VocalRangeModal implements OnInit, OnDestroy {
       avatar: existing?.avatar ?? null,
       accentColor: existing?.accentColor ?? defaultAccent,
       voiceType,
+      voiceCharacter: existing?.voiceCharacter ?? 'auto',
+      vocalFormantHz: this.measuredFormantHz(),
       minHz: midiToHz(a.lowMidi),
       maxHz: midiToHz(a.highMidi),
       minNote: midiToNote(a.lowMidi),
@@ -672,7 +916,7 @@ export class VocalRangeModal implements OnInit, OnDestroy {
       isGuest: existing?.isGuest ?? false,
     };
 
-    if (existing && existing.id !== 'draft-guest') {
+    if (existing && !existing.id.startsWith('draft-')) {
       if (existing.isGuest) this.partySession.updateGuestProfile(updated);
       else this.partySession.saveProfile(updated);
     }
@@ -685,14 +929,66 @@ export class VocalRangeModal implements OnInit, OnDestroy {
     this.closed.emit();
   }
 
-  @HostListener('document:keydown.escape')
-  onEscape(): void {
-    this.skip();
+  @HostListener('document:keydown', ['$event'])
+  onKeydown(event: KeyboardEvent): void {
+    if (document.querySelector('.kanta-dropdown-overlay')) return;
+
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      this.skip();
+      return;
+    }
+
+    if (event.key === 'Tab') {
+      const shell = this.dialogShell()?.nativeElement;
+      if (!shell) return;
+      const focusables = Array.from(shell.querySelectorAll<HTMLElement>(DIALOG_FOCUSABLE)).filter(
+        (el) => el.getClientRects().length > 0 && !el.closest('[inert]'),
+      );
+      if (!focusables.length) return;
+      event.preventDefault();
+      event.stopPropagation();
+
+      const active = document.activeElement as HTMLElement | null;
+      const idx = active ? focusables.indexOf(active) : -1;
+      const nextIdx =
+        idx === -1
+          ? event.shiftKey
+            ? focusables.length - 1
+            : 0
+          : (idx + (event.shiftKey ? -1 : 1) + focusables.length) % focusables.length;
+      const target = focusables[nextIdx];
+      target.focus({ preventScroll: true });
+      target.scrollIntoView({ block: 'nearest' });
+    }
+  }
+
+  private scheduleIndicatorMeasure(): void {
+    if (this.measureFrame !== null) cancelAnimationFrame(this.measureFrame);
+    this.measureFrame = requestAnimationFrame(() => {
+      this.measureFrame = null;
+      this.measureIndicator(false);
+    });
+  }
+
+  private measureIndicator(initial: boolean): void {
+    const buttons = this.tabButtons();
+    const activeIndex = this.modeTabs.findIndex((item) => item.id === this.mode());
+    const activeEl = activeIndex >= 0 ? buttons[activeIndex]?.nativeElement : null;
+    if (!activeEl) return;
+
+    this.indicatorLeft.set(activeEl.offsetLeft);
+    this.indicatorWidth.set(activeEl.offsetWidth);
+
+    if (initial && !this.indicatorReady()) {
+      requestAnimationFrame(() => this.indicatorReady.set(true));
+    }
   }
 
   private async ensureMicRunning(): Promise<void> {
     if (!this.micPitch.supported()) {
-      this.error.set('Microphone input is not supported in this browser — use Manual or Presets.');
+      this.error.set('Microphone input is unavailable — use Manual or Presets.');
       this.mode.set('manual');
       return;
     }
@@ -704,6 +1000,7 @@ export class VocalRangeModal implements OnInit, OnDestroy {
       const ok = await this.micPitch.start();
       if (ok) {
         this.startedMicHere = true;
+        void this.micPitch.refreshDevices();
       } else {
         this.error.set(
           this.micPitch.error() || 'Could not access microphone — use Manual or Presets.',
@@ -714,11 +1011,13 @@ export class VocalRangeModal implements OnInit, OnDestroy {
 
   private resetStepAccumulators(): void {
     this.comfortSamples = [];
+    this.comfortFormantSamples = [];
     this.comfortAccumMs = 0;
     this.holdCandidateMidi = null;
     this.holdStartedMs = null;
     this.holdRegisterVotes = [];
     this.stepProgress.set(0);
+    this.liveCoachHint.set('idle');
   }
 
   private startAnimationLoop(): void {
@@ -745,18 +1044,21 @@ export class VocalRangeModal implements OnInit, OnDestroy {
 
   private samplePitchAndStep(now: number, dtMs: number): void {
     const inMicMode = this.mode() === 'mic' && this.micPitch.active();
-    const guarding = this.audioCue.isGuardingMic(now);
+    const guarding = this.audioCue.isGuardingMic(now) || this.micPitch.calibrating();
     if (this.guideMutedBanner() !== guarding) {
       this.ngZone.run(() => this.guideMutedBanner.set(guarding));
     }
 
     if (!inMicMode || guarding) {
-      if (this.liveMidi() !== null) {
+      this.displayOrbMidi = null;
+      const hint: LiveCoachHintKind = guarding ? 'guard' : 'idle';
+      if (this.liveMidi() !== null || this.liveCoachHint() !== hint) {
         this.ngZone.run(() => {
           this.liveMidi.set(null);
           this.liveHz.set(null);
           this.liveNote.set(null);
           this.liveCents.set(0);
+          this.liveCoachHint.set(hint);
         });
       }
       return;
@@ -764,7 +1066,7 @@ export class VocalRangeModal implements OnInit, OnDestroy {
 
     const snap = this.micPitch.getLiveSnapshot();
     const curStep = this.step();
-    // Stricter clarity gate on Low Floor rejects raspy vocal fry.
+    const capturing = this.isCapturingCurrentStep();
     const minClarity = curStep === 'lowest' ? 0.68 : 0.6;
     const minDb = curStep === 'lowest' ? -42 : -46;
     const hasPitch =
@@ -779,13 +1081,20 @@ export class VocalRangeModal implements OnInit, OnDestroy {
       this.holdCandidateMidi = null;
       this.holdStartedMs = null;
       this.holdRegisterVotes = [];
-      if (this.liveMidi() !== null || (curStep !== 'comfort' && this.stepProgress() > 0)) {
+      const quietHint: LiveCoachHintKind =
+        capturing && snap.rmsDb > -54 && snap.rmsDb < minDb ? 'quiet' : 'idle';
+      if (
+        this.liveMidi() !== null ||
+        this.liveCoachHint() !== quietHint ||
+        (capturing && curStep !== 'comfort' && this.stepProgress() > 0)
+      ) {
         this.ngZone.run(() => {
           this.liveMidi.set(null);
           this.liveHz.set(null);
           this.liveNote.set(null);
           this.liveCents.set(0);
-          if (curStep !== 'comfort') this.stepProgress.set(0);
+          this.liveCoachHint.set(quietHint);
+          if (capturing && curStep !== 'comfort') this.stepProgress.set(0);
         });
       }
       return;
@@ -806,49 +1115,61 @@ export class VocalRangeModal implements OnInit, OnDestroy {
           : 'mixed';
 
     this.trailPoints.push({ midi: fracMidi, perfMs: now, register });
-    if (this.trailPoints.length > 90) {
+    if (this.trailPoints.length > 80) {
       this.trailPoints.shift();
     }
 
-    let nextProgress = this.stepProgress();
+    let nextProgress = capturing ? this.stepProgress() : 0;
+    let nextHint: LiveCoachHintKind = 'idle';
     let triggerComfortLock = false;
     let triggerNoteLock: number | null = null;
 
-    if (curStep === 'comfort') {
-      this.comfortSamples.push(fracMidi);
-      this.comfortAccumMs += dtMs;
-      nextProgress = clamp(this.comfortAccumMs / COMFORT_TARGET_MS, 0, 1);
-      if (this.comfortAccumMs >= COMFORT_TARGET_MS && this.comfortSamples.length >= 12) {
-        triggerComfortLock = true;
-      }
-    } else if (Math.abs(cents) <= 55) {
-      if (this.holdCandidateMidi === roundedMidi && this.holdStartedMs !== null) {
-        this.holdRegisterVotes.push(register);
-        nextProgress = clamp((now - this.holdStartedMs) / HOLD_CONFIRM_MS, 0, 1);
-        if (nextProgress >= 1) {
-          triggerNoteLock = roundedMidi;
+    if (capturing) {
+      if (curStep === 'comfort') {
+        this.comfortSamples.push(fracMidi);
+        const liveFormant = this.micPitch.getLiveFormantHz();
+        if (liveFormant !== null) {
+          this.comfortFormantSamples.push(liveFormant);
+        } else if (this.comfortSamples.length >= 6 && this.comfortFormantSamples.length < 3) {
+          nextHint = 'vowel';
+        }
+        this.comfortAccumMs += dtMs;
+        nextProgress = clamp(this.comfortAccumMs / COMFORT_TARGET_MS, 0, 1);
+        if (this.comfortAccumMs >= COMFORT_TARGET_MS && this.comfortSamples.length >= 12) {
+          triggerComfortLock = true;
+        }
+      } else if (Math.abs(cents) <= 55) {
+        if (this.holdCandidateMidi === roundedMidi && this.holdStartedMs !== null) {
+          this.holdRegisterVotes.push(register);
+          nextProgress = clamp((now - this.holdStartedMs) / HOLD_CONFIRM_MS, 0, 1);
+          nextHint = 'holding';
+          if (nextProgress >= 1) {
+            triggerNoteLock = roundedMidi;
+          }
+        } else {
+          this.holdCandidateMidi = roundedMidi;
+          this.holdStartedMs = now;
+          this.holdRegisterVotes = [register];
+          nextProgress = 0;
+          nextHint = 'holding';
         }
       } else {
-        this.holdCandidateMidi = roundedMidi;
-        this.holdStartedMs = now;
-        this.holdRegisterVotes = [register];
+        this.holdCandidateMidi = null;
+        this.holdStartedMs = null;
+        this.holdRegisterVotes = [];
         nextProgress = 0;
+        nextHint = 'steady';
       }
-    } else {
-      this.holdCandidateMidi = null;
-      this.holdStartedMs = null;
-      this.holdRegisterVotes = [];
-      nextProgress = 0;
     }
 
     const noteName = midiToNote(roundedMidi);
     const hzRounded = Math.round(snap.hz);
-    const chestRounded = Math.round(this.smoothedChestWeight * 100) / 100;
 
     if (
       triggerComfortLock ||
       triggerNoteLock !== null ||
       this.liveNote() !== noteName ||
+      this.liveCoachHint() !== nextHint ||
       Math.abs((this.liveMidi() ?? -99) - fracMidi) >= 0.08 ||
       Math.abs(this.stepProgress() - nextProgress) >= 0.02 ||
       this.liveRegister() !== register
@@ -859,7 +1180,7 @@ export class VocalRangeModal implements OnInit, OnDestroy {
         this.liveNote.set(noteName);
         this.liveCents.set(cents);
         this.liveRegister.set(register);
-        this.liveChestWeight.set(chestRounded);
+        this.liveCoachHint.set(nextHint);
         this.stepProgress.set(nextProgress);
 
         if (triggerComfortLock) {
@@ -876,8 +1197,6 @@ export class VocalRangeModal implements OnInit, OnDestroy {
     const p50 = Math.round(percentile(this.comfortSamples, 0.5));
     const p85 = Math.round(percentile(this.comfortSamples, 0.85));
 
-    // If the singer held a single comfortable note, create a sensible +-3 st sweet spot around it;
-    // if they sang a phrase, use their measured p15..p85 comfort spread (clamped to 4..14 st).
     let cLow = p85 - p15 >= 4 ? p15 : p50 - 3;
     let cHigh = p85 - p15 >= 4 ? p85 : p50 + 3;
     if (cHigh - cLow > 14) {
@@ -887,55 +1206,72 @@ export class VocalRangeModal implements OnInit, OnDestroy {
     cLow = clamp(cLow, RAIL_MIN_MIDI, RAIL_MAX_MIDI - 4);
     cHigh = clamp(cHigh, cLow + 3, RAIL_MAX_MIDI);
 
+    const wasRetrying = this.retryingStep() === 'comfort';
     this.comfortLowMidi.set(cLow);
     this.comfortHighMidi.set(cHigh);
     this.comfortMeasured.set(true);
+    if (this.comfortFormantSamples.length >= 6) {
+      const medFormant = Math.round(percentile(this.comfortFormantSamples, 0.5) * 10) / 10;
+      this.measuredFormantHz.set(medFormant);
+    }
+    this.retryingStep.set(null);
+    this.customGuideMidi.set(null);
 
-    // Ensure existing extremes remain compatible with the new sweet spot
     const low = this.lowMidi();
     const high = this.highMidi();
     if (low !== null && low > cLow) this.lowMidi.set(cLow);
     if (high !== null && high < cHigh) this.highMidi.set(cHigh);
 
+    const center = (cLow + cHigh) / 2;
     this.resetStepAccumulators();
     this.flashLockedStep('comfort');
-    this.audioCue.playStepLockChime(1);
-    this.spawnCanvasBurst(midiToRailPct((cLow + cHigh) / 2), REGISTER_COLORS.mixed.hex, 24);
-    this.step.set('lowest');
+    this.audioCue.playStepLockChime(1, center);
+    this.spawnCanvasBurst(midiToRailPct(center), REGISTER_COLORS.mixed, 20);
+
+    if (!wasRetrying) {
+      if (this.lowMidi() === null) this.step.set('lowest');
+      else if (this.highMidi() === null) this.step.set('highest');
+    }
   }
 
   private commitExtremeStep(which: VocalRangeStep, lockedMidi: number): void {
     const midi = clamp(lockedMidi, RAIL_MIN_MIDI, RAIL_MAX_MIDI);
+    const wasRetrying = this.retryingStep() === which;
     this.error.set('');
+    this.customGuideMidi.set(null);
 
     if (which === 'lowest') {
       const high = this.highMidi();
       if (high !== null && midi >= high - 2) {
-        this.error.set('Sing lower than your highest note to lock your floor.');
+        this.error.set('Sing lower than your highest note to lock your low floor.');
+        this.audioCue.playSoftErrorCue();
         this.resetStepAccumulators();
         return;
       }
       this.lowMidi.set(midi);
+      this.retryingStep.set(null);
       const cLow = this.comfortLowMidi();
       if (cLow !== null && midi > cLow) {
         this.comfortLowMidi.set(midi);
       }
       this.resetStepAccumulators();
       this.flashLockedStep('lowest');
-      this.audioCue.playStepLockChime(2);
-      this.spawnCanvasBurst(midiToRailPct(midi), REGISTER_COLORS.chest.hex, 24);
-      this.step.set('highest');
+      this.audioCue.playStepLockChime(2, midi);
+      this.spawnCanvasBurst(midiToRailPct(midi), REGISTER_COLORS.chest, 20);
+      if (!wasRetrying && this.highMidi() === null) {
+        this.step.set('highest');
+      }
       return;
     }
 
     const low = this.lowMidi();
     if (low !== null && midi <= low + 2) {
-      this.error.set('Sing higher than your lowest note to lock your peak.');
+      this.error.set('Sing higher than your lowest note to lock your high peak.');
+      this.audioCue.playSoftErrorCue();
       this.resetStepAccumulators();
       return;
     }
 
-    // Record dominant vocal register of the locked high peak
     const votes = this.holdRegisterVotes;
     const headCount = votes.filter((v) => v === 'head').length;
     const chestCount = votes.filter((v) => v === 'chest').length;
@@ -948,8 +1284,8 @@ export class VocalRangeModal implements OnInit, OnDestroy {
 
     this.highMidi.set(midi);
     this.highPeakRegister.set(peakReg);
+    this.retryingStep.set(null);
 
-    // If comfort zone wasn't measured yet, initialize it smartly (pulling back further if peak was Head/Falsetto)
     if (!this.comfortMeasured() && low !== null) {
       const pullback = peakReg === 'head' ? 0.28 : 0.18;
       const span = midi - low;
@@ -964,12 +1300,12 @@ export class VocalRangeModal implements OnInit, OnDestroy {
 
     this.resetStepAccumulators();
     this.flashLockedStep('highest');
-    if (this.stepCompletionCount() === 3) {
-      this.audioCue.playCompleteFanfare();
-      this.spawnCanvasBurst(midiToRailPct(midi), REGISTER_COLORS.head.hex, 36);
+    if (this.stepCompletionCount() === 3 && !wasRetrying) {
+      this.audioCue.playCompleteFanfare(this.comfortCenterMidi());
+      this.spawnCanvasBurst(midiToRailPct(midi), REGISTER_COLORS.head, 28);
     } else {
-      this.audioCue.playStepLockChime(3);
-      this.spawnCanvasBurst(midiToRailPct(midi), REGISTER_COLORS.head.hex, 24);
+      this.audioCue.playStepLockChime(3, midi);
+      this.spawnCanvasBurst(midiToRailPct(midi), REGISTER_COLORS.head, 20);
     }
   }
 
@@ -979,25 +1315,25 @@ export class VocalRangeModal implements OnInit, OnDestroy {
     this.lockFlashTimer = setTimeout(() => {
       this.justLockedStep.set(null);
       this.lockFlashTimer = null;
-    }, 900);
+    }, 850);
   }
 
   private spawnCanvasBurst(xPct: number, color: string, count: number): void {
     const w = this.canvasCssWidth || 560;
-    const h = this.canvasCssHeight || 136;
+    const h = this.canvasCssHeight || 120;
     const cx = (xPct / 100) * w;
-    const cy = h * 0.52;
+    const cy = h * 0.6;
     for (let i = 0; i < count; i++) {
       const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.4;
-      const speed = 55 + Math.random() * 145;
+      const speed = 50 + Math.random() * 130;
       this.particles.push({
         x: cx,
         y: cy,
         vx: Math.cos(angle) * speed,
-        vy: Math.sin(angle) * speed - 18,
+        vy: Math.sin(angle) * speed - 16,
         life: 0,
-        maxLife: 0.45 + Math.random() * 0.45,
-        radius: 1.8 + Math.random() * 2.6,
+        maxLife: 0.42 + Math.random() * 0.4,
+        radius: 1.8 + Math.random() * 2.4,
         color,
       });
     }
@@ -1035,34 +1371,28 @@ export class VocalRangeModal implements OnInit, OnDestroy {
     ctx.scale(dpr, dpr);
     ctx.clearRect(0, 0, w, h);
 
-    const railY = h * 0.54;
-    const railH = 34;
+    const railY = h * 0.62;
+    const railH = 28;
     const toX = (midi: number): number => (midiToRailPct(midi) / 100) * w;
 
-    // 1. Subtle octave grid lines (C2, C3, C4, C5, C6)
+    // Octave guide hairlines
     ctx.save();
-    ctx.font = '600 10px Inter, system-ui, sans-serif';
-    ctx.textAlign = 'center';
     for (let m = RAIL_MIN_MIDI; m <= RAIL_MAX_MIDI; m += 12) {
       const x = toX(m);
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.moveTo(x, 10);
-      ctx.lineTo(x, h - 8);
+      ctx.moveTo(x, 6);
+      ctx.lineTo(x, h - 4);
       ctx.stroke();
-
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.34)';
-      const labelX = clamp(x, 14, w - 14);
-      ctx.fillText(midiToNote(m), labelX, 18);
     }
     ctx.restore();
 
-    // 2. Base glass pitch track
+    // Base frosted pitch rail
     this.drawRoundedRect(ctx, 0, railY - railH / 2, w, railH, railH / 2);
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.055)';
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.065)';
     ctx.fill();
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.09)';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.11)';
     ctx.lineWidth = 1;
     ctx.stroke();
 
@@ -1072,22 +1402,21 @@ export class VocalRangeModal implements OnInit, OnDestroy {
     const cHigh = this.comfortHighMidi();
     const analysis = this.analysis();
 
-    // 3. Full vocal range gradient bar (Chest -> Mixed -> Head)
+    // Full range span
     if (low !== null && high !== null && low < high) {
       const x0 = toX(low);
       const x1 = toX(high);
       const spanW = Math.max(10, x1 - x0);
       const grad = ctx.createLinearGradient(x0, 0, x1, 0);
-      grad.addColorStop(0, 'rgba(240, 166, 91, 0.55)');
-      grad.addColorStop(0.45, 'rgba(94, 234, 212, 0.52)');
-      grad.addColorStop(1, 'rgba(179, 146, 255, 0.58)');
-
+      grad.addColorStop(0, 'rgba(240, 178, 106, 0.26)');
+      grad.addColorStop(0.5, 'rgba(123, 227, 208, 0.24)');
+      grad.addColorStop(1, 'rgba(187, 163, 255, 0.28)');
       this.drawRoundedRect(ctx, x0, railY - railH / 2 + 2, spanW, railH - 4, (railH - 4) / 2);
       ctx.fillStyle = grad;
       ctx.fill();
     }
 
-    // 4. Comfort Zone (Sweet Spot) glowing inner ribbon
+    // Sweet spot zone
     const effCLow = analysis?.comfortLowMidi ?? cLow;
     const effCHigh = analysis?.comfortHighMidi ?? cHigh;
     if (effCLow !== null && effCHigh !== null && effCLow < effCHigh) {
@@ -1095,49 +1424,46 @@ export class VocalRangeModal implements OnInit, OnDestroy {
       const cx1 = toX(effCHigh);
       const cw = Math.max(12, cx1 - cx0);
       ctx.save();
-      ctx.shadowColor = 'rgba(94, 234, 212, 0.45)';
-      ctx.shadowBlur = 14;
-      this.drawRoundedRect(ctx, cx0, railY - 9, cw, 18, 9);
-      ctx.fillStyle = 'rgba(94, 234, 212, 0.36)';
+      this.drawRoundedRect(ctx, cx0, railY - 8, cw, 16, 8);
+      ctx.fillStyle = 'rgba(123, 227, 208, 0.36)';
       ctx.fill();
-      ctx.strokeStyle = 'rgba(184, 252, 239, 0.78)';
+      ctx.strokeStyle = 'rgba(167, 243, 224, 0.82)';
       ctx.lineWidth = 1.25;
       ctx.stroke();
       ctx.restore();
-
-      // Sweet Spot caption under the rail
-      ctx.fillStyle = 'rgba(167, 243, 224, 0.86)';
-      ctx.font = '600 10px Inter, system-ui, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText(
-        `Sweet spot ${midiToNote(effCLow)}–${midiToNote(effCHigh)}`,
-        clamp((cx0 + cx1) / 2, 62, w - 62),
-        railY + railH / 2 + 16,
-      );
     }
 
-    // 5. Locked Low & High boundary pins
-    if (low !== null) {
-      this.drawAnchorPin(ctx, toX(low), railY, `Low ${midiToNote(low)}`, '#f0a65b', w);
+    // Non-overlapping Low / High anchor pins
+    const lowX = low !== null ? toX(low) : null;
+    const highX = high !== null ? toX(high) : null;
+    let lowPillOffset = 0;
+    let highPillOffset = 0;
+    if (lowX !== null && highX !== null && highX - lowX < 74) {
+      const push = (74 - (highX - lowX)) / 2;
+      lowPillOffset = -push;
+      highPillOffset = push;
     }
-    if (high !== null) {
-      this.drawAnchorPin(ctx, toX(high), railY, `High ${midiToNote(high)}`, '#b392ff', w);
+    if (low !== null && lowX !== null) {
+      this.drawAnchorPin(ctx, lowX, railY, `Low ${midiToNote(low)}`, '#f0b26a', w, lowPillOffset);
+    }
+    if (high !== null && highX !== null) {
+      this.drawAnchorPin(ctx, highX, railY, `High ${midiToNote(high)}`, '#bba3ff', w, highPillOffset);
     }
 
-    // 6. Active Piano Guide target pulse
+    // Active piano guide pulse ring
     const guideM = this.activeGuideMidi();
     if (guideM !== null) {
       const gx = toX(guideM);
       ctx.save();
       ctx.beginPath();
-      ctx.arc(gx, railY, 12, 0, Math.PI * 2);
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.78)';
+      ctx.arc(gx, railY, 13, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
       ctx.lineWidth = 2;
       ctx.stroke();
       ctx.restore();
     }
 
-    // 7. Glowing live pitch comet trail
+    // Smooth fading vocal trail
     this.trailPoints = this.trailPoints.filter((pt) => now - pt.perfMs <= TRAIL_MAX_AGE_MS);
     if (this.trailPoints.length > 1) {
       for (let i = 1; i < this.trailPoints.length; i++) {
@@ -1145,42 +1471,46 @@ export class VocalRangeModal implements OnInit, OnDestroy {
         const p1 = this.trailPoints[i];
         const age = (now - p1.perfMs) / TRAIL_MAX_AGE_MS;
         const alpha = Math.max(0, 1 - age);
-        const col = REGISTER_COLORS[p1.register].hex;
         ctx.save();
-        ctx.globalAlpha = alpha * 0.72;
-        ctx.strokeStyle = col;
-        ctx.lineWidth = 2.5 + alpha * 5;
+        ctx.globalAlpha = alpha * 0.62;
+        ctx.strokeStyle = REGISTER_COLORS[p1.register];
+        ctx.lineWidth = 2.4 + alpha * 4.2;
         ctx.lineCap = 'round';
         ctx.beginPath();
-        ctx.moveTo(toX(p0.midi), railY + (Math.sin(p0.perfMs * 0.008) * 3));
-        ctx.lineTo(toX(p1.midi), railY + (Math.sin(p1.perfMs * 0.008) * 3));
+        ctx.moveTo(toX(p0.midi), railY + Math.sin(p0.perfMs * 0.008) * 2.2);
+        ctx.lineTo(toX(p1.midi), railY + Math.sin(p1.perfMs * 0.008) * 2.2);
         ctx.stroke();
         ctx.restore();
       }
     }
 
-    // 8. Live pitch orb + radial hold progress ring
+    // Smoothly interpolated live pitch orb with tuning lock halo
     const curMidi = this.liveMidi();
     if (curMidi !== null && this.mode() === 'mic') {
-      const ox = toX(curMidi);
-      const reg = this.liveRegister();
-      const col = REGISTER_COLORS[reg].hex;
-      const progress = this.stepProgress();
+      const alpha = Math.min(1, dtMs / 45);
+      this.displayOrbMidi =
+        this.displayOrbMidi === null
+          ? curMidi
+          : this.displayOrbMidi + (curMidi - this.displayOrbMidi) * alpha;
+      const ox = toX(this.displayOrbMidi);
+      const col = REGISTER_COLORS[this.liveRegister()];
+      const progress = this.isCapturingCurrentStep() ? this.stepProgress() : 0;
+      const inTune = Math.abs(this.liveCents()) <= 25;
 
       ctx.save();
       ctx.shadowColor = col;
-      ctx.shadowBlur = 18;
-      ctx.fillStyle = '#12161e';
+      ctx.shadowBlur = inTune ? 20 : 12;
+      ctx.fillStyle = 'rgba(20, 25, 34, 0.96)';
       ctx.beginPath();
       ctx.arc(ox, railY, 17, 0, Math.PI * 2);
       ctx.fill();
-      ctx.lineWidth = 2;
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
+      ctx.lineWidth = inTune ? 2 : 1.5;
+      ctx.strokeStyle = inTune ? col : 'rgba(255, 255, 255, 0.34)';
       ctx.stroke();
 
       if (progress > 0.01) {
         ctx.beginPath();
-        ctx.arc(ox, railY, 20.5, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * progress);
+        ctx.arc(ox, railY, 21, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * progress);
         ctx.strokeStyle = col;
         ctx.lineWidth = 3.2;
         ctx.lineCap = 'round';
@@ -1194,9 +1524,11 @@ export class VocalRangeModal implements OnInit, OnDestroy {
       ctx.textBaseline = 'middle';
       ctx.fillText(midiToNote(Math.round(curMidi)), ox, railY + 0.5);
       ctx.restore();
+    } else {
+      this.displayOrbMidi = null;
     }
 
-    // 9. Celebratory lock particles
+    // Lock celebration particles
     if (this.particles.length > 0) {
       const dtSec = dtMs / 1000;
       const alive: CelebrationParticle[] = [];
@@ -1205,7 +1537,7 @@ export class VocalRangeModal implements OnInit, OnDestroy {
         if (p.life >= p.maxLife) continue;
         p.x += p.vx * dtSec;
         p.y += p.vy * dtSec;
-        p.vy += 180 * dtSec;
+        p.vy += 170 * dtSec;
         const alpha = 1 - p.life / p.maxLife;
         ctx.save();
         ctx.globalAlpha = alpha;
@@ -1229,29 +1561,30 @@ export class VocalRangeModal implements OnInit, OnDestroy {
     label: string,
     color: string,
     width: number,
+    pillShiftX = 0,
   ): void {
     ctx.save();
     ctx.strokeStyle = color;
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.moveTo(x, railY - 19);
-    ctx.lineTo(x, railY + 19);
+    ctx.moveTo(x, railY - 16);
+    ctx.lineTo(x, railY + 16);
     ctx.stroke();
 
     ctx.fillStyle = color;
     ctx.beginPath();
-    ctx.arc(x, railY, 4.5, 0, Math.PI * 2);
+    ctx.arc(x, railY, 4.2, 0, Math.PI * 2);
     ctx.fill();
 
-    ctx.font = '700 10px Inter, system-ui, sans-serif';
+    ctx.font = '650 11px Inter, system-ui, sans-serif';
     const textW = ctx.measureText(label).width;
-    const pillW = textW + 14;
-    const pillH = 18;
-    const pillX = clamp(x - pillW / 2, 4, width - pillW - 4);
+    const pillW = textW + 16;
+    const pillH = 21;
+    const pillX = clamp(x + pillShiftX - pillW / 2, 4, width - pillW - 4);
     const pillY = railY - 40;
 
-    this.drawRoundedRect(ctx, pillX, pillY, pillW, pillH, 9);
-    ctx.fillStyle = 'rgba(15, 19, 27, 0.88)';
+    this.drawRoundedRect(ctx, pillX, pillY, pillW, pillH, 10.5);
+    ctx.fillStyle = 'rgba(22, 27, 36, 0.94)';
     ctx.fill();
     ctx.strokeStyle = color;
     ctx.lineWidth = 1.2;

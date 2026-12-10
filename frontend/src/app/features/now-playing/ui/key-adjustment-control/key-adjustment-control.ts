@@ -10,6 +10,7 @@ import {
   untracked,
   viewChild,
 } from '@angular/core';
+import { LucideRotateCcw } from '@lucide/angular';
 
 import { PopupPanel } from '../../../../shared/components/popup-panel/popup-panel';
 import { Tooltip } from '../../../../shared/directives/tooltip';
@@ -17,6 +18,7 @@ import { AudioPlayerService } from '../../../../shared/services/audio-player.ser
 import { PartySessionService } from '../../../../shared/services/party-session.service';
 import type { SongManifest } from '../../../../shared/services/songs.service';
 import { ToastService } from '../../../../shared/services/toast.service';
+import { VocalTimbreService } from '../../../../shared/services/vocal-timbre.service';
 
 const PITCH_CLASSES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 const PITCH_INDEX: Record<string, number> = {
@@ -45,13 +47,14 @@ function transposeNote(note: string, semitones: number): string {
 @Component({
   selector: 'app-key-adjustment-control',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [PopupPanel, Tooltip],
+  imports: [PopupPanel, Tooltip, LucideRotateCcw],
   templateUrl: './key-adjustment-control.html',
   styleUrl: './key-adjustment-control.scss',
 })
 export class KeyAdjustmentControl {
   readonly audioPlayer = inject(AudioPlayerService);
   readonly partySession = inject(PartySessionService);
+  readonly vocalTimbre = inject(VocalTimbreService);
   private readonly toast = inject(ToastService);
   private readonly destroyRef = inject(DestroyRef);
 
@@ -61,6 +64,22 @@ export class KeyAdjustmentControl {
 
   readonly quickSteps = [-2, -1, 0, 1, 2];
   readonly song = input<SongManifest | null>(null);
+
+  readonly showTimbreControls = computed(
+    () => this.audioPlayer.playbackMode() === 'audio' && this.song()?.is_midi_only !== true,
+  );
+
+  readonly hasActiveBackingFormant = computed(
+    () =>
+      this.audioPlayer.hasBackingVocals() &&
+      Math.abs(this.vocalTimbre.backingFormantSemitones()) >= 0.05,
+  );
+
+  readonly timbreStatusCaption = computed(() => {
+    const base = this.vocalTimbre.statusText();
+    if (!this.hasActiveBackingFormant()) return base;
+    return `${base} · Backing ${this.vocalTimbre.formattedBacking()}`;
+  });
 
   readonly triggerLabel = computed(() => {
     const st = this.audioPlayer.effectiveSemitones();
@@ -105,6 +124,14 @@ export class KeyAdjustmentControl {
 
   setSemitoneShift(semitones: number): void {
     this.handleKeyChange(this.audioPlayer.setSemitoneShift(semitones));
+  }
+
+  updateVocalFormant(event: Event): void {
+    this.vocalTimbre.setCustomSemitones(Number((event.target as HTMLInputElement).value));
+  }
+
+  resetVocalTimbre(): void {
+    this.vocalTimbre.resetToMatch();
   }
 
   private animateValueSwap(direction: 1 | -1): void {

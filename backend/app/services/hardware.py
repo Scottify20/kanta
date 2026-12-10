@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import ctypes
+import logging
 import os
 import platform
 import subprocess
@@ -10,6 +11,8 @@ import sys
 import threading
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 INFERENCE_DEVICES = ("cuda", "mps", "directml", "vulkan", "cpu")
 
@@ -28,6 +31,33 @@ _NON_TENSOR_TURING_TOKENS = (
 
 _lock = threading.RLock()
 _device_caps_cache: dict[str, dict[str, Any]] | None = None
+_torch_probe_done = False
+_torch_module: Any = None
+_torch_import_error: str | None = None
+
+
+def import_torch_safe() -> Any:
+    """Import PyTorch at most once under a lock and preserve the original error if it fails."""
+    global _torch_probe_done, _torch_module, _torch_import_error
+    with _lock:
+        if _torch_probe_done:
+            return _torch_module
+        _torch_probe_done = True
+        try:
+            import torch  # type: ignore[import-not-found]
+
+            _torch_module = torch
+            _torch_import_error = None
+        except Exception as exc:
+            _torch_module = None
+            _torch_import_error = f"{type(exc).__name__}: {exc}"
+            logger.exception("Initial `import torch` failed; recording root cause.")
+        return _torch_module
+
+
+def get_torch_import_error() -> str | None:
+    with _lock:
+        return _torch_import_error
 
 
 def is_wsl() -> bool:
@@ -120,7 +150,7 @@ def probe_system_memory_mb() -> tuple[int, int]:
     return 0, 0
 
 
-def _probe_cuda_info() -> dict[str, Any]:
+def _probe_cuda_info(torch_mod: Any) -> dict[str, Any]:
     info: dict[str, Any] = {
         "available": False,
         "name": None,
@@ -130,12 +160,12 @@ def _probe_cuda_info() -> dict[str, Any]:
         "tier": "none",
         "recommended_batch_size": 1,
     }
+    if torch_mod is None:
+        return info
     try:
-        import torch
-
-        if not torch.cuda.is_available():
+        if not torch_mod.cuda.is_available():
             return info
-        props = torch.cuda.get_device_properties(0)
+        props = torch_mod.cuda.get_device_properties(0)
         name = str(getattr(props, "name", "") or "NVIDIA GPU")
         vram_mb = int(round(getattr(props, "total_memory", 0) / (1024 * 1024)))
         major = int(getattr(props, "major", 0))
@@ -166,7 +196,7 @@ def _probe_cuda_info() -> dict[str, Any]:
             "recommended_batch_size": batch_size,
         })
     except Exception:
-        pass
+        logger.exception("CUDA device property probe failed.")
     return info
 
 
@@ -176,133 +206,135 @@ def device_capabilities(*, force_refresh: bool = False) -> dict[str, dict[str, A
         if _device_caps_cache is not None and not force_refresh:
             return copy.deepcopy(_device_caps_cache)
 
-    cuda_info = _probe_cuda_info()
-    vulkan = mps = directml = onnx_cuda = False
-    try:
-        import torch
+        torch_mod = import_torch_safe()
+        torch_err = get_torch_import_error()
+        cuda_info = _probe_cuda_info(torch_mod)
+        vulkan = mps = directml = onnx_cuda = False
+        if torch_mod is not None:
+            try:
+                vulkan_check = getattr(torch_mod, "is_vulkan_available", None)
+                vulkan = bool(vulkan_check()) if callable(vulkan_check) else False
+                mps_backend = getattr(torch_mod.backends, "mps", None)
+                mps = bool(mps_backend and mps_backend.is_available())
+            except Exception:
+                logger.exception("PyTorch Vulkan/MPS capability check failed.")
+        try:
+            import onnxruntime
 
-        vulkan_check = getattr(torch, "is_vulkan_available", None)
-        vulkan = bool(vulkan_check()) if callable(vulkan_check) else False
-        mps_backend = getattr(torch.backends, "mps", None)
-        mps = bool(mps_backend and mps_backend.is_available())
-    except Exception:
-        pass
-    try:
-        import onnxruntime
+            providers = onnxruntime.get_available_providers()
+            directml = "DmlExecutionProvider" in providers
+            onnx_cuda = "CUDAExecutionProvider" in providers
+        except Exception:
+            logger.exception("ONNX Runtime provider probe failed.")
 
-        providers = onnxruntime.get_available_providers()
-        directml = "DmlExecutionProvider" in providers
-        onnx_cuda = "CUDAExecutionProvider" in providers
-    except Exception:
-        pass
+        cpu_threads = os.cpu_count() or 1
+        ram_total_mb, _ = probe_system_memory_mb()
+        cuda_vram = cuda_info["vram_mb"] or 0
+        cuda_tier = cuda_info["tier"]
+        cuda_entry = cuda_info["available"] and cuda_tier == "entry"
+        mps_batch = 2 if ram_total_mb >= 16000 else 1
 
-    cpu_threads = os.cpu_count() or 1
-    ram_total_mb, _ = probe_system_memory_mb()
-    cuda_vram = cuda_info["vram_mb"] or 0
-    cuda_tier = cuda_info["tier"]
-    cuda_entry = cuda_info["available"] and cuda_tier == "entry"
-    mps_batch = 2 if ram_total_mb >= 16000 else 1
+        if cuda_info["available"]:
+            cuda_note = f"{cuda_info['name']} · {round(cuda_vram / 1024, 1)} GB VRAM"
+            if cuda_entry:
+                cuda_note += " · Entry GPU (Balanced Native FP16 recommended; Fast Dual-ONNX for speed)"
+            elif cuda_info["has_tensor_cores"]:
+                cuda_note += " · Tensor Cores (Balanced / Studio Native FP16)"
+            if not onnx_cuda:
+                cuda_note += " · ONNX GPU provider missing"
+        elif torch_err:
+            cuda_note = f"PyTorch failed to initialize: {torch_err}"
+        else:
+            cuda_note = "No CUDA-capable NVIDIA GPU detected."
 
-    if cuda_info["available"]:
-        cuda_note = f"{cuda_info['name']} · {round(cuda_vram / 1024, 1)} GB VRAM"
-        if cuda_entry:
-            cuda_note += " · Entry GPU (Balanced Native FP16 recommended; Fast Dual-ONNX for speed)"
-        elif cuda_info["has_tensor_cores"]:
-            cuda_note += " · Tensor Cores (Balanced / Studio Native FP16)"
-        if not onnx_cuda:
-            cuda_note += " · ONNX GPU provider missing"
-    else:
-        cuda_note = "No CUDA-capable NVIDIA GPU detected."
+        caps: dict[str, dict[str, Any]] = {
+            "cuda": {
+                "id": "cuda",
+                "label": "NVIDIA GPU (CUDA)",
+                "available": cuda_info["available"],
+                "name": cuda_info["name"] or "NVIDIA CUDA GPU",
+                "vram_mb": cuda_info["vram_mb"],
+                "compute_capability": cuda_info["compute_capability"],
+                "has_tensor_cores": cuda_info["has_tensor_cores"],
+                "tier": cuda_tier,
+                "supports_pytorch": True,
+                "supports_onnx": onnx_cuda,
+                "recommended_batch_size": cuda_info["recommended_batch_size"],
+                "recommended_quality": "balanced",
+                "note": cuda_note,
+            },
+            "mps": {
+                "id": "mps",
+                "label": "Apple GPU (Metal)",
+                "available": mps and sys.platform == "darwin",
+                "name": "Apple Silicon GPU",
+                "vram_mb": None,
+                "compute_capability": None,
+                "has_tensor_cores": True,
+                "tier": "mid" if ram_total_mb >= 16000 else "entry",
+                "supports_pytorch": True,
+                "supports_onnx": True,
+                "recommended_batch_size": mps_batch,
+                "recommended_quality": "balanced",
+                "note": (
+                    "Metal + CoreML hardware acceleration."
+                    if (mps and sys.platform == "darwin")
+                    else "Requires Apple Silicon macOS."
+                ),
+            },
+            "directml": {
+                "id": "directml",
+                "label": "DirectML GPU",
+                "available": directml and sys.platform == "win32",
+                "name": "Windows DirectML GPU",
+                "vram_mb": None,
+                "compute_capability": None,
+                "has_tensor_cores": False,
+                "tier": "entry",
+                "supports_pytorch": False,
+                "supports_onnx": True,
+                "recommended_batch_size": 1,
+                "recommended_quality": "fast",
+                "note": (
+                    "Accelerates ONNX models (Kim Vocal 2 / Dual-ONNX / KARA 2). PyTorch RoFormer models fall back to CPU."
+                    if (directml and sys.platform == "win32")
+                    else "onnxruntime-directml unavailable."
+                ),
+            },
+            "vulkan": {
+                "id": "vulkan",
+                "label": "Vulkan GPU",
+                "available": vulkan,
+                "name": "Vulkan GPU",
+                "vram_mb": None,
+                "compute_capability": None,
+                "has_tensor_cores": False,
+                "tier": "entry",
+                "supports_pytorch": True,
+                "supports_onnx": False,
+                "recommended_batch_size": 1,
+                "recommended_quality": "fast",
+                "note": "Experimental PyTorch Vulkan backend." if vulkan else "PyTorch Vulkan backend unavailable.",
+            },
+            "cpu": {
+                "id": "cpu",
+                "label": "CPU",
+                "available": True,
+                "name": f"CPU ({cpu_threads} threads)",
+                "vram_mb": None,
+                "compute_capability": None,
+                "has_tensor_cores": False,
+                "tier": "cpu",
+                "supports_pytorch": True,
+                "supports_onnx": True,
+                "recommended_batch_size": 1,
+                "recommended_quality": "fast",
+                "note": f"Runs on {cpu_threads} CPU threads. Use Fast + ONNX models for practical turnaround.",
+            },
+        }
 
-    caps: dict[str, dict[str, Any]] = {
-        "cuda": {
-            "id": "cuda",
-            "label": "NVIDIA GPU (CUDA)",
-            "available": cuda_info["available"],
-            "name": cuda_info["name"] or "NVIDIA CUDA GPU",
-            "vram_mb": cuda_info["vram_mb"],
-            "compute_capability": cuda_info["compute_capability"],
-            "has_tensor_cores": cuda_info["has_tensor_cores"],
-            "tier": cuda_tier,
-            "supports_pytorch": True,
-            "supports_onnx": onnx_cuda,
-            "recommended_batch_size": cuda_info["recommended_batch_size"],
-            "recommended_quality": "balanced",
-            "note": cuda_note,
-        },
-        "mps": {
-            "id": "mps",
-            "label": "Apple GPU (Metal)",
-            "available": mps and sys.platform == "darwin",
-            "name": "Apple Silicon GPU",
-            "vram_mb": None,
-            "compute_capability": None,
-            "has_tensor_cores": True,
-            "tier": "mid" if ram_total_mb >= 16000 else "entry",
-            "supports_pytorch": True,
-            "supports_onnx": True,
-            "recommended_batch_size": mps_batch,
-            "recommended_quality": "balanced",
-            "note": (
-                "Metal + CoreML hardware acceleration."
-                if (mps and sys.platform == "darwin")
-                else "Requires Apple Silicon macOS."
-            ),
-        },
-        "directml": {
-            "id": "directml",
-            "label": "DirectML GPU",
-            "available": directml and sys.platform == "win32",
-            "name": "Windows DirectML GPU",
-            "vram_mb": None,
-            "compute_capability": None,
-            "has_tensor_cores": False,
-            "tier": "entry",
-            "supports_pytorch": False,
-            "supports_onnx": True,
-            "recommended_batch_size": 1,
-            "recommended_quality": "fast",
-            "note": (
-                "Accelerates ONNX models (Kim Vocal 2 / Dual-ONNX / KARA 2). PyTorch RoFormer models fall back to CPU."
-                if (directml and sys.platform == "win32")
-                else "onnxruntime-directml unavailable."
-            ),
-        },
-        "vulkan": {
-            "id": "vulkan",
-            "label": "Vulkan GPU",
-            "available": vulkan,
-            "name": "Vulkan GPU",
-            "vram_mb": None,
-            "compute_capability": None,
-            "has_tensor_cores": False,
-            "tier": "entry",
-            "supports_pytorch": True,
-            "supports_onnx": False,
-            "recommended_batch_size": 1,
-            "recommended_quality": "fast",
-            "note": "Experimental PyTorch Vulkan backend." if vulkan else "PyTorch Vulkan backend unavailable.",
-        },
-        "cpu": {
-            "id": "cpu",
-            "label": "CPU",
-            "available": True,
-            "name": f"CPU ({cpu_threads} threads)",
-            "vram_mb": None,
-            "compute_capability": None,
-            "has_tensor_cores": False,
-            "tier": "cpu",
-            "supports_pytorch": True,
-            "supports_onnx": True,
-            "recommended_batch_size": 1,
-            "recommended_quality": "fast",
-            "note": f"Runs on {cpu_threads} CPU threads. Use Fast + ONNX models for practical turnaround.",
-        },
-    }
-
-    with _lock:
         _device_caps_cache = caps
-    return copy.deepcopy(caps)
+        return copy.deepcopy(caps)
 
 
 def device_availability() -> dict[str, bool]:

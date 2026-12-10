@@ -33,7 +33,7 @@
   isolation: isolate;
 }
 
-/* Hidden by default on Now Playing; reveals when hovering near the top-left corner or via Ctrl+F */
+/* Full pill in windowed mode; morphs smoothly into a circular glass button in fullscreen mode */
 .topbar-search-zone {
   position: relative;
   flex: 0 1 24rem;
@@ -42,9 +42,9 @@
   min-height: 3.2rem;
   display: flex;
   align-items: center;
+  --search-expanded-width: 24rem;
 
-  /* Generous invisible hover hit area reaching up to the top-left corner (clear of left Sidebar sensor) */
-  &::before {
+  &:not(.is-collapsible)::before {
     content: '';
     position: absolute;
     top: calc(var(--page-edge-y, 1.4rem) * -1);
@@ -52,6 +52,24 @@
     right: -1.5rem;
     bottom: -1.5rem;
     z-index: 0;
+  }
+
+  &.is-collapsible {
+    pointer-events: none;
+
+    .topbar-search {
+      opacity: 0.72;
+      transform: none;
+      pointer-events: auto;
+      width: auto;
+      max-width: 100%;
+    }
+
+    &:hover .topbar-search,
+    &:focus-within .topbar-search,
+    &.is-active .topbar-search {
+      opacity: 1;
+    }
   }
 }
 
@@ -486,6 +504,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .topbar-search,
   .announcement-art .announcement-art-hires {
     transition: none;
   }

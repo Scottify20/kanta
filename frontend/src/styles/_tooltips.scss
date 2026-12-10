@@ -1,0 +1,24 @@
+@use './tokens';
+
+.kanta-tooltip-pane {
+  pointer-events: none;
+
+  .kanta-tooltip {
+    @include tokens.liquid-glass-panel(rgba(22, 26, 33, 0.78), 0.7rem);
+    display: block;
+    padding: 0.42rem 0.78rem;
+    font: 550 0.8rem Inter, sans-serif;
+    white-space: nowrap;
+    @include tokens.popup-enter;
+
+    &.leaving {
+      @include tokens.popup-leave;
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kanta-tooltip-pane .kanta-tooltip {
+    animation: none !important;
+  }
+}

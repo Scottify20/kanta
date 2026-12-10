@@ -1,5 +1,15 @@
-<label class="search" cdkOverlayOrigin #origin="cdkOverlayOrigin" [class.focused]="focused()">
-  <svg lucideSearch [size]="20" aria-hidden="true"></svg>
+<label
+  class="search"
+  cdkOverlayOrigin
+  #origin="cdkOverlayOrigin"
+  [class.focused]="focused()"
+  [class.is-collapsible]="collapsible()"
+  [class.is-collapsed]="!expanded()"
+  (pointerenter)="onPointerEnter()"
+  (pointerleave)="onPointerLeave()"
+  (click)="onBarClick(field)"
+>
+  <svg class="search-icon" lucideSearch [size]="20" aria-hidden="true"></svg>
   <input
     #field
     type="search"
@@ -15,11 +25,18 @@
     (keydown)="onKeydown($event)"
   />
   @if (query()) {
-    <button type="button" class="clear" aria-label="Clear search" (click)="clear(field)">
+    <button
+      #clearBtn
+      type="button"
+      class="clear"
+      aria-label="Clear search"
+      (keydown)="onClearKeydown($event)"
+      (click)="clear(field)"
+    >
       <svg lucideX [size]="16"></svg>
     </button>
-  } @else if (!focused()) {
-    <kbd class="search-shortcut" aria-hidden="true">Ctrl F</kbd>
+  } @else if (!focused() && searchShortcutLabel()) {
+    <kbd class="search-shortcut" aria-hidden="true">{{ searchShortcutLabel() }}</kbd>
   }
 </label>
 
@@ -36,137 +53,203 @@
   ]"
   [cdkConnectedOverlayPush]="true"
   [cdkConnectedOverlayViewportMargin]="14"
-  [cdkConnectedOverlayWidth]="440"
+  [cdkConnectedOverlayWidth]="'min(840px, calc(100vw - 28px))'"
 >
-  <div class="search-panel">
-    @if (rawHits().length > 0) {
-      <div class="search-results-header">
-        <div class="search-source-pills" role="group" aria-label="Filter search by source">
-          <button
-            type="button"
-            [class.active]="sourceFilter() === 'all'"
-            (click)="setSourceFilter('all', $event)"
-          >
-            All
-          </button>
-          <button
-            type="button"
-            [class.active]="sourceFilter() === 'audio'"
-            (click)="setSourceFilter('audio', $event)"
-          >
-            Audio
-          </button>
-          <button
-            type="button"
-            [class.active]="sourceFilter() === 'midi'"
-            (click)="setSourceFilter('midi', $event)"
-          >
-            MIDI
-          </button>
-        </div>
-        <span>{{ hits().length }} {{ hits().length === 1 ? 'match' : 'matches' }}</span>
-      </div>
-    }
+  <div #searchPanel class="search-panel" (keydown)="onPanelKeydown($event)">
+    <div class="search-filters-bar" role="toolbar" aria-label="Search filters">
+      <app-dropdown
+        class="search-filter-dropdown"
+        [class.is-active]="kindFilter() !== 'all'"
+        [options]="kindOptions"
+        [value]="kindFilter()"
+        placeholder="All types"
+        (valueChange)="setKindFilter($event)"
+      />
 
-    <ul class="results" role="listbox">
-      @for (hit of hits(); track hit.key; let i = $index) {
-        <li
-          role="option"
-          draggable="true"
-          [class.active]="i === activeIndex()"
-          [attr.aria-selected]="i === activeIndex()"
-          (mouseenter)="activeIndex.set(i)"
-          (click)="activate(hit)"
-          (contextmenu)="openHitMenu(hit, $event)"
-          (dragstart)="dragStart($event, hit)"
-          (dragend)="dragEnd()"
+      <app-dropdown
+        class="search-filter-dropdown"
+        [class.is-active]="sourceFilter() !== 'all'"
+        [options]="sourceOptions"
+        [value]="sourceFilter()"
+        placeholder="All sources"
+        (valueChange)="setSourceFilter($event)"
+      />
+
+      <app-dropdown
+        class="search-filter-dropdown"
+        [class.is-active]="lyricsFilter() !== 'all'"
+        [options]="lyricsOptions"
+        [value]="lyricsFilter()"
+        placeholder="All lyrics"
+        (valueChange)="setLyricsFilter($event)"
+      />
+
+      @if (languages().length > 0) {
+        <app-dropdown
+          class="search-filter-dropdown is-lang-dropdown"
+          [class.is-active]="languageFilter() !== 'all'"
+          [options]="languageOptions()"
+          [value]="languageFilter()"
+          placeholder="All languages"
+          (valueChange)="setLanguageFilter($event)"
+        />
+      }
+
+      <button
+        type="button"
+        class="search-fit-toggle"
+        [class.active]="naturalFitOnly() && !!fitSinger()"
+        [attr.aria-pressed]="naturalFitOnly() && !!fitSinger()"
+        [disabled]="!fitSinger()"
+        [appTooltip]="
+          fitSinger()
+            ? 'Show Natural key matches for ' + fitSinger()!.name
+            : 'Select a Voice fit singer in the library toolbar first'
+        "
+        (click)="toggleNaturalFit($event)"
+      >
+        <svg lucideMic [size]="14" aria-hidden="true"></svg>
+        <span>{{ fitSinger() ? 'Fit · ' + fitSinger()!.name : 'Natural fit' }}</span>
+      </button>
+
+      @if (hasActiveFilters()) {
+        <button
+          type="button"
+          class="search-reset-btn"
+          appTooltip="Reset search filters"
+          aria-label="Reset search filters"
+          (click)="resetFilters($event)"
         >
-          <span
-            class="cover"
-            [class.round]="hit.kind === 'artist'"
-            [style.background-image]="hit.coverUrl ? 'url(' + hit.coverUrl + ')' : null"
-          ></span>
+          <svg lucideRotateCcw [size]="14" aria-hidden="true"></svg>
+        </button>
+      }
+    </div>
 
-          <span class="text">
-            <span class="title-line">
-              <strong>{{ hit.title }}</strong>
-              @if (hitMidiBadge(hit); as midiTag) {
-                <span
-                  class="kind-badge"
-                  [class.is-midi]="midiTag === 'MIDI'"
-                  [class.is-hybrid]="midiTag === 'MIDI+'"
-                >
-                  {{ midiTag }}
-                </span>
-              }
-              @if (kindLabel(hit.kind); as badge) {
-                <span class="kind-badge">{{ badge }}</span>
-              }
+    <ul class="results" [class.is-refreshing]="searching() && renderedHits().length > 0" role="listbox">
+      @if (searching() && renderedHits().length === 0) {
+        @for (slot of skeletonRows; track slot) {
+          <li class="search-skeleton-row" aria-hidden="true">
+            <span class="sk-box sk-cover"></span>
+            <span class="sk-lines">
+              <span class="sk-box sk-title"></span>
+              <span class="sk-box sk-sub"></span>
             </span>
-            <small>{{ hit.subtitle }}</small>
-          </span>
+          </li>
+        }
+      } @else {
+        @for (row of renderedHits(); track row.hit.key; let i = $index) {
+          <li
+            role="option"
+            draggable="true"
+            [attr.tabindex]="i === activeIndex() ? 0 : -1"
+            [class.active]="i === activeIndex()"
+            [attr.aria-selected]="i === activeIndex()"
+            (mouseenter)="activeIndex.set(i)"
+            (focus)="activeIndex.set(i)"
+            (keydown)="onResultKeydown(row.hit, i, $event)"
+            (click)="activate(row.hit)"
+            (contextmenu)="openHitMenu(row.hit, $event)"
+            (dragstart)="dragStart($event, row.hit)"
+            (dragend)="dragEnd()"
+          >
+            <span
+              class="cover"
+              [class.round]="row.hit.kind === 'artist'"
+              [style.background-image]="row.hit.coverUrl ? 'url(' + row.hit.coverUrl + ')' : null"
+            ></span>
 
-          <span class="hit-actions">
-            @if (hitPlayable(hit)) {
+            <span class="text">
+              <span class="title-line">
+                <strong>
+                  @for (part of row.titleParts; track $index) {
+                    @if (part.match) {<mark class="search-hit-mark">{{ part.text }}</mark>} @else {{{ part.text }}}
+                  }
+                </strong>
+                @for (chip of row.chips; track chip.id) {
+                  <span [class]="'kanta-chip is-sm tone-' + chip.tone" [appTooltip]="chip.tooltip">
+                    {{ chip.label }}
+                  </span>
+                }
+                @if (row.kindBadge; as badge) {
+                  <span class="kind-badge">{{ badge }}</span>
+                }
+              </span>
+              <small>
+                @for (part of row.subtitleParts; track $index) {
+                  @if (part.match) {<mark class="search-hit-mark is-sub">{{ part.text }}</mark>} @else {{{ part.text }}}
+                }
+              </small>
+            </span>
+
+            <span class="hit-actions">
+              @if (row.playable) {
+                <button
+                  type="button"
+                  class="hit-action-btn"
+                  [attr.tabindex]="i === activeIndex() ? 0 : -1"
+                  aria-label="Play next"
+                  appTooltip="Play next (Alt+↵)"
+                  (click)="quickAction(row.hit, 'play-next', $event)"
+                >
+                  <svg lucideSkipForward [size]="16"></svg>
+                </button>
+                <button
+                  type="button"
+                  class="hit-action-btn"
+                  [attr.tabindex]="i === activeIndex() ? 0 : -1"
+                  aria-label="Add to queue"
+                  appTooltip="Add to queue (Shift+↵)"
+                  (click)="quickAction(row.hit, 'queue', $event)"
+                >
+                  <svg lucideListPlus [size]="17"></svg>
+                </button>
+              }
               <button
                 type="button"
                 class="hit-action-btn"
-                aria-label="Play next"
-                appTooltip="Play next"
-                (click)="quickAction(hit, 'play-next', $event)"
+                [attr.tabindex]="i === activeIndex() ? 0 : -1"
+                aria-label="More options"
+                appTooltip="More options"
+                (click)="openHitMenu(row.hit, $event)"
               >
-                <svg lucideSkipForward [size]="16"></svg>
+                <svg lucideMoreHorizontal [size]="17"></svg>
               </button>
-              <button
-                type="button"
-                class="hit-action-btn"
-                aria-label="Add to queue"
-                appTooltip="Add to queue"
-                (click)="quickAction(hit, 'queue', $event)"
-              >
-                <svg lucideListPlus [size]="17"></svg>
-              </button>
-            }
-            <button
-              type="button"
-              class="hit-action-btn"
-              aria-label="More options"
-              appTooltip="More options"
-              (click)="openHitMenu(hit, $event)"
-            >
-              <svg lucideMoreHorizontal [size]="17"></svg>
-            </button>
-          </span>
-        </li>
-      } @empty {
-        <li class="empty">
-          <strong>
-            @if (sourceFilter() !== 'all' && rawHits().length > 0) {
-              No {{ sourceFilter() === 'midi' ? 'MIDI' : 'studio audio' }} matches for “{{ query() }}”
-            } @else {
-              No matches for “{{ query() }}”
-            }
-          </strong>
-          <small>
-            @if (sourceFilter() !== 'all' && rawHits().length > 0) {
-              Switch the filter above to All to view other versions.
-            } @else {
-              Try a different song title, artist, or album.
-            }
-          </small>
-        </li>
+            </span>
+          </li>
+        } @empty {
+          <li class="empty">
+            <strong>No matches for “{{ query() }}”</strong>
+            <small>
+              @if (hasActiveFilters()) {
+                Try clearing one of the active search filters above.
+              } @else {
+                Try a different song title, artist, album, or karaoke song number.
+              }
+            </small>
+          </li>
+        }
       }
     </ul>
 
-    @if (hits().length > 0) {
-      <div class="search-footer" aria-hidden="true">
-        <span class="footer-hints">
+    <div class="search-footer">
+      <span class="footer-hints" aria-hidden="true">
+        @if (hits().length > 0) {
           <span><kbd>↑↓</kbd> Navigate</span>
-          <span><kbd>↵</kbd> Open</span>
-        </span>
-        <span><kbd>Esc</kbd> Close</span>
-      </div>
-    }
+          <span><kbd>↵</kbd> Play / Open</span>
+          <span><kbd>Shift ↵</kbd> Queue</span>
+          <span><kbd>Esc</kbd> Close</span>
+        } @else {
+          <span><kbd>Esc</kbd> Close</span>
+        }
+      </span>
+      <span class="search-match-count">
+        @if (searching()) {
+          Searching…
+        } @else {
+          {{ hits().length }} {{ hits().length === 1 ? 'match' : 'matches' }}
+        }
+      </span>
+    </div>
   </div>
 </ng-template>
 

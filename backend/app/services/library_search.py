@@ -22,10 +22,33 @@ def run_fts_search(
     query: str,
     limit: int,
     base_url: str,
+    *,
+    kind: str = "all",
+    source_filter: str = "all",
+    word_sync_only: bool = False,
+    duets_only: bool = False,
+    natural_fit_only: bool = False,
+    language: str = "",
+    singer_min_hz: Optional[float] = None,
+    singer_max_hz: Optional[float] = None,
+    singer_tessitura_max_hz: Optional[float] = None,
 ) -> dict[str, list]:
-    """Query SQLite FTS5 across songs, albums, and artists and absolutize media URLs."""
+    """Query SQLite FTS5 across songs, albums, and artists with server-side filters and absolutized URLs."""
     base = base_url.rstrip("/")
-    raw = library_db.search_fts(available_roots, query, limit)
+    raw = library_db.search_fts(
+        available_roots,
+        query,
+        limit,
+        kind=kind,
+        source_filter=source_filter,
+        word_sync_only=word_sync_only,
+        duets_only=duets_only,
+        natural_fit_only=natural_fit_only,
+        language=language,
+        singer_min_hz=singer_min_hz,
+        singer_max_hz=singer_max_hz,
+        singer_tessitura_max_hz=singer_tessitura_max_hz,
+    )
 
     def _with_cover(entry: dict[str, Any]) -> dict[str, Any]:
         return {**entry, "cover_url": base + entry["cover_url"] if entry.get("cover_url") else None}

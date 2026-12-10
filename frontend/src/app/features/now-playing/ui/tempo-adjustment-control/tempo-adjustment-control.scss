@@ -1,0 +1,148 @@
+@use '../player-controls' as controls;
+
+:host {
+  display: inline-flex;
+}
+
+.tempo-trigger {
+  @include controls.dock-icon-button(2.95rem);
+  overflow: hidden;
+  font-size: 0.72rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.03em;
+}
+
+.trigger-value {
+  display: inline-grid;
+  place-items: center;
+  will-change: transform, opacity;
+}
+
+.tempo-adjustment-popover {
+  @include controls.popover-shell(20.5rem);
+  gap: 0.95rem;
+}
+
+.popover-header,
+.tempo-slider-label,
+.tempo-slider-ends {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.popover-header {
+  strong {
+    @include controls.popover-section-title;
+  }
+
+  span {
+    overflow: hidden;
+    color: rgba(255, 255, 255, 0.58);
+    font-size: 0.78rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+.tempo-controls {
+  display: grid;
+  gap: 0.95rem;
+  transition: opacity 200ms ease;
+
+  &.disabled {
+    opacity: 0.44;
+  }
+}
+
+.tempo-quick-steps {
+  @include controls.segmented-control(5);
+}
+
+.slider-group {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.tempo-slider-label {
+  color: rgba(255, 255, 255, 0.84);
+  font-size: 0.82rem;
+  font-weight: 550;
+
+  output {
+    color: rgba(255, 255, 255, 0.92);
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.tempo-range-wrap {
+  position: relative;
+  padding-block: 0.1rem;
+
+  input {
+    @include controls.slider;
+    display: block;
+  }
+}
+
+.tempo-center-detent {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 1.5px;
+  height: 0.55rem;
+  background: rgba(255, 255, 255, 0.55);
+  pointer-events: none;
+  transform: translate(-50%, -50%);
+}
+
+.tempo-slider-ends {
+  color: rgba(255, 255, 255, 0.46);
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+
+  span:nth-child(2) {
+    color: rgba(255, 255, 255, 0.74);
+    font-weight: 600;
+  }
+}
+
+.tempo-results {
+  display: grid;
+  gap: 0.65rem;
+  padding-top: 0.85rem;
+  border-top: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.tempo-result {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin: 0;
+  padding: 0.55rem 0.8rem;
+  border-radius: 0.75rem;
+  background: rgba(255, 255, 255, 0.055);
+  color: rgba(255, 255, 255, 0.56);
+  font-size: 0.8rem;
+
+  strong {
+    color: rgba(255, 255, 255, 0.94);
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.tempo-note {
+  margin: 0;
+  color: rgba(255, 255, 255, 0.6);
+  font-size: 0.76rem;
+  line-height: 1.45;
+}
+
+.reset-btn {
+  @include controls.reset-pill-button;
+}

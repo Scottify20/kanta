@@ -35,8 +35,10 @@
       <button
         type="button"
         class="octave-btn"
+        role="radio"
         data-keep-open
         [class.selected]="currentOctave() === oct"
+        [attr.aria-checked]="currentOctave() === oct"
         (click)="setOctave(oct)"
       >
         {{ oct }}
@@ -49,9 +51,11 @@
       <button
         type="button"
         class="pitch-btn"
+        role="radio"
         data-keep-open
         [class.accidental]="pitch.includes('#')"
         [class.selected]="currentPitch() === pitch"
+        [attr.aria-checked]="currentPitch() === pitch"
         (click)="setPitch(pitch)"
       >
         {{ pitch }}

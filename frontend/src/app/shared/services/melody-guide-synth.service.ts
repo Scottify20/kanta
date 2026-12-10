@@ -1,9 +1,10 @@
 import { Injectable, computed, effect, inject, signal, untracked } from '@angular/core';
 
+import { API_URL } from '../../app.config';
 import { AudioPlayerService, PlaybackSourceMode } from './audio-player.service';
 import { MicPitchService } from './mic-pitch.service';
 import {
-  GUIDE_SOUNDFONT_INSTRUMENTS,
+  MIDI_GUIDE_PROGRAM_OPTIONS,
   MidiKaraokePlayerService,
 } from './midi-karaoke-player.service';
 import type { MelodyGuide, MelodyGuideNote, SongManifest } from './songs.service';
@@ -16,6 +17,7 @@ const MELODY_PROGRAM_KEY = 'kanta.melodyGuide.sfProgram';
 const MELODY_RESUME_DELAY_KEY = 'kanta.melodyGuide.autoResumeDelaySec';
 const MELODY_DUCK_FLOOR_KEY = 'kanta.melodyGuide.autoDuckFloor';
 
+const DEFAULT_AUTO_GUIDE_PROGRAM = 4; // Electric Piano fallback when MIDI program is unspecified
 const SCHEDULER_INTERVAL_MS = 16;
 const SEEK_JUMP_THRESHOLD_S = 0.22;
 const MAX_CACHED_GUIDES = 8;
@@ -66,13 +68,14 @@ function readStoredMode(initialVolume: number): MelodyGuideMode {
   return initialVolume > 0.005 ? 'manual' : 'off';
 }
 
-function readStoredProgram(): number {
+function readStoredProgram(): number | null {
   const raw = storage.get(MELODY_PROGRAM_KEY);
-  const parsed = raw ? Number.parseInt(raw, 10) : Number.NaN;
-  if (Number.isFinite(parsed) && GUIDE_SOUNDFONT_INSTRUMENTS.some((i) => i.program === parsed)) {
+  if (!raw || raw === 'auto') return null;
+  const parsed = Number.parseInt(raw, 10);
+  if (Number.isFinite(parsed) && MIDI_GUIDE_PROGRAM_OPTIONS.some((i) => i.program === parsed)) {
     return parsed;
   }
-  return 4; // Electric Piano default
+  return null;
 }
 
 function buildPreparedNotes(guide: MelodyGuide | null): PreparedNote[] {
@@ -101,7 +104,7 @@ export class MelodyGuideSynthService {
 
   private readonly initialVolume = readStoredNumber(MELODY_VOLUME_KEY, 0, 0, 1);
 
-  readonly instruments = GUIDE_SOUNDFONT_INSTRUMENTS;
+  readonly instruments = MIDI_GUIDE_PROGRAM_OPTIONS;
   readonly guide = signal<MelodyGuide | null>(null);
   readonly hasGuide = signal(false);
   readonly canSynthesize = computed(
@@ -123,7 +126,24 @@ export class MelodyGuideSynthService {
   readonly duckGainFactor = signal(1);
 
   readonly volume = signal(this.initialVolume);
-  readonly program = signal(readStoredProgram());
+  /** `null` = Auto (MIDI), otherwise a manual General MIDI program override (0..127). */
+  readonly program = signal<number | null>(readStoredProgram());
+
+  /** Effective GM program sent to SpessaSynth (resolves Auto to the song's MIDI melody program or E-Piano). */
+  readonly resolvedProgram = computed(() => {
+    const override = this.program();
+    if (override !== null) return override;
+    const fromGuide = this.guide()?.midi_program;
+    if (
+      typeof fromGuide === 'number' &&
+      Number.isFinite(fromGuide) &&
+      fromGuide >= 0 &&
+      fromGuide <= 127
+    ) {
+      return Math.trunc(fromGuide);
+    }
+    return DEFAULT_AUTO_GUIDE_PROGRAM;
+  });
 
   /** Effective audible guide volume incorporating smooth Auto ducking envelope. */
   readonly effectiveVolume = computed(() => {
@@ -134,8 +154,8 @@ export class MelodyGuideSynthService {
 
   readonly activeInstrumentLabel = computed(
     () =>
-      GUIDE_SOUNDFONT_INSTRUMENTS.find((item) => item.program === this.program())?.label ??
-      'E-Piano',
+      MIDI_GUIDE_PROGRAM_OPTIONS.find((item) => item.program === this.program())?.label ??
+      'Auto (MIDI)',
   );
 
   private readonly suspended = signal(false);
@@ -168,7 +188,17 @@ export class MelodyGuideSynthService {
       });
     });
 
-    // 2. Auto ducking state machine: fast duck on singing, required silence hold before gentle fade-in.
+    // 2. Sync resolved guide program whenever override or loaded song guide changes.
+    effect(() => {
+      const prog = this.resolvedProgram();
+      untracked(() => {
+        if (this.synthReady) {
+          this.midiPlayer.setGuideProgram(prog);
+        }
+      });
+    });
+
+    // 3. Auto ducking state machine: fast duck on singing, required silence hold before gentle fade-in.
     effect(() => {
       const curMode = this.mode();
       const micOn = this.micPitch.active();
@@ -188,7 +218,6 @@ export class MelodyGuideSynthService {
           this.isDuckedBySinger.set(true);
           this.rampDuckFactorTo(floor, DUCK_ATTACK_MS);
         } else if (this.isDuckedBySinger()) {
-          // Singer paused: keep guide softly ducked until full silence hold delay elapses.
           this.rampDuckFactorTo(floor, 80);
           if (this.resumeHoldTimer === null) {
             const delayMs = Math.round(this.autoResumeDelaySec() * 1000);
@@ -204,7 +233,7 @@ export class MelodyGuideSynthService {
       });
     });
 
-    // 3. Keep Studio SoundFont Guide running & clock-synced whenever armed (stays warm while ducked).
+    // 4. Keep Studio SoundFont Guide running & clock-synced whenever armed (stays warm while ducked).
     effect(() => {
       const playing = this.audioPlayer.isPlaying();
       const canSynth = this.canSynthesize();
@@ -221,7 +250,7 @@ export class MelodyGuideSynthService {
       });
     });
 
-    // 4. Auto-start mic when playback starts in persisted Auto mode; release mic only if Live Monitor is off.
+    // 5. Auto-start mic when playback starts in persisted Auto mode; release mic only if Live Monitor is off.
     effect(() => {
       const curMode = this.mode();
       const playing = this.audioPlayer.isPlaying();
@@ -245,7 +274,7 @@ export class MelodyGuideSynthService {
       });
     });
 
-    // 5. Click-free Key/Tempo response without tearing down SoundFont.
+    // 6. Click-free Key/Tempo response without tearing down SoundFont.
     effect(() => {
       this.audioPlayer.effectiveSemitones();
       this.audioPlayer.tempo();
@@ -344,26 +373,33 @@ export class MelodyGuideSynthService {
     }
   }
 
-  setProgram(program: number): void {
-    const next = Math.max(0, Math.min(127, Math.trunc(program)));
+  setProgram(program: number | null): void {
+    const next =
+      typeof program === 'number' && Number.isFinite(program) && program >= 0 && program <= 127
+        ? Math.trunc(program)
+        : null;
     this.program.set(next);
-    storage.set(MELODY_PROGRAM_KEY, String(next));
-    this.midiPlayer.setGuideProgram(next);
+    storage.set(MELODY_PROGRAM_KEY, next === null ? 'auto' : String(next));
+    this.midiPlayer.setGuideProgram(this.resolvedProgram());
   }
 
   async loadForSong(
     song: Pick<
       SongManifest,
-      'melody_url' | 'melody_midi_url' | 'has_melody_guide' | 'has_midi_karaoke'
+      'artist' | 'album' | 'title' | 'melody_url' | 'melody_midi_url' | 'has_melody_guide' | 'has_midi_karaoke'
     > | null,
     mode: PlaybackSourceMode = 'audio',
   ): Promise<void> {
-    const url =
-      mode === 'midi'
-        ? (song?.melody_midi_url ?? song?.melody_url ?? null)
-        : song?.has_melody_guide
-          ? (song.melody_url ?? null)
-          : null;
+    let url: string | null = null;
+    if (mode === 'midi') {
+      url = song?.melody_midi_url ?? song?.melody_url ?? null;
+    } else if (song?.has_melody_guide) {
+      // Use the FastAPI endpoint so the backend resolves and caches `midi_program` from the attached MIDI file.
+      url =
+        song.artist && song.album && song.title
+          ? `${API_URL}/api/songs/${encodeURIComponent(song.artist)}/${encodeURIComponent(song.album)}/${encodeURIComponent(song.title)}/melody`
+          : (song.melody_url ?? null);
+    }
 
     if (!url) {
       this.resetActiveGuide();
@@ -384,7 +420,7 @@ export class MelodyGuideSynthService {
     const seq = ++this.fetchSeq;
     this.loading.set(true);
     try {
-      const res = await fetch(url);
+      const res = await fetch(url, { cache: 'no-cache' });
       if (seq !== this.fetchSeq) return;
       if (!res.ok) {
         this.resetActiveGuide();
@@ -454,7 +490,6 @@ export class MelodyGuideSynthService {
     const startPerf = performance.now();
     const step = (): void => {
       const t = Math.max(0, Math.min(1, (performance.now() - startPerf) / durationMs));
-      // Smooth ease-out curve so fade-out feels snappy and fade-in feels natural.
       const eased = 1 - (1 - t) * (1 - t);
       this.duckGainFactor.set(startVal + (target - startVal) * eased);
       if (t < 1) {
@@ -494,7 +529,7 @@ export class MelodyGuideSynthService {
     const ok = await this.midiPlayer.prepareGuideSynth(
       bus.context,
       bus.input,
-      this.program(),
+      this.resolvedProgram(),
       this.effectiveVolume(),
     );
     if (

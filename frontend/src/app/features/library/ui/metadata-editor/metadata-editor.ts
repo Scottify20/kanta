@@ -18,23 +18,31 @@ import {
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import {
+  LucideArrowLeftRight,
   LucideBan,
   LucideCheck,
   LucideChevronDown,
   LucideDownload,
   LucideFileText,
+  LucideHeadphones,
   LucideImage,
   LucideInfo,
   LucideLayers,
   LucideMic,
   LucideMusic,
+  LucidePause,
+  LucidePlay,
   LucideRefreshCw,
   LucideRotateCcw,
+  LucideSearch,
   LucideSlidersHorizontal,
   LucideSparkles,
+  LucideSquare,
   LucideTag,
   LucideTrash2,
   LucideUpload,
+  LucideVolume2,
+  LucideVolumeX,
   LucideX,
 } from '@lucide/angular';
 import { firstValueFrom } from 'rxjs';
@@ -44,32 +52,66 @@ import { ModalShell } from '../../../../shared/components/modal-shell/modal-shel
 import { Tooltip } from '../../../../shared/directives/tooltip';
 import { AudioPlayerService } from '../../../../shared/services/audio-player.service';
 import { LayoutService } from '../../../../shared/services/layout.service';
-import { songCover } from '../../../../shared/services/library.service';
+import {
+  LibraryService,
+  SongRef,
+  songCover,
+  songKey,
+} from '../../../../shared/services/library.service';
 import { MelodyGuideSynthService } from '../../../../shared/services/melody-guide-synth.service';
+import { MidiKaraokePlayerService } from '../../../../shared/services/midi-karaoke-player.service';
 import {
   MelodyGuide,
+  MetadataSearchCandidate,
   MidiMelodyLayer,
   MidiTrackCandidate,
   SongManifest,
   SongMetadataUpdate,
   SongsService,
+  StudioMatchHint,
   hasKaraokeStems,
   hasVocalRange,
   hasVocalStem,
   resolveMidiBandKeyCompensation,
   resolveSongMidiMelodyChannels,
+  resolveSongMidiMutedChannels,
   songAlbum,
   songArtist,
   songTitle,
 } from '../../../../shared/services/songs.service';
 import { ToastService } from '../../../../shared/services/toast.service';
 import { sizedImageUrl } from '../../../../shared/util/image-url';
+import { ArtistPhotoPanel } from './artist-photo-panel';
 import { CoverDropZone } from './cover-drop-zone';
 import { LyricsFilesPanel } from './lyrics-files-panel';
 import { ProcessingInfoPanel } from './processing-info-panel';
 import { ReplaygainPanel } from './replaygain-panel';
+import { SongEditorTasksService } from './song-editor-tasks.service';
 
 export type EditorTabId = 'details' | 'cover' | 'lyrics' | 'audio' | 'info';
+export type LookupSourceId = 'itunes' | 'deezer' | 'musicbrainz';
+export type LookupFieldId =
+  | 'title'
+  | 'artist'
+  | 'album'
+  | 'album_artist'
+  | 'genre'
+  | 'year'
+  | 'track_number'
+  | 'disc_number'
+  | 'cover';
+
+export type BatchFieldKey =
+  | 'artist'
+  | 'album'
+  | 'album_artist'
+  | 'genre'
+  | 'language'
+  | 'year'
+  | 'composer'
+  | 'comment'
+  | 'musical_key'
+  | 'bpm';
 
 export interface MetadataDraft {
   title: string;
@@ -78,6 +120,7 @@ export interface MetadataDraft {
   album_artist: string;
   year: string;
   genre: string;
+  language: string;
   track_number: number | null;
   disc_number: number | null;
   comment: string;
@@ -90,10 +133,16 @@ export interface MetadataDraft {
   replaygain_album_peak: string;
 }
 
+export interface BatchFieldState {
+  value: string;
+  mixed: boolean;
+  touched: boolean;
+  clear: boolean;
+}
+
 interface EditorTabDef {
   id: EditorTabId;
   label: string;
-  accent: string;
 }
 
 interface MusicalKeyOption {
@@ -117,15 +166,61 @@ interface MidiTracksResponse {
   selected_tracks?: number[];
   selected_channels?: number[];
   selected_layers?: MidiMelodyLayer[];
+  muted_channels?: number[];
   candidates: MidiTrackCandidate[];
 }
 
+let pendingInitialTab: EditorTabId | null = null;
+
+/** Requests a one-shot initial tab for the next Single-Song Metadata Editor open (e.g. 'cover'). */
+export function requestEditorInitialTab(tab: EditorTabId): void {
+  pendingInitialTab = tab;
+}
+
+function consumeEditorInitialTab(): EditorTabId | null {
+  const next = pendingInitialTab;
+  pendingInitialTab = null;
+  return next;
+}
+
 const EDITOR_TABS: readonly EditorTabDef[] = [
-  { id: 'details', label: 'Details', accent: '#79cfe0' },
-  { id: 'cover', label: 'Cover', accent: '#e5a0c1' },
-  { id: 'lyrics', label: 'Lyrics', accent: '#b9ace6' },
-  { id: 'audio', label: 'Audio', accent: '#e5c46a' },
-  { id: 'info', label: 'Info', accent: '#79cfa9' },
+  { id: 'details', label: 'Details' },
+  { id: 'cover', label: 'Artwork' },
+  { id: 'lyrics', label: 'Lyrics' },
+  { id: 'audio', label: 'Audio' },
+  { id: 'info', label: 'Info' },
+];
+
+const LOOKUP_SOURCES: readonly { id: LookupSourceId; label: string }[] = [
+  { id: 'itunes', label: 'iTunes' },
+  { id: 'deezer', label: 'Deezer' },
+  { id: 'musicbrainz', label: 'MusicBrainz' },
+];
+
+const LOOKUP_FIELD_LABELS: readonly { id: LookupFieldId; label: string }[] = [
+  { id: 'title', label: 'Title' },
+  { id: 'artist', label: 'Artist' },
+  { id: 'album', label: 'Album' },
+  { id: 'album_artist', label: 'Album artist' },
+  { id: 'genre', label: 'Genre' },
+  { id: 'year', label: 'Year' },
+  { id: 'track_number', label: 'Track #' },
+  { id: 'disc_number', label: 'Disc #' },
+  { id: 'cover', label: 'Cover art' },
+];
+
+const COMMON_LANGUAGES: readonly string[] = [
+  'English',
+  'Tagalog',
+  'Taglish',
+  'Cebuano',
+  'Ilocano',
+  'Kapampangan',
+  'Hiligaynon',
+  'Japanese',
+  'Korean',
+  'Spanish',
+  'Chinese',
 ];
 
 const MUSICAL_KEY_OPTIONS: readonly MusicalKeyOption[] = [
@@ -178,6 +273,19 @@ const LAYER_ROLE_LABELS: Record<string, string> = {
   manual_layer: 'Layer',
 };
 
+const BATCH_KEYS: readonly BatchFieldKey[] = [
+  'artist',
+  'album',
+  'album_artist',
+  'genre',
+  'language',
+  'year',
+  'composer',
+  'comment',
+  'musical_key',
+  'bpm',
+];
+
 function trackKey(track: number, channel: number): string {
   return `${track}:${channel}`;
 }
@@ -205,6 +313,7 @@ function draftFromManifest(song: SongManifest): MetadataDraft {
     album_artist: song.album_artist ?? '',
     year: song.year == null ? '' : String(song.year),
     genre: song.genre ?? '',
+    language: song.language ?? '',
     track_number: typeof song.track_number === 'number' ? song.track_number : null,
     disc_number: typeof song.disc_number === 'number' ? song.disc_number : null,
     comment: song.comment ?? '',
@@ -220,6 +329,47 @@ function draftFromManifest(song: SongManifest): MetadataDraft {
     replaygain_album_peak:
       song.replaygain_album_peak == null ? '' : String(song.replaygain_album_peak),
   };
+}
+
+function buildBatchFields(songs: readonly SongManifest[]): Record<BatchFieldKey, BatchFieldState> {
+  const readVal = (s: SongManifest, key: BatchFieldKey): string => {
+    switch (key) {
+      case 'artist':
+        return songArtist(s);
+      case 'album':
+        return songAlbum(s);
+      case 'album_artist':
+        return s.album_artist ?? '';
+      case 'genre':
+        return s.genre ?? '';
+      case 'language':
+        return s.language ?? '';
+      case 'year':
+        return s.year == null ? '' : String(s.year);
+      case 'composer':
+        return s.composer ?? '';
+      case 'comment':
+        return s.comment ?? '';
+      case 'musical_key':
+        return s.musical_key ?? '';
+      case 'bpm':
+        return typeof s.bpm === 'number' ? String(Math.round(s.bpm * 10) / 10) : '';
+    }
+  };
+
+  const result = {} as Record<BatchFieldKey, BatchFieldState>;
+  for (const key of BATCH_KEYS) {
+    const vals = songs.map((s) => readVal(s, key));
+    const first = vals[0] ?? '';
+    const allSame = vals.every((v) => v === first);
+    result[key] = {
+      value: allSame ? first : '',
+      mixed: !allSame,
+      touched: false,
+      clear: false,
+    };
+  }
+  return result;
 }
 
 function parseOptionalInt(raw: string | number | null): number | null {
@@ -260,16 +410,32 @@ function extractSavedTrackKeys(
   if (candList.length && savedChannels.length) {
     const cSet = new Set(savedChannels);
     for (const cand of candList) {
-      if (cSet.has(cand.channel)) keys.add(trackKey(cand.track, cand.channel));
+      if (!cand.is_percussion && cand.channel !== 9 && cSet.has(cand.channel)) {
+        keys.add(trackKey(cand.track, cand.channel));
+      }
     }
     if (keys.size) return Array.from(keys);
   }
   const trk = info?.selected_track ?? manifest?.midi_melody_track;
   const ch = info?.selected_channel ?? manifest?.midi_melody_channel;
-  if (typeof trk === 'number' && typeof ch === 'number') {
+  if (typeof trk === 'number' && typeof ch === 'number' && ch !== 9) {
     keys.add(trackKey(trk, ch));
   }
   return Array.from(keys);
+}
+
+function extractSavedMuted(
+  info: MidiTracksResponse | null,
+  manifest: SongManifest | null,
+): number[] {
+  const raw = info?.muted_channels ?? manifest?.midi_muted_channels ?? [];
+  const valid = new Set<number>();
+  for (const ch of raw) {
+    if (typeof ch === 'number' && Number.isInteger(ch) && ch >= 0 && ch <= 15) {
+      valid.add(ch);
+    }
+  }
+  return Array.from(valid).sort((a, b) => a - b);
 }
 
 @Component({
@@ -280,42 +446,57 @@ function extractSavedTrackKeys(
     InfoTip,
     ModalShell,
     Tooltip,
+    ArtistPhotoPanel,
     CoverDropZone,
     LyricsFilesPanel,
     ReplaygainPanel,
     ProcessingInfoPanel,
+    LucideArrowLeftRight,
     LucideBan,
     LucideCheck,
     LucideChevronDown,
     LucideDownload,
     LucideFileText,
+    LucideHeadphones,
     LucideImage,
     LucideInfo,
     LucideLayers,
     LucideMic,
     LucideMusic,
+    LucidePause,
+    LucidePlay,
     LucideRefreshCw,
     LucideRotateCcw,
+    LucideSearch,
     LucideSlidersHorizontal,
     LucideSparkles,
+    LucideSquare,
     LucideTag,
     LucideTrash2,
     LucideUpload,
+    LucideVolume2,
+    LucideVolumeX,
     LucideX,
   ],
   templateUrl: './metadata-editor.html',
   styleUrl: './metadata-editor.scss',
 })
 export class MetadataEditor {
-  readonly song = input.required<SongManifest>();
+  readonly songs = input<SongManifest[]>([]);
+  readonly song = input<SongManifest | null>(null);
   readonly closed = output<void>();
   readonly saved = output<SongManifest>();
+  readonly batchSaved = output<{ pairs: { previous: SongRef; updated: SongManifest }[] }>();
+  readonly promoted = output<{ removed: SongRef; studio: SongManifest }>();
 
   private readonly songsService = inject(SongsService);
+  private readonly library = inject(LibraryService);
   private readonly audioPlayer = inject(AudioPlayerService);
   private readonly melodySynth = inject(MelodyGuideSynthService);
+  private readonly midiPlayer = inject(MidiKaraokePlayerService);
   private readonly layout = inject(LayoutService);
   private readonly toast = inject(ToastService);
+  private readonly tasks = inject(SongEditorTasksService);
   private readonly ngZone = inject(NgZone);
   private readonly destroyRef = inject(DestroyRef);
 
@@ -324,27 +505,101 @@ export class MetadataEditor {
   private readonly scrollHost = viewChild<ElementRef<HTMLElement>>('scrollHost');
 
   readonly tabs = EDITOR_TABS;
+  readonly lookupSources = LOOKUP_SOURCES;
+  readonly lookupFieldLabels = LOOKUP_FIELD_LABELS;
   readonly musicalKeyOptions = MUSICAL_KEY_OPTIONS;
 
-  readonly activeTab = signal<EditorTabId>('details');
-  readonly activeTabMeta = computed(
-    () => this.tabs.find((t) => t.id === this.activeTab()) ?? this.tabs[0],
-  );
+  readonly targetSongs = computed<SongManifest[]>(() => {
+    const list = this.songs();
+    if (list.length > 0) return list;
+    const single = this.song();
+    return single ? [single] : [];
+  });
+  readonly isBatchMode = computed(() => this.targetSongs().length > 1);
 
+  readonly languageSuggestions = computed<string[]>(() => {
+    const catalog = this.library.catalogLanguages().map((c) => c.language);
+    return Array.from(new Set([...catalog, ...COMMON_LANGUAGES]));
+  });
+
+  readonly activeTab = signal<EditorTabId>(
+    this.tasks.consumeInitialTab() ?? consumeEditorInitialTab() ?? 'details',
+  );
   readonly indicator = signal<IndicatorRect>({ x: 0, width: 0, ready: false });
   readonly indicatorAnimated = signal(false);
   readonly indicatorTransform = computed(() => `translate3d(${this.indicator().x}px, 0, 0)`);
   readonly headerStuck = signal(false);
   readonly footerStuck = signal(false);
 
+  // Single-song manifest & MIDI state
   readonly manifest = signal<SongManifest | null>(null);
   readonly melodyGuideInfo = signal<MelodyGuide | null>(null);
   readonly midiTracksInfo = signal<MidiTracksResponse | null>(null);
   readonly selectedMidiTrackKeys = signal<string[]>([]);
+  readonly selectedMutedChannels = signal<number[]>([]);
   readonly loadingMidiTracks = signal(false);
-  readonly selectingMidiTrack = signal(false);
-  readonly detachingMidi = signal(false);
   readonly confirmDetachMidi = signal(false);
+
+  // Seekable multi-layer MIDI preview state (Solo is audition-only; Mute persists to playback!)
+  readonly previewSoloChannel = signal<number | null>(null);
+  readonly previewActive = computed(() => this.midiPlayer.layerPreviewActive());
+  readonly previewPlaying = computed(
+    () => this.midiPlayer.layerPreviewActive() && this.midiPlayer.isPlaying(),
+  );
+  readonly previewCurrentTime = computed(() =>
+    this.midiPlayer.layerPreviewActive() ? this.midiPlayer.currentTime() : 0,
+  );
+  readonly previewDuration = computed(() => {
+    if (this.midiPlayer.layerPreviewActive() && this.midiPlayer.duration() > 0) {
+      return this.midiPlayer.duration();
+    }
+    return this.manifest()?.midi_duration_seconds ?? this.manifest()?.duration_seconds ?? 0;
+  });
+  readonly previewProgressPct = computed(() => {
+    const dur = this.previewDuration();
+    return dur > 0 ? Math.min(100, Math.max(0, (this.previewCurrentTime() / dur) * 100)) : 0;
+  });
+
+  // Sub-panel live busy states (for non-cancelling tab dots)
+  readonly coverBusy = signal(false);
+  readonly artistPhotoBusy = signal(false);
+  readonly lyricsBusy = signal(false);
+
+  // Online metadata search state (Details tab)
+  readonly lookupOpen = signal(false);
+  readonly lookupArtist = signal('');
+  readonly lookupTitle = signal('');
+  readonly lookupAlbum = signal('');
+  readonly lookupEnabledSources = signal<Record<LookupSourceId, boolean>>({
+    itunes: true,
+    deezer: true,
+    musicbrainz: true,
+  });
+  readonly searchingMetadata = signal(false);
+  readonly metadataSearched = signal(false);
+  readonly metadataCandidates = signal<MetadataSearchCandidate[]>([]);
+  readonly selectedCandidate = signal<MetadataSearchCandidate | null>(null);
+  readonly selectedLookupFields = signal<Record<LookupFieldId, boolean>>({
+    title: true,
+    artist: true,
+    album: true,
+    album_artist: true,
+    genre: true,
+    year: true,
+    track_number: true,
+    disc_number: true,
+    cover: true,
+  });
+  readonly lookupError = signal('');
+
+  // Reactive MIDI -> Studio match hint state
+  readonly studioMatchHint = signal<StudioMatchHint | null>(null);
+  readonly checkingStudioMatch = signal(false);
+
+  // Batch multi-song editor state & streaming progress (persisted across close via SongEditorTasksService)
+  readonly batchFields = signal<Record<BatchFieldKey, BatchFieldState>>(buildBatchFields([]));
+  readonly batchShowTrackList = signal(false);
+  readonly batchProgress = computed(() => this.tasks.batchEditState().progress);
 
   readonly baseline = signal<MetadataDraft>(
     draftFromManifest({
@@ -362,13 +617,47 @@ export class MetadataEditor {
   readonly leaving = signal(false);
   readonly confirmClose = signal(false);
   readonly keyPickerOpen = signal(false);
-  readonly saving = signal(false);
-  readonly analyzingVocalRange = signal(false);
-  readonly splittingKaraokeStems = signal(false);
-  readonly analyzingMusicalKey = signal(false);
-  readonly analyzingBpm = signal(false);
-  readonly uploadingMelody = signal(false);
-  readonly deletingMelody = signal(false);
+  private readonly savingSingle = signal(false);
+  readonly saving = computed(() =>
+    this.isBatchMode() ? this.tasks.batchEditState().running : this.savingSingle(),
+  );
+
+  // Root-backed task states so progress survives closing & reopening the Metadata Editor
+  readonly analyzingVocalRange = computed(() =>
+    this.tasks.isTaskRunning(this.manifest(), 'vocal-range'),
+  );
+  readonly splittingKaraokeStems = computed(() =>
+    this.tasks.isTaskRunning(this.manifest(), 'karaoke-split'),
+  );
+  readonly swappingVocals = computed(() =>
+    this.tasks.isTaskRunning(this.manifest(), 'swap-vocals'),
+  );
+  readonly analyzingMusicalKey = computed(() =>
+    this.tasks.isTaskRunning(this.manifest(), 'musical-key'),
+  );
+  readonly analyzingBpm = computed(() => this.tasks.isTaskRunning(this.manifest(), 'bpm'));
+  readonly analyzingReplayGain = computed(() =>
+    this.tasks.isTaskRunning(this.manifest(), 'replaygain'),
+  );
+  readonly uploadingMelody = computed(() =>
+    this.tasks.isTaskRunning(this.manifest(), 'midi-upload'),
+  );
+  readonly deletingMelody = computed(() =>
+    this.tasks.isTaskRunning(this.manifest(), 'melody-clear'),
+  );
+  readonly selectingMidiTrack = computed(() =>
+    this.tasks.isTaskRunning(this.manifest(), 'midi-layers'),
+  );
+  readonly detachingMidi = computed(() =>
+    this.tasks.isTaskRunning(this.manifest(), 'midi-detach'),
+  );
+  readonly promotingMidi = computed(() =>
+    this.tasks.isTaskRunning(this.manifest(), 'promote-midi'),
+  );
+  readonly applyingLookupCover = computed(() =>
+    this.tasks.isTaskRunning(this.manifest(), 'cover'),
+  );
+
   readonly saveStatus = signal('');
   readonly error = signal('');
   readonly vocalRangeError = signal('');
@@ -378,24 +667,44 @@ export class MetadataEditor {
   readonly bpmError = signal('');
 
   readonly headerThumbUrl = computed(() => {
+    if (this.isBatchMode()) {
+      const firstCover = this.targetSongs().map(songCover).find(Boolean) ?? null;
+      return firstCover ? sizedImageUrl(firstCover, 128) : null;
+    }
     const m = this.manifest();
     const raw = m ? songCover(m) : null;
     return raw ? sizedImageUrl(raw, 128) : null;
   });
 
   readonly headerTitle = computed(() => {
+    if (this.isBatchMode()) {
+      return `Edit ${this.targetSongs().length} songs`;
+    }
     const m = this.manifest();
     return m ? songTitle(m) : '';
   });
 
   readonly headerSubtitle = computed(() => {
+    if (this.isBatchMode()) {
+      const songs = this.targetSongs();
+      const midi = songs.filter((s) => s.is_midi_only).length;
+      const hybrid = songs.filter((s) => s.has_midi_karaoke && !s.is_midi_only).length;
+      const studio = songs.length - midi - hybrid;
+      const parts: string[] = [];
+      if (studio > 0) parts.push(`${studio} studio`);
+      if (hybrid > 0) parts.push(`${hybrid} hybrid`);
+      if (midi > 0) parts.push(`${midi} MIDI`);
+      return parts.join(' · ') || `${songs.length} selected`;
+    }
     const m = this.manifest();
     if (!m) return '';
     return `${songArtist(m)} · ${songAlbum(m)}`;
   });
 
-  readonly isMidiOnly = computed(() => this.manifest()?.is_midi_only === true);
-  readonly hasMidiKaraoke = computed(() => this.manifest()?.has_midi_karaoke === true);
+  readonly isMidiOnly = computed(() => !this.isBatchMode() && this.manifest()?.is_midi_only === true);
+  readonly hasMidiKaraoke = computed(
+    () => !this.isBatchMode() && this.manifest()?.has_midi_karaoke === true,
+  );
   readonly isHybridMidi = computed(() => this.hasMidiKaraoke() && !this.isMidiOnly());
 
   readonly midiMelodyDisabled = computed(
@@ -407,18 +716,44 @@ export class MetadataEditor {
         this.savedMidiTrackKeys().length === 0),
   );
 
-  readonly dirty = computed(() => !draftsEqual(this.draft(), this.baseline()));
+  readonly batchDirty = computed(() => {
+    const fields = this.batchFields();
+    return BATCH_KEYS.some((k) => fields[k].touched || fields[k].clear);
+  });
+
+  readonly dirty = computed(() =>
+    this.isBatchMode() ? this.batchDirty() : !draftsEqual(this.draft(), this.baseline()),
+  );
 
   readonly anyAnalyzing = computed(
     () =>
       this.analyzingVocalRange() ||
       this.splittingKaraokeStems() ||
+      this.swappingVocals() ||
       this.analyzingMusicalKey() ||
       this.analyzingBpm() ||
+      this.analyzingReplayGain() ||
       this.uploadingMelody() ||
       this.deletingMelody() ||
       this.selectingMidiTrack() ||
       this.detachingMidi(),
+  );
+
+  readonly detailsBusy = computed(
+    () =>
+      this.saving() ||
+      this.searchingMetadata() ||
+      this.applyingLookupCover() ||
+      this.promotingMidi(),
+  );
+
+  readonly anyTabBusy = computed(
+    () =>
+      this.detailsBusy() ||
+      this.coverBusy() ||
+      this.artistPhotoBusy() ||
+      this.lyricsBusy() ||
+      this.anyAnalyzing(),
   );
 
   readonly vocalStemAvailable = computed(() => {
@@ -434,6 +769,13 @@ export class MetadataEditor {
   readonly vocalRangeAvailable = computed(() => {
     const m = this.manifest();
     return m ? hasVocalRange(m) : false;
+  });
+
+  readonly vocalToneBadge = computed(() => {
+    const hz = this.manifest()?.vocal_formant_hz;
+    if (typeof hz !== 'number' || !Number.isFinite(hz) || hz < 900 || hz > 2400) return null;
+    const label = hz < 1480 ? 'Warm' : hz > 1660 ? 'Bright' : 'Balanced';
+    return `${label} · ${Math.round(hz)} Hz`;
   });
 
   readonly melodyGuideAvailable = computed(() => this.manifest()?.has_melody_guide === true);
@@ -492,15 +834,30 @@ export class MetadataEditor {
     extractSavedTrackKeys(this.midiTracksInfo(), this.manifest()),
   );
 
+  readonly savedMutedChannels = computed(() =>
+    extractSavedMuted(this.midiTracksInfo(), this.manifest()),
+  );
+
   readonly midiTrackSelectionDirty = computed(() => {
     const a = [...this.selectedMidiTrackKeys()].sort();
     const b = [...this.savedMidiTrackKeys()].sort();
     return a.length !== b.length || a.some((val, idx) => val !== b[idx]);
   });
 
+  readonly midiMutedChannelsDirty = computed(() => {
+    const a = [...this.selectedMutedChannels()].sort((x, y) => x - y);
+    const b = [...this.savedMutedChannels()].sort((x, y) => x - y);
+    return a.length !== b.length || a.some((val, idx) => val !== b[idx]);
+  });
+
+  readonly midiLayersDirty = computed(
+    () => this.midiTrackSelectionDirty() || this.midiMutedChannelsDirty(),
+  );
+
   readonly midiLayerRoleByKey = computed(() => {
     const map = new Map<string, string>();
-    const layers = this.midiTracksInfo()?.selected_layers ?? this.manifest()?.midi_melody_layers ?? [];
+    const layers =
+      this.midiTracksInfo()?.selected_layers ?? this.manifest()?.midi_melody_layers ?? [];
     for (const layer of layers) {
       map.set(trackKey(layer.track, layer.channel), LAYER_ROLE_LABELS[layer.role] ?? 'Layer');
     }
@@ -509,8 +866,8 @@ export class MetadataEditor {
 
   readonly lyricsLevelLabel = computed(() => {
     const level = this.manifest()?.lyrics_level;
-    if (level === 'word') return 'Word-synced';
-    if (level === 'line') return 'Line-synced';
+    if (level === 'word') return 'Word';
+    if (level === 'line') return 'Line';
     return 'None';
   });
 
@@ -528,9 +885,22 @@ export class MetadataEditor {
     );
   });
 
+  readonly selectedLookupFieldCount = computed(() => {
+    const cand = this.selectedCandidate();
+    if (!cand) return 0;
+    const flags = this.selectedLookupFields();
+    return LOOKUP_FIELD_LABELS.filter(
+      (f) => flags[f.id] && this.candidateFieldValue(cand, f.id) !== null,
+    ).length;
+  });
+
   private loadedIdentity = '';
+  private loadedBatchSignature = '';
+  private lastHandledTaskUpdateSeq = this.tasks.lastSongUpdate()?.seq ?? 0;
   private melodyInfoSeq = 0;
   private midiTracksSeq = 0;
+  private studioMatchSeq = 0;
+  private studioMatchTimer: ReturnType<typeof setTimeout> | null = null;
   private closeTimer: ReturnType<typeof setTimeout> | null = null;
   private hasPositionedIndicator = false;
 
@@ -540,29 +910,144 @@ export class MetadataEditor {
     }
 
     this.destroyRef.onDestroy(() => {
+      this.stopMidiLayerPreview();
       if (this.closeTimer) clearTimeout(this.closeTimer);
+      if (this.studioMatchTimer) clearTimeout(this.studioMatchTimer);
     });
 
+    // Sync live updates from background tasks back into the open editor immediately.
     effect(() => {
-      const incoming = this.song();
+      const update = this.tasks.lastSongUpdate();
+      if (!update || update.seq === this.lastHandledTaskUpdateSeq) return;
+      this.lastHandledTaskUpdateSeq = update.seq;
+
+      untracked(() => {
+        const cur = this.manifest();
+        if (!cur || this.isBatchMode()) return;
+        const curKey = songKey(cur);
+        if (curKey !== update.previousKey && curKey !== songKey(update.updated)) return;
+
+        this.applyManifest(
+          update.updated,
+          false,
+          update.syncFields as (keyof MetadataDraft)[],
+        );
+        if (this.activeTab() === 'audio') {
+          if (update.reloadMelody) {
+            if (update.updated.has_melody_guide) {
+              void this.loadMelodyGuideInfo(update.updated);
+            } else {
+              this.melodyGuideInfo.set(null);
+            }
+            if (update.updated.has_midi_karaoke) {
+              void this.loadMidiTracks(update.updated);
+            } else {
+              this.midiTracksInfo.set(null);
+              this.selectedMidiTrackKeys.set([]);
+              this.selectedMutedChannels.set([]);
+            }
+          }
+        }
+      });
+    });
+
+    // Hydrate either Single-Song mode or Batch Multi-Song mode whenever selection changes.
+    effect(() => {
+      const list = this.targetSongs();
+      if (!list.length) return;
+
+      if (list.length > 1) {
+        const sig = list.map((s) => `${s.artist}\u0000${s.album}\u0000${s.title}`).join('|');
+        if (sig === this.loadedBatchSignature) return;
+        this.loadedBatchSignature = sig;
+        this.loadedIdentity = '';
+        untracked(() => {
+          this.stopMidiLayerPreview();
+          this.manifest.set(null);
+          this.activeTab.set('details');
+          this.batchFields.set(buildBatchFields(list));
+          this.batchShowTrackList.set(false);
+          this.studioMatchHint.set(null);
+          this.lookupOpen.set(false);
+          this.saveStatus.set('');
+          this.error.set('');
+        });
+        return;
+      }
+
+      const incoming = list[0];
       const identity = `${incoming.artist}\u0000${incoming.album}\u0000${incoming.title}`;
+      this.loadedBatchSignature = '';
       if (identity === this.loadedIdentity && untracked(() => this.manifest())) {
+        const requestedTab = this.tasks.consumeInitialTab() ?? consumeEditorInitialTab();
+        if (requestedTab) untracked(() => this.activeTab.set(requestedTab));
         return;
       }
       this.loadedIdentity = identity;
-      this.melodyGuideInfo.set(null);
-      this.midiTracksInfo.set(null);
-      this.selectedMidiTrackKeys.set([]);
-      this.confirmDetachMidi.set(false);
-      this.midiError.set('');
-      this.applyManifest(incoming, true);
-      void this.refreshManifestFromServer(incoming, true);
+      untracked(() => {
+        const requestedTab = this.tasks.consumeInitialTab() ?? consumeEditorInitialTab();
+        if (requestedTab) this.activeTab.set(requestedTab);
+        this.stopMidiLayerPreview();
+        this.melodyGuideInfo.set(null);
+        this.midiTracksInfo.set(null);
+        this.selectedMidiTrackKeys.set([]);
+        this.selectedMutedChannels.set(resolveSongMidiMutedChannels(incoming));
+        this.confirmDetachMidi.set(false);
+        this.midiError.set('');
+        this.studioMatchHint.set(null);
+        this.metadataCandidates.set([]);
+        this.selectedCandidate.set(null);
+        this.metadataSearched.set(false);
+        this.lookupError.set('');
+        this.seedLookupInputs(incoming);
+        this.applyManifest(incoming, true);
+        void this.refreshManifestFromServer(incoming, true);
+      });
+    });
+
+    // Reactive studio-match check whenever a MIDI-only song is open or its artist/title changes.
+    effect(() => {
+      const isMidi = this.isMidiOnly();
+      const artist = this.draft().artist.trim();
+      const title = this.draft().title.trim();
+
+      if (this.studioMatchTimer) {
+        clearTimeout(this.studioMatchTimer);
+        this.studioMatchTimer = null;
+      }
+
+      if (!isMidi || !title) {
+        untracked(() => {
+          this.studioMatchHint.set(null);
+          this.checkingStudioMatch.set(false);
+        });
+        return;
+      }
+
+      const seq = ++this.studioMatchSeq;
+      untracked(() => this.checkingStudioMatch.set(true));
+      this.studioMatchTimer = setTimeout(() => {
+        this.studioMatchTimer = null;
+        void firstValueFrom(this.songsService.matchStudioForMidi(artist, title))
+          .then(({ match }) => {
+            if (seq === this.studioMatchSeq) {
+              this.studioMatchHint.set(match);
+              this.checkingStudioMatch.set(false);
+            }
+          })
+          .catch(() => {
+            if (seq === this.studioMatchSeq) {
+              this.studioMatchHint.set(null);
+              this.checkingStudioMatch.set(false);
+            }
+          });
+      }, 360);
     });
 
     effect(() => {
       const tab = this.activeTab();
       const m = this.manifest();
-      if (tab !== 'audio' || !m) return;
+      if (tab !== 'audio' || !m || this.isBatchMode()) return;
 
       untracked(() => {
         if (m.has_melody_guide) {
@@ -575,11 +1060,13 @@ export class MetadataEditor {
         } else {
           this.midiTracksInfo.set(null);
           this.selectedMidiTrackKeys.set([]);
+          this.selectedMutedChannels.set([]);
         }
       });
     });
 
     effect((onCleanup) => {
+      if (this.isBatchMode()) return;
       this.activeTab();
       const buttons = this.tabButtons();
       const bar = this.tabBarEl()?.nativeElement;
@@ -588,9 +1075,11 @@ export class MetadataEditor {
       this.measureIndicator();
 
       if (typeof ResizeObserver !== 'undefined') {
-        const observer = new ResizeObserver(() => this.measureIndicator());
-        observer.observe(bar);
-        for (const btn of buttons) observer.observe(btn.nativeElement);
+        const observer = new ResizeObserver(() => this.ngZone.run(() => this.measureIndicator()));
+        this.ngZone.runOutsideAngular(() => {
+          observer.observe(bar);
+          for (const btn of buttons) observer.observe(btn.nativeElement);
+        });
         onCleanup(() => observer.disconnect());
       }
     });
@@ -598,6 +1087,7 @@ export class MetadataEditor {
     effect((onCleanup) => {
       this.activeTab();
       this.manifest();
+      this.isBatchMode();
       const el = this.scrollHost()?.nativeElement;
       if (!el) {
         this.headerStuck.set(false);
@@ -626,6 +1116,21 @@ export class MetadataEditor {
     });
   }
 
+  tabIsBusy(tabId: EditorTabId): boolean {
+    switch (tabId) {
+      case 'details':
+        return this.detailsBusy();
+      case 'cover':
+        return this.coverBusy() || this.artistPhotoBusy();
+      case 'lyrics':
+        return this.lyricsBusy();
+      case 'audio':
+        return this.anyAnalyzing();
+      default:
+        return false;
+    }
+  }
+
   onContentScroll(event: Event): void {
     this.updateStickyState(event.currentTarget as HTMLElement);
   }
@@ -635,7 +1140,8 @@ export class MetadataEditor {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
       event.preventDefault();
       if (this.dirty() && !this.saving() && !this.anyAnalyzing()) {
-        void this.saveMetadata();
+        if (this.isBatchMode()) void this.saveBatchMetadata();
+        else void this.saveMetadata();
       }
       return;
     }
@@ -654,6 +1160,7 @@ export class MetadataEditor {
   }
 
   selectTab(tab: EditorTabId): void {
+    this.stopMidiLayerPreview();
     this.keyPickerOpen.set(false);
     this.confirmDetachMidi.set(false);
     this.activeTab.set(tab);
@@ -689,11 +1196,260 @@ export class MetadataEditor {
     this.keyPickerOpen.set(false);
   }
 
+  setBatchField(key: BatchFieldKey, value: string): void {
+    this.batchFields.update((cur) => ({
+      ...cur,
+      [key]: { ...cur[key], value, touched: true, clear: false },
+    }));
+    this.saveStatus.set('');
+    this.error.set('');
+  }
+
+  toggleBatchFieldClear(key: BatchFieldKey): void {
+    if (key === 'artist' || key === 'album') return;
+    this.batchFields.update((cur) => {
+      const nextClear = !cur[key].clear;
+      return {
+        ...cur,
+        [key]: {
+          ...cur[key],
+          value: nextClear ? '' : cur[key].value,
+          clear: nextClear,
+          touched: nextClear,
+        },
+      };
+    });
+    this.saveStatus.set('');
+    this.error.set('');
+  }
+
+  resetBatchField(key: BatchFieldKey): void {
+    const initial = buildBatchFields(this.targetSongs())[key];
+    this.batchFields.update((cur) => ({ ...cur, [key]: initial }));
+  }
+
+  batchSongLabel(s: SongManifest): string {
+    return `${songTitle(s)} · ${songArtist(s)}`;
+  }
+
+  async saveBatchMetadata(): Promise<void> {
+    const targets = this.targetSongs();
+    if (targets.length < 2 || this.saving() || !this.batchDirty()) return;
+
+    const fields = this.batchFields();
+    const changes: SongMetadataUpdate = {};
+
+    const applyStr = (key: BatchFieldKey, required = false): boolean => {
+      const f = fields[key];
+      if (!f.touched && !f.clear) return true;
+      const trimmed = f.value.trim();
+      if (required && !trimmed) {
+        this.error.set(`${key === 'artist' ? 'Artist' : 'Album'} cannot be empty.`);
+        return false;
+      }
+      if (key === 'year') {
+        changes.year = f.clear ? null : parseOptionalInt(trimmed);
+      } else if (key === 'bpm') {
+        changes.bpm = f.clear ? null : parseOptionalFloat(trimmed);
+      } else {
+        (changes as Record<string, unknown>)[key] = f.clear ? null : trimmed || null;
+      }
+      return true;
+    };
+
+    if (!applyStr('artist', true) || !applyStr('album', true)) return;
+    for (const k of [
+      'album_artist',
+      'genre',
+      'language',
+      'year',
+      'composer',
+      'comment',
+      'musical_key',
+      'bpm',
+    ] as const) {
+      applyStr(k, false);
+    }
+
+    this.error.set('');
+    this.saveStatus.set(`Updating 0/${targets.length}…`);
+
+    try {
+      const { res, pairs } = await this.tasks.runBatchMetadataSave(targets, changes);
+      if (pairs.length) {
+        this.batchFields.set(buildBatchFields(pairs.map((p) => p.updated)));
+      }
+      this.saveStatus.set(
+        res.failed > 0 ? `Saved ${res.updated} · ${res.failed} failed` : `Updated ${res.updated} songs`,
+      );
+    } catch (err) {
+      this.saveStatus.set('');
+      this.error.set(this.extractError(err, 'Could not save batch metadata.'));
+    }
+  }
+
+  toggleLookupPanel(): void {
+    const next = !this.lookupOpen();
+    this.lookupOpen.set(next);
+    if (next && !this.metadataSearched() && !this.searchingMetadata()) {
+      const d = this.draft();
+      this.lookupTitle.set(d.title);
+      this.lookupArtist.set(d.artist.toLowerCase() === 'unknown artist' ? '' : d.artist);
+      const albLow = d.album.toLowerCase();
+      this.lookupAlbum.set(albLow === 'unknown album' || albLow === 'midi karaoke' ? '' : d.album);
+      void this.searchOnlineMetadata();
+    }
+  }
+
+  toggleLookupSource(sourceId: LookupSourceId): void {
+    this.lookupEnabledSources.update((cur) => {
+      const next = { ...cur, [sourceId]: !cur[sourceId] };
+      if (!Object.values(next).some(Boolean)) return cur;
+      return next;
+    });
+  }
+
+  async searchOnlineMetadata(): Promise<void> {
+    if (this.searchingMetadata()) return;
+    const title = this.lookupTitle().trim();
+    const artist = this.lookupArtist().trim();
+    const album = this.lookupAlbum().trim();
+    if (!title && !artist && !album) {
+      this.lookupError.set('Enter at least a title, artist, or album.');
+      return;
+    }
+
+    const sources = LOOKUP_SOURCES.filter((s) => this.lookupEnabledSources()[s.id]).map((s) => s.id);
+    this.searchingMetadata.set(true);
+    this.lookupError.set('');
+    try {
+      const { candidates } = await firstValueFrom(
+        this.songsService.searchSongMetadata({
+          artist,
+          title,
+          album,
+          duration_seconds: this.manifest()?.duration_seconds ?? null,
+          sources,
+          limit: 12,
+        }),
+      );
+      this.metadataCandidates.set(candidates ?? []);
+      this.metadataSearched.set(true);
+      const first = candidates?.[0] ?? null;
+      this.selectLookupCandidate(first);
+    } catch (err) {
+      this.lookupError.set(this.extractError(err, 'Online metadata search failed.'));
+    } finally {
+      this.searchingMetadata.set(false);
+    }
+  }
+
+  selectLookupCandidate(cand: MetadataSearchCandidate | null): void {
+    this.selectedCandidate.set(cand);
+    if (!cand) return;
+    const hasExistingCover = Boolean(this.manifest()?.cover_url || this.manifest()?.covers?.length);
+    this.selectedLookupFields.set({
+      title: Boolean(cand.title),
+      artist: Boolean(cand.artist),
+      album: Boolean(cand.album),
+      album_artist: Boolean(cand.album_artist),
+      genre: Boolean(cand.genre),
+      year: cand.year != null,
+      track_number: cand.track_number != null,
+      disc_number: cand.disc_number != null,
+      cover: Boolean(cand.cover_url) && !hasExistingCover,
+    });
+  }
+
+  toggleLookupField(field: LookupFieldId): void {
+    this.selectedLookupFields.update((cur) => ({ ...cur, [field]: !cur[field] }));
+  }
+
+  candidateFieldValue(cand: MetadataSearchCandidate, field: LookupFieldId): string | null {
+    switch (field) {
+      case 'title':
+        return cand.title;
+      case 'artist':
+        return cand.artist;
+      case 'album':
+        return cand.album;
+      case 'album_artist':
+        return cand.album_artist;
+      case 'genre':
+        return cand.genre;
+      case 'year':
+        return cand.year != null ? String(cand.year) : null;
+      case 'track_number':
+        return cand.track_number != null ? String(cand.track_number) : null;
+      case 'disc_number':
+        return cand.disc_number != null ? String(cand.disc_number) : null;
+      case 'cover':
+        return cand.cover_url ? 'High-res cover' : null;
+    }
+  }
+
+  async applySelectedLookup(): Promise<void> {
+    const cand = this.selectedCandidate();
+    const current = this.manifest();
+    if (!cand || !current) return;
+
+    const flags = this.selectedLookupFields();
+    this.draft.update((cur) => ({
+      ...cur,
+      title: flags.title && cand.title ? cand.title : cur.title,
+      artist: flags.artist && cand.artist ? cand.artist : cur.artist,
+      album: flags.album && cand.album ? cand.album : cur.album,
+      album_artist: flags.album_artist && cand.album_artist ? cand.album_artist : cur.album_artist,
+      genre: flags.genre && cand.genre ? cand.genre : cur.genre,
+      year: flags.year && cand.year != null ? String(cand.year) : cur.year,
+      track_number:
+        flags.track_number && cand.track_number != null ? cand.track_number : cur.track_number,
+      disc_number:
+        flags.disc_number && cand.disc_number != null ? cand.disc_number : cur.disc_number,
+    }));
+
+    this.lookupOpen.set(false);
+    this.saveStatus.set(`Filled from ${cand.source} — click Save changes`);
+
+    if (flags.cover && cand.cover_url && !this.applyingLookupCover()) {
+      void this.tasks.applyCoverUrl(current, cand.cover_url, cand.source).catch(() => undefined);
+    }
+  }
+
+  async promoteToStudioMatch(): Promise<void> {
+    const current = this.manifest();
+    const match = this.studioMatchHint();
+    if (!current || !match || this.promotingMidi()) return;
+
+    this.error.set('');
+    try {
+      const res = await this.tasks.promoteMidiToStudio(current, match, match.has_midi_karaoke);
+      if (res.song) {
+        const removed: SongRef = {
+          artist: current.artist,
+          album: current.album,
+          title: current.title,
+        };
+        this.studioMatchHint.set(null);
+        this.loadedIdentity = `${res.song.artist}\u0000${res.song.album}\u0000${res.song.title}`;
+        this.applyManifest(res.song, true);
+        this.promoted.emit({ removed, studio: res.song });
+      }
+    } catch (err) {
+      this.error.set(this.extractError(err, 'Could not merge MIDI into studio track.'));
+    }
+  }
+
   midiTrackKey(cand: MidiTrackCandidate): string {
     return trackKey(cand.track, cand.channel);
   }
 
+  isPercussionLayer(cand: MidiTrackCandidate): boolean {
+    return Boolean(cand.is_percussion || cand.channel === 9);
+  }
+
   isMidiTrackSelected(cand: MidiTrackCandidate): boolean {
+    if (this.isPercussionLayer(cand)) return false;
     return this.selectedMidiTrackKeys().includes(trackKey(cand.track, cand.channel));
   }
 
@@ -702,6 +1458,9 @@ export class MetadataEditor {
   }
 
   midiTrackMetaSummary(cand: MidiTrackCandidate): string {
+    if (this.isPercussionLayer(cand)) {
+      return `${cand.note_count} hits · GM Percussion`;
+    }
     const parts = [`${cand.note_count} notes`, `${Math.round(cand.mono * 100)}% mono`];
     if (cand.lyric_sync > 0) {
       parts.push(`${Math.round(cand.lyric_sync * 100)}% lyric sync`);
@@ -709,8 +1468,122 @@ export class MetadataEditor {
     return parts.join(' · ');
   }
 
+  formatPreviewTime(seconds: number): string {
+    const clamped = Math.max(0, Math.floor(seconds || 0));
+    const m = Math.floor(clamped / 60);
+    const s = clamped % 60;
+    return `${m}:${s.toString().padStart(2, '0')}`;
+  }
+
+  isLayerPersistedMuted(cand: MidiTrackCandidate): boolean {
+    return this.selectedMutedChannels().includes(cand.channel);
+  }
+
+  isLayerMuted(cand: MidiTrackCandidate): boolean {
+    const solo = this.previewSoloChannel();
+    if (solo !== null) return solo !== cand.channel;
+    return this.isLayerPersistedMuted(cand);
+  }
+
+  isLayerSoloed(cand: MidiTrackCandidate): boolean {
+    return this.previewSoloChannel() === cand.channel;
+  }
+
+  async toggleLayerPreviewPlayback(): Promise<void> {
+    const midiUrl = this.manifest()?.midi_url;
+    if (!midiUrl) return;
+    if (this.audioPlayer.isPlaying()) {
+      this.audioPlayer.pause();
+    }
+    this.midiError.set('');
+    try {
+      const bus = this.audioPlayer.getAuxBus();
+      await this.midiPlayer.toggleLayerPreviewPlayPause(
+        midiUrl,
+        new Set(this.selectedMutedChannels()),
+        this.previewSoloChannel(),
+        bus.context,
+        bus.input,
+      );
+    } catch (err) {
+      this.stopMidiLayerPreview();
+      this.midiError.set(this.extractError(err, 'Could not play MIDI preview.'));
+    }
+  }
+
+  onLayerPreviewSeek(event: Event): void {
+    const target = Number((event.target as HTMLInputElement).value);
+    if (!Number.isFinite(target)) return;
+    const mutedSet = new Set(this.selectedMutedChannels());
+    const solo = this.previewSoloChannel();
+    if (!this.midiPlayer.layerPreviewActive()) {
+      const midiUrl = this.manifest()?.midi_url;
+      if (!midiUrl) return;
+      if (this.audioPlayer.isPlaying()) {
+        this.audioPlayer.pause();
+      }
+      const bus = this.audioPlayer.getAuxBus();
+      void this.midiPlayer
+        .startLayerPreview(midiUrl, mutedSet, solo, bus.context, bus.input, target)
+        .catch(() => undefined);
+      return;
+    }
+    this.midiPlayer.seekLayerPreview(target, mutedSet, solo);
+  }
+
+  toggleLayerAudible(cand: MidiTrackCandidate, event: MouseEvent): void {
+    event.stopPropagation();
+    if (this.previewSoloChannel() !== null) {
+      this.previewSoloChannel.set(null);
+    }
+    this.selectedMutedChannels.update((cur) => {
+      const next = new Set(cur);
+      if (next.has(cand.channel)) next.delete(cand.channel);
+      else next.add(cand.channel);
+      return Array.from(next).sort((a, b) => a - b);
+    });
+    this.midiError.set('');
+    this.midiPlayer.updateLayerPreviewMix(
+      new Set(this.selectedMutedChannels()),
+      this.previewSoloChannel(),
+    );
+  }
+
+  unmuteAllLayers(): void {
+    this.previewSoloChannel.set(null);
+    this.selectedMutedChannels.set([]);
+    this.midiPlayer.updateLayerPreviewMix(new Set(), null);
+  }
+
+  async toggleLayerSolo(cand: MidiTrackCandidate, event: MouseEvent): Promise<void> {
+    event.stopPropagation();
+    const nextSolo = this.previewSoloChannel() === cand.channel ? null : cand.channel;
+    this.previewSoloChannel.set(nextSolo);
+    const mutedSet = new Set(this.selectedMutedChannels());
+    if (this.midiPlayer.layerPreviewActive()) {
+      this.midiPlayer.updateLayerPreviewMix(mutedSet, nextSolo);
+      return;
+    }
+    if (nextSolo !== null) {
+      const midiUrl = this.manifest()?.midi_url;
+      if (!midiUrl) return;
+      if (this.audioPlayer.isPlaying()) {
+        this.audioPlayer.pause();
+      }
+      const bus = this.audioPlayer.getAuxBus();
+      await this.midiPlayer
+        .startLayerPreview(midiUrl, mutedSet, nextSolo, bus.context, bus.input)
+        .catch(() => undefined);
+    }
+  }
+
+  stopMidiLayerPreview(): void {
+    this.previewSoloChannel.set(null);
+    this.midiPlayer.stopLayerPreview();
+  }
+
   toggleMidiTrack(cand: MidiTrackCandidate): void {
-    if (this.anyAnalyzing()) return;
+    if (this.anyAnalyzing() || this.isPercussionLayer(cand)) return;
     const key = trackKey(cand.track, cand.channel);
     this.selectedMidiTrackKeys.update((cur) =>
       cur.includes(key) ? cur.filter((k) => k !== key) : [...cur, key],
@@ -722,33 +1595,52 @@ export class MetadataEditor {
     const current = this.manifest();
     if (!current || this.anyAnalyzing()) return;
 
-    this.selectingMidiTrack.set(true);
     this.midiError.set('');
     try {
-      await firstValueFrom(
-        this.songsService.selectSongMidiTrack(current, {
+      await this.tasks.selectMidiTracks(
+        current,
+        {
+          update_melody: true,
           disable_melody: true,
+          muted_channels: this.selectedMutedChannels(),
           apply_aligned_melody: true,
-        }),
+        },
+        'Backing only (no melody channel)',
+        true,
       );
       this.melodyGuideInfo.set(null);
       this.selectedMidiTrackKeys.set([]);
-      await this.refreshManifestFromServer(current, false, true);
-      const latest = this.manifest();
-      if (latest) {
-        void this.loadMidiTracks(latest);
-      }
-      this.toast.success('MIDI set to backing only (no melody channel).');
     } catch (err) {
       this.midiError.set(this.extractError(err, 'Could not mark MIDI as backing only.'));
-    } finally {
-      this.selectingMidiTrack.set(false);
     }
   }
 
   async applyMidiTrackSelection(): Promise<void> {
     const current = this.manifest();
-    if (!current || this.anyAnalyzing()) return;
+    if (!current || this.anyAnalyzing() || !this.midiLayersDirty()) return;
+
+    const melodyChanged = this.midiTrackSelectionDirty();
+    const muted = this.selectedMutedChannels();
+
+    if (!melodyChanged) {
+      this.midiError.set('');
+      try {
+        await this.tasks.selectMidiTracks(
+          current,
+          {
+            update_melody: false,
+            muted_channels: muted,
+          },
+          muted.length
+            ? `Muted ${muted.length} MIDI ${muted.length === 1 ? 'layer' : 'layers'} for playback`
+            : 'All MIDI layers enabled for playback',
+          false,
+        );
+      } catch (err) {
+        this.midiError.set(this.extractError(err, 'Could not save MIDI layer mute settings.'));
+      }
+      return;
+    }
 
     const chosenKeys = new Set(this.selectedMidiTrackKeys());
     if (!chosenKeys.size) {
@@ -756,45 +1648,35 @@ export class MetadataEditor {
       return;
     }
 
-    const ordered = this.midiCandidates().filter((cand) =>
-      chosenKeys.has(trackKey(cand.track, cand.channel)),
+    const ordered = this.midiCandidates().filter(
+      (cand) => !this.isPercussionLayer(cand) && chosenKeys.has(trackKey(cand.track, cand.channel)),
     );
     if (!ordered.length) return;
 
     const payload =
       ordered.length === 1
         ? {
+            update_melody: true,
             track: ordered[0].track,
             channel: ordered[0].channel,
+            muted_channels: muted,
             disable_melody: false,
             apply_aligned_melody: true,
           }
         : {
+            update_melody: true,
             streams: ordered.map((c) => ({ track: c.track, channel: c.channel })),
+            muted_channels: muted,
             disable_melody: false,
             apply_aligned_melody: true,
           };
 
-    this.selectingMidiTrack.set(true);
+    const chList = Array.from(new Set(ordered.map((c) => c.channel_display))).join(', ');
     this.midiError.set('');
     try {
-      await firstValueFrom(this.songsService.selectSongMidiTrack(current, payload));
-      await this.refreshManifestFromServer(current, false, true);
-      const latest = this.manifest();
-      if (latest) {
-        void this.loadMelodyGuideInfo(latest);
-        void this.loadMidiTracks(latest);
-      }
-      const chList = Array.from(new Set(ordered.map((c) => c.channel_display))).join(', ');
-      this.toast.success(
-        ordered.length === 1
-          ? `Vocal melody set to Ch ${chList}.`
-          : `Vocal melody layers set to Ch ${chList}.`,
-      );
+      await this.tasks.selectMidiTracks(current, payload, `Melody: Ch ${chList}`, true);
     } catch (err) {
-      this.midiError.set(this.extractError(err, 'Could not update MIDI vocal melody layers.'));
-    } finally {
-      this.selectingMidiTrack.set(false);
+      this.midiError.set(this.extractError(err, 'Could not update MIDI layers.'));
     }
   }
 
@@ -802,30 +1684,27 @@ export class MetadataEditor {
     const current = this.manifest();
     if (!current || this.anyAnalyzing()) return;
 
-    this.selectingMidiTrack.set(true);
     this.midiError.set('');
     try {
-      await firstValueFrom(
-        this.songsService.selectSongMidiTrack(current, {
+      this.selectedMutedChannels.set([]);
+      this.previewSoloChannel.set(null);
+      await this.tasks.selectMidiTracks(
+        current,
+        {
+          update_melody: true,
           track: null,
           channel: null,
           streams: null,
           channels: null,
+          muted_channels: [],
           disable_melody: false,
           apply_aligned_melody: true,
-        }),
+        },
+        'Auto-detected melody & unmuted all layers',
+        true,
       );
-      await this.refreshManifestFromServer(current, false, true);
-      const latest = this.manifest();
-      if (latest) {
-        void this.loadMelodyGuideInfo(latest);
-        void this.loadMidiTracks(latest);
-      }
-      this.toast.success('Auto-detected vocal melody layers restored.');
     } catch (err) {
       this.midiError.set(this.extractError(err, 'Could not auto-detect MIDI vocal layers.'));
-    } finally {
-      this.selectingMidiTrack.set(false);
     }
   }
 
@@ -849,6 +1728,7 @@ export class MetadataEditor {
       album_artist: d.album_artist.trim() || null,
       year: parseOptionalInt(d.year),
       genre: d.genre.trim() || null,
+      language: d.language.trim() || null,
       track_number: parseOptionalInt(d.track_number),
       disc_number: parseOptionalInt(d.disc_number),
       composer: d.composer.trim() || null,
@@ -861,7 +1741,7 @@ export class MetadataEditor {
       replaygain_album_peak: parseOptionalFloat(d.replaygain_album_peak),
     };
 
-    this.saving.set(true);
+    this.savingSingle.set(true);
     this.error.set('');
     this.saveStatus.set('Saving…');
 
@@ -872,58 +1752,70 @@ export class MetadataEditor {
       this.syncNowPlaying(current, updated);
       this.saved.emit(updated);
       this.saveStatus.set('Saved');
-      this.toast.success('Metadata saved.');
+      const rawCov = songCover(updated);
+      const thumb = rawCov ? sizedImageUrl(rawCov, 128) : null;
+      this.toast.notify({
+        slotKey: `song-edit:${songKey(updated)}`,
+        kind: 'success',
+        compact: true,
+        message: `Saved ${songTitle(updated)}`,
+        covers: thumb ? [thumb] : undefined,
+        durationMs: 2800,
+      });
     } catch (err) {
       this.saveStatus.set('');
       this.error.set(this.extractError(err, 'Could not save metadata.'));
     } finally {
-      this.saving.set(false);
+      this.savingSingle.set(false);
+    }
+  }
+
+  async saveAndClose(): Promise<void> {
+    this.confirmClose.set(false);
+    if (this.isBatchMode()) {
+      await this.saveBatchMetadata();
+    } else {
+      await this.saveMetadata();
+    }
+    if (!this.error() && !this.dirty()) {
+      this.close();
     }
   }
 
   async analyzeVocalRange(): Promise<void> {
     const current = this.manifest();
     if (!current || this.anyAnalyzing() || !this.vocalStemAvailable()) return;
-    this.analyzingVocalRange.set(true);
     this.vocalRangeError.set('');
     try {
-      const updated = await this.songsService.analyzeSongVocalRange(current, true);
-      if (updated) {
-        this.applyManifest(updated, false);
-        this.syncNowPlaying(current, updated);
-        this.saved.emit(updated);
-        this.toast.success('Vocal range & FX analyzed.');
-      }
+      await this.tasks.analyzeVocalRange(current);
     } catch (err) {
       this.vocalRangeError.set(this.extractError(err, 'Vocal range analysis failed.'));
-    } finally {
-      this.analyzingVocalRange.set(false);
     }
   }
 
   async splitKaraokeStems(): Promise<void> {
     const current = this.manifest();
     if (!current || this.anyAnalyzing() || !this.vocalStemAvailable()) return;
-    this.splittingKaraokeStems.set(true);
     this.karaokeSplitError.set('');
     try {
-      const updated = await this.songsService.analyzeSongAudio(current, {
-        vocal_range: true,
-        musical_key: false,
-        bpm: false,
-        replaygain: false,
-        save_karaoke_stems: true,
-      });
-      this.applyManifest(updated, false);
-      this.syncNowPlaying(current, updated);
-      this.saved.emit(updated);
-      this.toast.success('Lead & backing stems split.');
+      await this.tasks.splitKaraokeStems(current);
     } catch (err) {
       this.karaokeSplitError.set(
-        this.extractError(err, 'Could not split lead & backing vocals.'),
+        this.extractError(err, 'Could not queue lead & backing vocal split.'),
       );
-    } finally {
-      this.splittingKaraokeStems.set(false);
+    }
+  }
+
+  async swapVocalStems(): Promise<void> {
+    const current = this.manifest();
+    if (!current || this.anyAnalyzing() || !this.karaokeStemsAvailable()) return;
+    this.karaokeSplitError.set('');
+    try {
+      await this.tasks.swapVocalStems(current);
+    } catch (err) {
+      this.karaokeSplitError.set(
+        this.extractError(err, 'Could not swap lead and backing vocal stems.'),
+      );
     }
   }
 
@@ -934,39 +1826,13 @@ export class MetadataEditor {
     const current = this.manifest();
     if (!file || !current || this.anyAnalyzing()) return;
 
-    this.uploadingMelody.set(true);
+    this.stopMidiLayerPreview();
     this.midiError.set('');
     this.confirmDetachMidi.set(false);
     try {
-      const res = await firstValueFrom(this.songsService.uploadSongMelodyGuide(current, file));
-      await this.refreshManifestFromServer(current, false, true);
-      const latest = this.manifest();
-      if (latest) {
-        if (latest.has_melody_guide) void this.loadMelodyGuideInfo(latest);
-        if (latest.has_midi_karaoke) void this.loadMidiTracks(latest);
-      }
-
-      if (res.note_count > 0 && res.alignment && res.alignment.method !== 'none') {
-        const pct = Math.round((res.alignment.confidence ?? 0) * 100);
-        const shift = resolveMidiBandKeyCompensation(res.alignment);
-        const shiftLabel = shift === 0 ? '0 st' : `${shift > 0 ? '+' : ''}${shift} st`;
-        const layerCount = res.melody_channels?.length ?? 1;
-        const layerNote = layerCount > 1 ? ` · ${layerCount} layers` : '';
-        this.toast.success(
-          `Attached MIDI/KAR (${res.note_count} notes${layerNote} · ${pct}% aligned · ${shiftLabel}).`,
-        );
-      } else if (res.note_count > 0) {
-        this.toast.success(`Imported MIDI/KAR (${res.note_count} notes).`);
-      } else {
-        this.toast.show(
-          'Attached MIDI/KAR for playback (no monophonic melody track detected).',
-          'info',
-        );
-      }
+      await this.tasks.uploadMelodyGuide(current, file);
     } catch (err) {
       this.midiError.set(this.extractError(err, 'Could not import MIDI / KAR file.'));
-    } finally {
-      this.uploadingMelody.set(false);
     }
   }
 
@@ -974,19 +1840,16 @@ export class MetadataEditor {
     const current = this.manifest();
     if (!current || !this.isHybridMidi() || this.anyAnalyzing()) return;
 
-    this.detachingMidi.set(true);
+    this.stopMidiLayerPreview();
     this.midiError.set('');
     try {
-      await firstValueFrom(this.songsService.deleteSongMidiKaraoke(current));
+      await this.tasks.detachMidiKaraoke(current);
       this.confirmDetachMidi.set(false);
       this.midiTracksInfo.set(null);
       this.selectedMidiTrackKeys.set([]);
-      await this.refreshManifestFromServer(current, false, true);
-      this.toast.show('Detached MIDI Karaoke from this song.', 'info');
+      this.selectedMutedChannels.set([]);
     } catch (err) {
       this.midiError.set(this.extractError(err, 'Could not detach MIDI Karaoke file.'));
-    } finally {
-      this.detachingMidi.set(false);
     }
   }
 
@@ -994,69 +1857,59 @@ export class MetadataEditor {
     const current = this.manifest();
     if (!current || this.anyAnalyzing() || !this.melodyGuideAvailable()) return;
 
-    this.deletingMelody.set(true);
     this.midiError.set('');
     try {
-      await firstValueFrom(this.songsService.deleteSongMelodyGuide(current));
+      await this.tasks.removeMelodyGuide(current);
       this.melodyGuideInfo.set(null);
-      await this.refreshManifestFromServer(current, false, true);
-      this.toast.show('Melody guide removed.', 'info');
     } catch (err) {
       this.midiError.set(this.extractError(err, 'Could not remove melody guide.'));
-    } finally {
-      this.deletingMelody.set(false);
     }
   }
 
   async analyzeMusicalKey(): Promise<void> {
     const current = this.manifest();
     if (!current || this.anyAnalyzing() || !this.analysisAudioAvailable()) return;
-    this.analyzingMusicalKey.set(true);
     this.musicalKeyError.set('');
     try {
-      const updated = await this.songsService.analyzeSongMusicalKey(current);
-      this.applyManifest(updated, false, ['musical_key']);
-      this.syncNowPlaying(current, updated);
-      this.saved.emit(updated);
-      this.toast.success(`Musical key detected: ${updated.musical_key || 'Unknown'}`);
+      await this.tasks.analyzeMusicalKey(current);
     } catch (err) {
       this.musicalKeyError.set(this.extractError(err, 'Key analysis failed.'));
-    } finally {
-      this.analyzingMusicalKey.set(false);
     }
   }
 
   async analyzeBpm(): Promise<void> {
     const current = this.manifest();
     if (!current || this.anyAnalyzing() || !this.analysisAudioAvailable()) return;
-    this.analyzingBpm.set(true);
     this.bpmError.set('');
     try {
-      const updated = await this.songsService.analyzeSongAudio(current, {
-        vocal_range: false,
-        musical_key: false,
-        bpm: true,
-        replaygain: false,
-      });
-      this.applyManifest(updated, false, ['bpm']);
-      this.syncNowPlaying(current, updated);
-      this.saved.emit(updated);
-      this.toast.success(updated.bpm ? `BPM detected: ${Math.round(updated.bpm)}` : 'BPM analyzed.');
+      await this.tasks.analyzeBpm(current);
     } catch (err) {
       this.bpmError.set(this.extractError(err, 'BPM analysis failed.'));
-    } finally {
-      this.analyzingBpm.set(false);
     }
   }
 
-  onPanelChanged(): void {
+  onPanelChanged(updated: SongManifest | null): void {
     const current = this.manifest();
     if (!current) return;
+    if (updated) {
+      this.applyManifest(updated, false);
+      const alreadyCommitted = this.tasks.lastSongUpdate()?.updated === updated;
+      if (!alreadyCommitted) {
+        this.syncNowPlaying(current, updated);
+        this.saved.emit(updated);
+      }
+      return;
+    }
     void this.refreshManifestFromServer(current, false);
   }
 
   requestClose(): void {
     if (this.leaving()) return;
+    if (this.isBatchMode() && this.saving()) {
+      this.tasks.detachBatchProgressToToast();
+      this.close();
+      return;
+    }
     if (this.dirty()) {
       this.confirmClose.set(true);
       return;
@@ -1066,6 +1919,7 @@ export class MetadataEditor {
 
   close(): void {
     if (this.leaving()) return;
+    this.stopMidiLayerPreview();
     this.leaving.set(true);
     const reducedMotion =
       typeof window !== 'undefined' &&
@@ -1077,6 +1931,15 @@ export class MetadataEditor {
       },
       reducedMotion ? 0 : 180,
     );
+  }
+
+  private seedLookupInputs(song: SongManifest): void {
+    const artist = songArtist(song);
+    const album = songAlbum(song);
+    const albLow = album.toLowerCase();
+    this.lookupTitle.set(songTitle(song));
+    this.lookupArtist.set(artist.toLowerCase() === 'unknown artist' ? '' : artist);
+    this.lookupAlbum.set(albLow === 'unknown album' || albLow === 'midi karaoke' ? '' : album);
   }
 
   private async loadMelodyGuideInfo(song: SongManifest): Promise<void> {
@@ -1101,11 +1964,13 @@ export class MetadataEditor {
       if (seq === this.midiTracksSeq) {
         this.midiTracksInfo.set(info);
         this.selectedMidiTrackKeys.set(extractSavedTrackKeys(info, this.manifest()));
+        this.selectedMutedChannels.set(extractSavedMuted(info, this.manifest()));
       }
     } catch {
       if (seq === this.midiTracksSeq) {
         this.midiTracksInfo.set(null);
         this.selectedMidiTrackKeys.set([]);
+        this.selectedMutedChannels.set([]);
       }
     } finally {
       if (seq === this.midiTracksSeq) {
@@ -1126,12 +1991,13 @@ export class MetadataEditor {
     target: SongManifest,
     resetDraft: boolean,
     reloadMelody = false,
+    forceSyncFields: (keyof MetadataDraft)[] = [],
   ): Promise<void> {
     try {
       const fresh = await firstValueFrom(
         this.songsService.getManifest(target.artist, target.album, target.title),
       );
-      this.applyManifest(fresh, resetDraft);
+      this.applyManifest(fresh, resetDraft, forceSyncFields);
       this.syncNowPlaying(target, fresh, reloadMelody);
       if (!resetDraft) {
         this.saved.emit(fresh);
@@ -1191,7 +2057,12 @@ export class MetadataEditor {
     const idx = this.tabs.findIndex((t) => t.id === this.activeTab());
     const btn = this.tabButtons()[idx]?.nativeElement;
     if (!btn) return;
-    this.indicator.set({ x: btn.offsetLeft, width: btn.offsetWidth, ready: true });
+    const x = btn.offsetLeft;
+    const width = btn.offsetWidth;
+    const prev = this.indicator();
+    if (!prev.ready || prev.x !== x || prev.width !== width) {
+      this.indicator.set({ x, width, ready: true });
+    }
 
     if (!this.hasPositionedIndicator) {
       this.hasPositionedIndicator = true;

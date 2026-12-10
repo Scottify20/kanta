@@ -2,7 +2,10 @@ import { Injectable, inject, signal } from '@angular/core';
 import { Subject, catchError, debounceTime, EMPTY, switchMap } from 'rxjs';
 import { AnnouncementIntroMode, SettingsService, UiDefaults } from './settings.service';
 
-export type VocalTimbreMode = 'original' | 'deeper' | 'brighter';
+export type VocalTimbreMode = 'match' | 'original' | 'deeper' | 'brighter' | 'custom';
+
+export const MIN_VOCAL_FORMANT_SEMITONES = -4;
+export const MAX_VOCAL_FORMANT_SEMITONES = 4;
 
 const STORAGE_KEY = 'kanta.playbackSettings.v1';
 
@@ -14,6 +17,10 @@ interface StoredPlaybackSettings {
   announcementShowSingers: boolean;
   upNextLeadSeconds: number;
   vocalTimbreMode: VocalTimbreMode;
+  vocalFormantSemitones: number;
+  midiAutoLevelEnabled: boolean;
+  autoReflowMidiLyrics: boolean;
+  autoFetchMissingMetadata: boolean;
 }
 
 const DEFAULTS: StoredPlaybackSettings = {
@@ -23,11 +30,34 @@ const DEFAULTS: StoredPlaybackSettings = {
   announcementIntroThresholdSec: 10,
   announcementShowSingers: true,
   upNextLeadSeconds: 18,
-  vocalTimbreMode: 'original',
+  vocalTimbreMode: 'match',
+  vocalFormantSemitones: 0,
+  midiAutoLevelEnabled: true,
+  autoReflowMidiLyrics: true,
+  autoFetchMissingMetadata: true,
 };
 
 function clamp(value: number, min: number, max: number): number {
   return Number.isFinite(value) ? Math.max(min, Math.min(max, value)) : min;
+}
+
+function clampFormant(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  const clamped = Math.max(
+    MIN_VOCAL_FORMANT_SEMITONES,
+    Math.min(MAX_VOCAL_FORMANT_SEMITONES, value),
+  );
+  return Math.round(clamped * 2) / 2;
+}
+
+function isValidTimbreMode(value: unknown): value is VocalTimbreMode {
+  return (
+    value === 'match' ||
+    value === 'original' ||
+    value === 'deeper' ||
+    value === 'brighter' ||
+    value === 'custom'
+  );
 }
 
 function readLocal(): StoredPlaybackSettings {
@@ -63,10 +93,24 @@ function readLocal(): StoredPlaybackSettings {
         0,
         45,
       ),
-      vocalTimbreMode:
-        parsed.vocalTimbreMode === 'deeper' || parsed.vocalTimbreMode === 'brighter'
-          ? parsed.vocalTimbreMode
-          : 'original',
+      vocalTimbreMode: isValidTimbreMode(parsed.vocalTimbreMode)
+        ? parsed.vocalTimbreMode
+        : DEFAULTS.vocalTimbreMode,
+      vocalFormantSemitones: clampFormant(
+        Number(parsed.vocalFormantSemitones ?? DEFAULTS.vocalFormantSemitones),
+      ),
+      midiAutoLevelEnabled:
+        typeof parsed.midiAutoLevelEnabled === 'boolean'
+          ? parsed.midiAutoLevelEnabled
+          : DEFAULTS.midiAutoLevelEnabled,
+      autoReflowMidiLyrics:
+        typeof parsed.autoReflowMidiLyrics === 'boolean'
+          ? parsed.autoReflowMidiLyrics
+          : DEFAULTS.autoReflowMidiLyrics,
+      autoFetchMissingMetadata:
+        typeof parsed.autoFetchMissingMetadata === 'boolean'
+          ? parsed.autoFetchMissingMetadata
+          : DEFAULTS.autoFetchMissingMetadata,
     };
   } catch {
     return { ...DEFAULTS };
@@ -87,6 +131,10 @@ export class PlaybackSettingsService {
   readonly announcementShowSingers = signal(this.initial.announcementShowSingers);
   readonly upNextLeadSeconds = signal(this.initial.upNextLeadSeconds);
   readonly vocalTimbreMode = signal<VocalTimbreMode>(this.initial.vocalTimbreMode);
+  readonly vocalFormantSemitones = signal(this.initial.vocalFormantSemitones);
+  readonly midiAutoLevelEnabled = signal(this.initial.midiAutoLevelEnabled);
+  readonly autoReflowMidiLyrics = signal(this.initial.autoReflowMidiLyrics);
+  readonly autoFetchMissingMetadata = signal(this.initial.autoFetchMissingMetadata);
 
   private pendingPatch: UiDefaults = {};
   private readonly syncRequests = new Subject<void>();
@@ -130,6 +178,21 @@ export class PlaybackSettingsService {
     }
     if (typeof ui.up_next_lead_seconds === 'number') {
       this.upNextLeadSeconds.set(clamp(Math.round(ui.up_next_lead_seconds), 0, 45));
+    }
+    if (isValidTimbreMode(ui.vocal_timbre_mode)) {
+      this.vocalTimbreMode.set(ui.vocal_timbre_mode);
+    }
+    if (typeof ui.vocal_formant_semitones === 'number') {
+      this.vocalFormantSemitones.set(clampFormant(ui.vocal_formant_semitones));
+    }
+    if (typeof ui.midi_auto_level_enabled === 'boolean') {
+      this.midiAutoLevelEnabled.set(ui.midi_auto_level_enabled);
+    }
+    if (typeof ui.auto_reflow_midi_lyrics === 'boolean') {
+      this.autoReflowMidiLyrics.set(ui.auto_reflow_midi_lyrics);
+    }
+    if (typeof ui.auto_fetch_missing_metadata === 'boolean') {
+      this.autoFetchMissingMetadata.set(ui.auto_fetch_missing_metadata);
     }
     this.persistLocal();
   }
@@ -176,6 +239,41 @@ export class PlaybackSettingsService {
   setVocalTimbreMode(mode: VocalTimbreMode): void {
     this.vocalTimbreMode.set(mode);
     this.persistLocal();
+    this.queueSync({ vocal_timbre_mode: mode });
+  }
+
+  setVocalFormantSemitones(semitones: number, switchToCustom = true): void {
+    const clamped = clampFormant(semitones);
+    this.vocalFormantSemitones.set(clamped);
+    if (switchToCustom) {
+      this.vocalTimbreMode.set('custom');
+      this.persistLocal();
+      this.queueSync({
+        vocal_timbre_mode: 'custom',
+        vocal_formant_semitones: clamped,
+      });
+      return;
+    }
+    this.persistLocal();
+    this.queueSync({ vocal_formant_semitones: clamped });
+  }
+
+  setMidiAutoLevelEnabled(enabled: boolean): void {
+    this.midiAutoLevelEnabled.set(enabled);
+    this.persistLocal();
+    this.queueSync({ midi_auto_level_enabled: enabled });
+  }
+
+  setAutoReflowMidiLyrics(enabled: boolean): void {
+    this.autoReflowMidiLyrics.set(enabled);
+    this.persistLocal();
+    this.queueSync({ auto_reflow_midi_lyrics: enabled });
+  }
+
+  setAutoFetchMissingMetadata(enabled: boolean): void {
+    this.autoFetchMissingMetadata.set(enabled);
+    this.persistLocal();
+    this.queueSync({ auto_fetch_missing_metadata: enabled });
   }
 
   private queueSync(patch: UiDefaults): void {
@@ -193,6 +291,10 @@ export class PlaybackSettingsService {
         announcementShowSingers: this.announcementShowSingers(),
         upNextLeadSeconds: this.upNextLeadSeconds(),
         vocalTimbreMode: this.vocalTimbreMode(),
+        vocalFormantSemitones: this.vocalFormantSemitones(),
+        midiAutoLevelEnabled: this.midiAutoLevelEnabled(),
+        autoReflowMidiLyrics: this.autoReflowMidiLyrics(),
+        autoFetchMissingMetadata: this.autoFetchMissingMetadata(),
       };
       globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify(snapshot));
     } catch {

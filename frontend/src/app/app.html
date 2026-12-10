@@ -27,13 +27,21 @@
   </aside>
 </div>
 
-<app-mini-lyrics [playerVisible]="playerVisible()" />
+@if (!playerVisible()) {
+  <app-mini-lyrics [playerVisible]="false" />
+}
 
 @if (setup.needsSetup()) {
   <app-setup-modal />
 }
-@if (entryActions.editingSong(); as song) {
-  <app-metadata-editor [song]="song" (closed)="entryActions.editingSong.set(null)" (saved)="onMetadataSaved($event)" />
+@if (entryActions.editingSongs().length > 0) {
+  <app-metadata-editor
+    [songs]="entryActions.editingSongs()"
+    (closed)="entryActions.closeEditor()"
+    (saved)="onMetadataSaved($event)"
+    (batchSaved)="onBatchMetadataSaved($event)"
+    (promoted)="onMidiPromoted($event)"
+  />
 }
 }
 

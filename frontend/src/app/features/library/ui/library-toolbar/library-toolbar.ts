@@ -4,6 +4,7 @@ import {
   Component,
   DestroyRef,
   ElementRef,
+  NgZone,
   computed,
   effect,
   inject,
@@ -11,6 +12,7 @@ import {
   model,
   output,
   signal,
+  untracked,
   viewChild,
   viewChildren,
 } from '@angular/core';
@@ -19,6 +21,7 @@ import {
   LucideCaptions,
   LucideCheck,
   LucideChevronDown,
+  LucideLanguages,
   LucideLayoutGrid,
   LucideList,
   LucideMic,
@@ -36,10 +39,12 @@ import {
   SORT_MODES,
   SortMode,
 } from '../../data/library-entries';
+import { LayoutService } from '../../../../shared/services/layout.service';
 import {
   PartySessionService,
   UserProfile,
 } from '../../../../shared/services/party-session.service';
+import type { CatalogLanguage } from '../../../../shared/services/songs.service';
 
 export type SourceFilter = 'all' | 'audio' | 'midi' | 'hybrid' | 'melody';
 
@@ -53,6 +58,7 @@ export type SourceFilter = 'all' | 'audio' | 'midi' | 'hybrid' | 'melody';
     LucideCaptions,
     LucideCheck,
     LucideChevronDown,
+    LucideLanguages,
     LucideLayoutGrid,
     LucideList,
     LucideMic,
@@ -65,6 +71,8 @@ export type SourceFilter = 'all' | 'audio' | 'midi' | 'hybrid' | 'melody';
 })
 export class LibraryToolbar implements AfterViewInit {
   readonly party = inject(PartySessionService, { optional: true });
+  private readonly layoutService = inject(LayoutService);
+  private readonly ngZone = inject(NgZone);
   private readonly destroyRef = inject(DestroyRef);
 
   readonly tab = model.required<LibraryTab>();
@@ -72,19 +80,27 @@ export class LibraryToolbar implements AfterViewInit {
   readonly layout = model.required<'grid' | 'list'>();
   readonly lyricsFilter = model.required<LyricsFilter>();
   readonly sourceFilter = model<SourceFilter>('all');
+  readonly languageFilter = model<string>('all');
+  readonly languages = input<readonly CatalogLanguage[]>([]);
   readonly showNewPlaylist = input(true);
   readonly createPlaylist = output<void>();
   readonly tabDoubleClick = output<LibraryTab>();
 
+  private readonly toolbarPrimaryEl = viewChild<ElementRef<HTMLElement>>('toolbarPrimaryEl');
   private readonly tabsEl = viewChild<ElementRef<HTMLElement>>('tabsEl');
+  private readonly controlsEl = viewChild<ElementRef<HTMLElement>>('controlsEl');
   private readonly tabButtons = viewChildren<ElementRef<HTMLButtonElement>>('tabBtn');
 
   readonly indicatorLeft = signal(0);
   readonly indicatorWidth = signal(0);
   readonly indicatorReady = signal(false);
+  readonly compact = signal(false);
 
   private resizeObserver: ResizeObserver | null = null;
   private measureFrame: number | null = null;
+  private readyFrame: number | null = null;
+  private fullRowWidthThreshold = 0;
+  private lastRootFontPx = 0;
 
   readonly tabs: readonly { id: LibraryTab; label: string }[] = [
     { id: 'songs', label: 'Songs' },
@@ -114,9 +130,9 @@ export class LibraryToolbar implements AfterViewInit {
     hint: string;
   }[] = [
     { value: 'all', label: 'All sources', shortLabel: 'All', hint: 'Studio audio & MIDI karaoke' },
-    { value: 'audio', label: 'Studio audio', shortLabel: 'Audio', hint: 'Separated original recordings' },
-    { value: 'midi', label: 'Karaoke MIDI', shortLabel: 'MIDI', hint: 'Tracks with playable .mid / .kar' },
-    { value: 'hybrid', label: 'Audio + MIDI', shortLabel: 'Hybrid', hint: 'Switchable original & MIDI' },
+    { value: 'audio', label: 'Original audio', shortLabel: 'Original', hint: 'Separated original recordings' },
+    { value: 'midi', label: 'MIDI', shortLabel: 'MIDI', hint: 'Tracks with playable .mid / .kar' },
+    { value: 'hybrid', label: 'Hybrid', shortLabel: 'Hybrid', hint: 'Switchable original & MIDI' },
     { value: 'melody', label: 'Has melody guide', shortLabel: 'Melody', hint: 'Symbolic MIDI melody & scoring' },
   ];
 
@@ -129,6 +145,13 @@ export class LibraryToolbar implements AfterViewInit {
   readonly sourceFilterLabel = computed(
     () =>
       this.sourceFilters.find((option) => option.value === this.sourceFilter())?.shortLabel ?? 'All',
+  );
+  readonly languageFilterLabel = computed(() => {
+    const active = this.languageFilter();
+    return active && active !== 'all' ? active : 'All';
+  });
+  readonly showLanguageFilter = computed(
+    () => this.languages().length > 0 || this.languageFilter() !== 'all',
   );
   readonly labelOf = (mode: SortMode): string => SORT_LABELS[mode];
   readonly showLayoutToggle = computed(() => this.tab() !== 'songs');
@@ -146,43 +169,156 @@ export class LibraryToolbar implements AfterViewInit {
   constructor() {
     effect(() => {
       this.tab();
-      this.scheduleIndicatorMeasure();
+      this.sort();
+      this.lyricsFilter();
+      this.sourceFilter();
+      this.languageFilter();
+      this.fitSinger();
+      this.showLanguageFilter();
+      this.showLayoutToggle();
+      this.showNewPlaylist();
+      this.layoutService.uiScale();
+      this.scheduleMeasure(true);
     });
 
     this.destroyRef.onDestroy(() => {
       this.resizeObserver?.disconnect();
       if (this.measureFrame !== null) cancelAnimationFrame(this.measureFrame);
+      if (this.readyFrame !== null) cancelAnimationFrame(this.readyFrame);
     });
   }
 
   ngAfterViewInit(): void {
-    const container = this.tabsEl()?.nativeElement;
-    if (container && typeof ResizeObserver !== 'undefined') {
-      this.resizeObserver = new ResizeObserver(() => this.measureIndicator(false));
-      this.resizeObserver.observe(container);
+    const primary = this.toolbarPrimaryEl()?.nativeElement;
+    const tabs = this.tabsEl()?.nativeElement;
+    const controls = this.controlsEl()?.nativeElement;
+    if (typeof ResizeObserver !== 'undefined' && (primary || tabs || controls)) {
+      this.ngZone.runOutsideAngular(() => {
+        this.resizeObserver = new ResizeObserver(() => this.scheduleMeasure(false));
+        if (primary) this.resizeObserver.observe(primary);
+        if (tabs) this.resizeObserver.observe(tabs);
+        if (controls) this.resizeObserver.observe(controls);
+      });
     }
+    this.measureFit(true);
     this.measureIndicator(true);
   }
 
-  private scheduleIndicatorMeasure(): void {
-    if (this.measureFrame !== null) cancelAnimationFrame(this.measureFrame);
-    this.measureFrame = requestAnimationFrame(() => {
-      this.measureFrame = null;
-      this.measureIndicator(false);
+  private scheduleMeasure(recheckFullWidth: boolean): void {
+    if (recheckFullWidth) {
+      this.fullRowWidthThreshold = 0;
+    }
+    if (this.measureFrame !== null) return;
+    this.ngZone.runOutsideAngular(() => {
+      this.measureFrame = requestAnimationFrame(() => {
+        this.measureFrame = null;
+        this.measureFit(recheckFullWidth);
+        this.measureIndicator(false);
+      });
     });
   }
 
+  /** Sums unwrapped natural widths of all direct visible children so wrapped controls never under-report width. */
+  private measureSingleLineWidth(container: HTMLElement): number {
+    const style = getComputedStyle(container);
+    const gap = parseFloat(style.columnGap || style.gap) || 0;
+    const padLeft = parseFloat(style.paddingLeft) || 0;
+    const padRight = parseFloat(style.paddingRight) || 0;
+    let total = padLeft + padRight;
+    let count = 0;
+
+    for (const child of Array.from(container.children) as HTMLElement[]) {
+      if (child.classList.contains('tab-indicator')) continue;
+      const w = child.getBoundingClientRect().width;
+      if (w <= 0) continue;
+      total += w;
+      count++;
+    }
+    if (count > 1) {
+      total += gap * (count - 1);
+    }
+    return Math.ceil(total);
+  }
+
+  private measureFit(forceRecheck: boolean): void {
+    const primary = this.toolbarPrimaryEl()?.nativeElement;
+    const tabs = this.tabsEl()?.nativeElement;
+    const controls = this.controlsEl()?.nativeElement;
+    if (!primary || !tabs || !controls) return;
+
+    const available = primary.clientWidth;
+    if (available <= 0) return;
+
+    const rootFontPx =
+      typeof document !== 'undefined'
+        ? parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
+        : 16;
+    const scaleChanged = Math.abs(rootFontPx - this.lastRootFontPx) > 0.25;
+    this.lastRootFontPx = rootFontPx;
+
+    const recheck = forceRecheck || scaleChanged;
+    const isCurrentlyCompact = untracked(() => this.compact());
+
+    if (isCurrentlyCompact && !recheck && this.fullRowWidthThreshold > 0) {
+      if (available < this.fullRowWidthThreshold + 12) {
+        return;
+      }
+    }
+
+    // Temporarily measure the full-label width within the same animation frame (never painted).
+    if (isCurrentlyCompact) {
+      primary.classList.remove('is-compact');
+    }
+
+    const primaryStyle = getComputedStyle(primary);
+    const primaryGap = parseFloat(primaryStyle.columnGap || primaryStyle.gap) || 16;
+    const tabsFullWidth = this.measureSingleLineWidth(tabs);
+    const controlsFullWidth = this.measureSingleLineWidth(controls);
+    const neededFull = Math.ceil(tabsFullWidth + primaryGap + controlsFullWidth);
+    const shouldCompact = neededFull > available + 1;
+
+    if (shouldCompact) {
+      this.fullRowWidthThreshold = neededFull;
+      if (!isCurrentlyCompact) {
+        this.ngZone.run(() => this.compact.set(true));
+      } else {
+        primary.classList.add('is-compact');
+      }
+    } else {
+      this.fullRowWidthThreshold = 0;
+      if (isCurrentlyCompact) {
+        this.ngZone.run(() => this.compact.set(false));
+      }
+    }
+  }
+
   private measureIndicator(initial: boolean): void {
-    const buttons = this.tabButtons();
-    const activeIndex = this.tabs.findIndex((item) => item.id === this.tab());
+    const buttons = untracked(() => this.tabButtons());
+    const activeTab = untracked(() => this.tab());
+    const activeIndex = this.tabs.findIndex((item) => item.id === activeTab);
     const activeEl = activeIndex >= 0 ? buttons[activeIndex]?.nativeElement : null;
     if (!activeEl) return;
 
-    this.indicatorLeft.set(activeEl.offsetLeft);
-    this.indicatorWidth.set(activeEl.offsetWidth);
+    const nextLeft = activeEl.offsetLeft;
+    const nextWidth = activeEl.offsetWidth;
+    const changed =
+      nextLeft !== untracked(() => this.indicatorLeft()) ||
+      nextWidth !== untracked(() => this.indicatorWidth());
 
-    if (initial && !this.indicatorReady()) {
-      requestAnimationFrame(() => this.indicatorReady.set(true));
+    if (changed) {
+      this.ngZone.run(() => {
+        this.indicatorLeft.set(nextLeft);
+        this.indicatorWidth.set(nextWidth);
+      });
+    }
+
+    if (initial && !untracked(() => this.indicatorReady())) {
+      this.ngZone.runOutsideAngular(() => {
+        this.readyFrame = requestAnimationFrame(() => {
+          this.readyFrame = null;
+          this.ngZone.run(() => this.indicatorReady.set(true));
+        });
+      });
     }
   }
 
@@ -219,5 +355,14 @@ export class LibraryToolbar implements AfterViewInit {
   clearSourceFilter(event: MouseEvent): void {
     event.stopPropagation();
     this.sourceFilter.set('all');
+  }
+
+  selectLanguageFilter(language: string): void {
+    this.languageFilter.set(language || 'all');
+  }
+
+  clearLanguageFilter(event: MouseEvent): void {
+    event.stopPropagation();
+    this.languageFilter.set('all');
   }
 }

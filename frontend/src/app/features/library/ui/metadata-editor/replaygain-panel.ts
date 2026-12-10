@@ -1,12 +1,21 @@
 import { HttpErrorResponse } from '@angular/common/http';
-import { ChangeDetectionStrategy, Component, inject, input, output, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  effect,
+  inject,
+  input,
+  output,
+  signal,
+} from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { LucideVolume2, LucideWandSparkles } from '@lucide/angular';
 
 import { InfoTip } from '../../../../shared/components/info-tip/info-tip';
-import { SongManifest, SongsService } from '../../../../shared/services/songs.service';
-import { ToastService } from '../../../../shared/services/toast.service';
+import { SongManifest } from '../../../../shared/services/songs.service';
 import type { MetadataDraft } from './metadata-editor';
+import { SongEditorTasksService } from './song-editor-tasks.service';
 
 @Component({
   selector: 'app-replaygain-panel',
@@ -20,12 +29,18 @@ export class ReplaygainPanel {
   readonly values = input.required<MetadataDraft>();
   readonly valueChange = output<{ field: keyof MetadataDraft; value: string }>();
   readonly changed = output<void>();
+  readonly busyChange = output<boolean>();
 
-  readonly analyzing = signal(false);
+  private readonly tasks = inject(SongEditorTasksService);
+
+  readonly analyzing = computed(() => this.tasks.isTaskRunning(this.song(), 'replaygain'));
   readonly error = signal('');
 
-  private readonly service = inject(SongsService);
-  private readonly toast = inject(ToastService);
+  constructor() {
+    effect(() => {
+      this.busyChange.emit(this.analyzing());
+    });
+  }
 
   set(field: keyof MetadataDraft, value: string): void {
     this.valueChange.emit({ field, value });
@@ -33,30 +48,18 @@ export class ReplaygainPanel {
 
   analyze(): void {
     if (this.analyzing()) return;
-    this.analyzing.set(true);
     this.error.set('');
-    this.service.analyzeSongReplayGain(this.song()).subscribe({
-      next: (result) => {
-        this.set(
-          'replaygain_track_gain',
-          result.replaygain_track_gain == null ? '' : String(result.replaygain_track_gain),
-        );
-        this.set(
-          'replaygain_track_peak',
-          result.replaygain_track_peak == null ? '' : String(result.replaygain_track_peak),
-        );
-        this.analyzing.set(false);
+    void this.tasks.analyzeReplayGain(this.song()).then(
+      () => {
         this.changed.emit();
-        this.toast.success('ReplayGain loudness analyzed.');
       },
-      error: (err: unknown) => {
-        this.analyzing.set(false);
+      (err: unknown) => {
         this.error.set(
           err instanceof HttpErrorResponse
             ? err.error?.detail || err.message
             : 'ReplayGain analysis failed.',
         );
       },
-    });
+    );
   }
 }

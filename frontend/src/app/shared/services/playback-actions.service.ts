@@ -4,11 +4,12 @@ import { firstValueFrom } from 'rxjs';
 
 import { QueueService } from '../../features/queue/data-access/queue.service';
 import { QueueItem } from '../../features/queue/interfaces/queue.models';
+import { LayoutService } from './layout.service';
 import { LibraryService, SongRef, songCover, songKey } from './library.service';
-import { SongManifest, SongsService, songTitle } from './songs.service';
+import { SongManifest, SongsService, songArtist, songTitle } from './songs.service';
 import { PartySessionService, QueueSingerAssignment } from './party-session.service';
 import { AssignmentAnchor, SongAssignmentService } from './song-assignment.service';
-import { ToastService } from './toast.service';
+import { ToastAvatar, ToastService } from './toast.service';
 import { sizedImageUrl } from '../util/image-url';
 import { preloadImage } from '../util/image-preload';
 
@@ -62,6 +63,7 @@ export class PlaybackActions {
   private readonly queue = inject(QueueService);
   private readonly songs = inject(SongsService);
   private readonly library = inject(LibraryService);
+  private readonly layout = inject(LayoutService);
   private readonly party = inject(PartySessionService);
   private readonly router = inject(Router);
   private readonly assignmentService = inject(SongAssignmentService);
@@ -78,7 +80,6 @@ export class PlaybackActions {
       return [];
     }
 
-    // Warm the 768px announcement cover immediately while assignment & queue requests run.
     for (const song of playable.slice(0, 2)) {
       void preloadImage(sizedImageUrl(songCover(song), 768));
     }
@@ -86,15 +87,26 @@ export class PlaybackActions {
     const batchAnchor = this.assignmentService.captureAnchor(anchor);
     const total = playable.length;
     const staged: { song: SongManifest; assignment: QueueSingerAssignment }[] = [];
+    let lastBatchSingerId: string | null = null;
+
     for (let i = 0; i < total; i++) {
       const song = playable[i];
-      const assignment = await this.assignmentService.resolveAssignment(
+      const assignment = await this.assignmentService.resolveAssignmentOrCancel(
         song,
         song.is_duet === true,
         batchAnchor,
         i + 1,
         total,
+        false,
+        undefined,
+        { mode: 'add', turnAfterSingerId: lastBatchSingerId },
       );
+      if (assignment === null) {
+        return [];
+      }
+      if (assignment.primarySingerId) {
+        lastBatchSingerId = assignment.primarySingerId;
+      }
       staged.push({ song, assignment });
     }
 
@@ -120,7 +132,23 @@ export class PlaybackActions {
       void this.router.navigateByUrl('/');
 
       if (staged.length > 1) {
-        this.toast.success(`Added ${staged.length} songs to queue`);
+        this.toast.notify({
+          slotKey: 'queue-add',
+          kind: 'success',
+          eyebrow: 'Playing queue',
+          message: `Added ${staged.length} songs`,
+          detail: `Starting with “${songTitle(staged[0].song)}”`,
+          covers: this.collectCovers(staged.map((s) => s.song)),
+          coverCount: staged.length,
+          icon: 'queue',
+          actions: [
+            {
+              label: 'Queue',
+              dismissOnClick: true,
+              onClick: () => this.layout.setQueueHovered(true),
+            },
+          ],
+        });
       }
 
       return createdTaskIds;
@@ -151,49 +179,124 @@ export class PlaybackActions {
     let anchorTaskId = afterTaskId;
     let first = true;
     const createdTaskIds: string[] = [];
+    const queuedSongs: SongManifest[] = [];
     const total = songs.length;
     let lastAssignment: QueueSingerAssignment | null = null;
+    let lastBatchSingerId: string | null = null;
 
     try {
       for (let i = 0; i < total; i++) {
         const ref = songs[i];
         const fullSong = byKey.get(songKey(ref)) ?? (ref as SongManifest);
         const isDuet = fullSong.is_duet === true;
-        const assignment = await this.assignmentService.resolveAssignment(
+        const assignment = await this.assignmentService.resolveAssignmentOrCancel(
           fullSong,
           isDuet,
           batchAnchor,
           i + 1,
           total,
+          false,
+          undefined,
+          { mode: 'add', turnAfterSingerId: lastBatchSingerId },
         );
+        if (assignment === null) {
+          break;
+        }
         lastAssignment = assignment;
+        if (assignment.primarySingerId) {
+          lastBatchSingerId = assignment.primarySingerId;
+        }
 
         const result: { item: QueueItem } = await firstValueFrom(
           this.queue.addProcessedTrack(ref, atFront && first && !anchorTaskId, anchorTaskId, true),
         );
         this.party.setExplicitQueueAssignment(result.item.task_id, assignment);
         createdTaskIds.push(result.item.task_id);
+        queuedSongs.push(fullSong);
         anchorTaskId = result.item.task_id;
         first = false;
+      }
+
+      if (!createdTaskIds.length) {
+        return [];
       }
 
       if (!atFront && !skipRoundRobin) {
         await this.reorderQueueRoundRobin(createdTaskIds);
       }
 
-      if (createdTaskIds.length === 1) {
-        const ref = songs[0];
-        const fullSong = byKey.get(songKey(ref));
-        const title = fullSong ? songTitle(fullSong) : ('display_title' in ref ? songTitle(ref as SongManifest) : ref.title);
-        const label = lastAssignment ? this.singerLabel(lastAssignment) : null;
-        const verb = atFront ? 'Up next:' : 'Queued';
-        this.toast.success(label ? `${verb} “${title}” for ${label}` : `${verb} “${title}”`);
-      } else if (createdTaskIds.length > 1) {
-        this.toast.success(
-          atFront
-            ? `Queued ${createdTaskIds.length} songs up next`
-            : `Added ${createdTaskIds.length} songs to queue`,
+      const undoEnqueue = (): void => {
+        for (const taskId of createdTaskIds) {
+          this.party.removeQueueAssignment(taskId);
+          this.queue.removeKaraokeTrack(taskId).subscribe({ error: () => undefined });
+        }
+        this.toast.toggle(
+          'queue-add',
+          createdTaskIds.length === 1
+            ? 'Removed from queue'
+            : `Removed ${createdTaskIds.length} songs from queue`,
+          {
+            icon: 'trash',
+            accentColor: '#94a3b8',
+          },
         );
+      };
+
+      const covers = this.collectCovers(queuedSongs);
+      const singerAvatar = lastAssignment ? this.primarySingerAvatar(lastAssignment) : undefined;
+
+      if (createdTaskIds.length === 1) {
+        const song = queuedSongs[0];
+        const title = songTitle(song);
+        const artist = songArtist(song);
+        const label = lastAssignment ? this.singerLabel(lastAssignment) : null;
+        this.toast.notify({
+          slotKey: 'queue-add',
+          kind: 'success',
+          eyebrow: atFront ? 'Up next' : 'Added to queue',
+          message: title,
+          detail: label ? `For ${label}` : artist,
+          covers,
+          avatar: singerAvatar,
+          icon: 'queue',
+          actions: [
+            {
+              label: 'Undo',
+              dismissOnClick: true,
+              onClick: undoEnqueue,
+            },
+            {
+              label: 'Queue',
+              variant: 'primary',
+              dismissOnClick: true,
+              onClick: () => this.layout.setQueueHovered(true),
+            },
+          ],
+        });
+      } else {
+        this.toast.notify({
+          slotKey: 'queue-add',
+          kind: 'success',
+          eyebrow: atFront ? 'Up next' : 'Added to queue',
+          message: `${createdTaskIds.length} songs queued`,
+          detail: `Starting with “${songTitle(queuedSongs[0])}”`,
+          covers,
+          coverCount: createdTaskIds.length,
+          icon: 'queue',
+          actions: [
+            {
+              label: 'Undo',
+              dismissOnClick: true,
+              onClick: undoEnqueue,
+            },
+            {
+              label: 'Queue',
+              variant: 'primary',
+              dismissOnClick: true,
+              onClick: () => this.layout.setQueueHovered(true),
+            },
+          ],
+        });
       }
 
       return createdTaskIds;
@@ -227,6 +330,30 @@ export class PlaybackActions {
     } catch (error) {
       console.warn('Could not apply round-robin queue order:', error);
     }
+  }
+
+  private collectCovers(songs: readonly SongManifest[]): string[] {
+    const out: string[] = [];
+    for (const song of songs) {
+      const url = songCover(song);
+      if (url && !out.includes(url)) {
+        out.push(url);
+        if (out.length >= 3) break;
+      }
+    }
+    return out;
+  }
+
+  private primarySingerAvatar(assignment: QueueSingerAssignment): ToastAvatar | undefined {
+    const roster = this.party.roster();
+    const s1 = roster.find((s) => s.id === assignment.primarySingerId);
+    if (!s1) return undefined;
+    return {
+      name: s1.name,
+      initials: s1.initials,
+      imageUrl: s1.avatar,
+      accentColor: s1.accentColor,
+    };
   }
 
   private singerLabel(assignment: QueueSingerAssignment): string | null {

@@ -1,4 +1,5 @@
 import {
+  DestroyRef,
   Injectable,
   computed,
   effect,
@@ -7,6 +8,7 @@ import {
   untracked,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { firstValueFrom } from 'rxjs';
 
 import {
   AudioPlayerService,
@@ -24,11 +26,14 @@ import {
 import { PartySessionService } from '../../../shared/services/party-session.service';
 import { findPlaybackStems } from '../../../shared/services/playback-actions.service';
 import { PlaybackSettingsService } from '../../../shared/services/playback-settings.service';
+import { PlaybackTransportService } from '../../../shared/services/playback-transport.service';
+import { SearchHistoryService } from '../../../shared/services/search-history.service';
 import {
   SongManifest,
   SongsService,
   resolveMidiBandKeyCompensation,
   resolveSongMidiMelodyChannels,
+  resolveSongMidiMutedChannels,
   songAlbum,
   songArtist,
   songTitle,
@@ -36,6 +41,7 @@ import {
 import { ToastService } from '../../../shared/services/toast.service';
 import { preloadImage } from '../../../shared/util/image-preload';
 import { sizedImageUrl } from '../../../shared/util/image-url';
+import { isAlbumPlaceholder } from '../../../shared/util/metadata-delimiters';
 import { QueueService } from '../../queue/data-access/queue.service';
 import { QueueItem, QueueSnapshot } from '../../queue/interfaces/queue.models';
 import { AnnouncementGate } from './announcement-gate';
@@ -55,6 +61,14 @@ import {
 export { ANNOUNCEMENT_HOLD_MS };
 export type { AnnouncementSinger, PrePlayClock, SongAnnouncement };
 
+const INITIAL_LYRICS_WAIT_CAP_MS = 3000;
+
+function lyricsSignature(song: SongManifest | null): string {
+  if (!song) return '';
+  const urls = (song.lyrics ?? []).map((f) => f.url).join('|');
+  return `${song.lyrics_level ?? 'none'}|${song.is_duet ? 1 : 0}|${song.midi_lyrics_url ?? ''}|${urls}`;
+}
+
 @Injectable()
 export class NowPlayingControllerService {
   readonly lyricsService = inject(LyricsService);
@@ -69,7 +83,10 @@ export class NowPlayingControllerService {
   private readonly songsService = inject(SongsService);
   private readonly entryActions = inject(EntryActionsService);
   private readonly library = inject(LibraryService);
+  private readonly searchHistory = inject(SearchHistoryService);
+  private readonly transport = inject(PlaybackTransportService);
   private readonly toast = inject(ToastService);
+  private readonly destroyRef = inject(DestroyRef);
 
   private readonly gate = new AnnouncementGate();
   private readonly loader = new NowPlayingTrackLoader();
@@ -92,6 +109,12 @@ export class NowPlayingControllerService {
   readonly preparingTrack = signal(false);
   readonly autoSyncingLyrics = signal(false);
   readonly queueEndedAtStart = signal(false);
+
+  private readonly initialLyricsDeferred = signal(false);
+  private readonly backgroundLyricsSyncing = signal(false);
+  readonly syncingLyrics = computed(
+    () => this.initialLyricsDeferred() || this.backgroundLyricsSyncing(),
+  );
 
   readonly queueSnapshot = signal<QueueSnapshot>({
     karaoke_queue: [],
@@ -271,8 +294,50 @@ export class NowPlayingControllerService {
 
   private queuedAutoplayTaskId: string | null = null;
   private manifestRequest = 0;
+  private lastPrewarmedTaskId: string | null = null;
+  private lastRecordedPlayKey: string | null = null;
+  private readonly midiReflowAttempted = new Set<string>();
+  private readonly enrichAttempted = new Set<string>();
 
   constructor() {
+    // Mirror exact dock transport & progress state to root PlaybackTransportService (Mini Lyrics).
+    const unbindTransport = this.transport.bind({
+      togglePlayback: () => this.togglePlayback(),
+      playNext: () => this.playNext(),
+      playPrevious: () => this.playPrevious(),
+    });
+    this.destroyRef.onDestroy(() => unbindTransport());
+
+    effect(() => {
+      this.transport.sync({
+        isPlaying: this.isTransportPlaying(),
+        transitioning:
+          this.audioPlayer.transitioning() || this.preparingTrack() || this.switchingMode(),
+        leadInActive: this.leadInActive(),
+        announcementActive: this.announcement() !== null,
+        progressRatio: this.timelineProgressRatio(),
+        currentSeconds: this.displayCurrentSeconds(),
+        durationSeconds: this.displayDurationSeconds(),
+        hasNext: this.hasNext(),
+        hasPrevious: this.hasPrevious(),
+        processing: this.selectedTrackProcessing(),
+        processingPaused: this.selectedTrackPaused(),
+      });
+    });
+
+    // Silently record real song plays to refine search ranking (never shown as a visible history list).
+    effect(() => {
+      const playing = this.audioPlayer.isPlaying();
+      const song = this.selectedManifest();
+      const playKey = this.currentPlaybackKey();
+      if (!playing || !song || !playKey) return;
+      untracked(() => {
+        if (this.lastRecordedPlayKey === playKey) return;
+        this.lastRecordedPlayKey = playKey;
+        this.searchHistory.recordPlayback(song);
+      });
+    });
+
     // Load symbolic MIDI/KAR melody guide whenever song or mode updates (skipped while actively switching).
     effect(() => {
       const manifest = this.selectedManifest();
@@ -287,28 +352,71 @@ export class NowPlayingControllerService {
       });
     });
 
-    // Reflect live manifest updates without causing cover image reloads when unchanged.
+    // Pre-warm the next queued track's manifest, cover, lyrics, and MIDI binary during the Up Next window.
+    effect(() => {
+      const active = this.upNextWindowActive();
+      const next = this.queuePreview()[0] ?? null;
+      if (!active || !next || next.status !== 'completed') return;
+      if (next.task_id === this.lastPrewarmedTaskId) return;
+      this.lastPrewarmedTaskId = next.task_id;
+      untracked(() => this.loader.prewarmNextTrack(next));
+    });
+
+    // Reflect live manifest updates (including renames, cover edits, MIDI layers/mutes, and lyrics updates).
     effect(() => {
       const updated = this.songsService.currentSong();
       if (!updated) return;
       untracked(() => {
         const current = this.selectedManifest();
+        if (!current || current === updated) return;
+
+        const prevLyricsSig = lyricsSignature(current);
+        const nextLyricsSig = lyricsSignature(updated);
+        const nextCover = sizedImageUrl(songCover(updated), 768);
+
+        this.selectedManifest.set(updated);
+        this.setCoverUrlIfChanged(nextCover, false);
+        this.lyricsOffsetMs.set(updated.lyrics_offset_ms ?? 0);
+        this.audioPlayer.setMediaMetadata({
+          title: songTitle(updated),
+          artist: songArtist(updated),
+          album: songAlbum(updated),
+          artworkUrl: nextCover,
+        });
+
+        this.selectedTrack.update((track) =>
+          track
+            ? {
+                ...track,
+                artist: updated.artist,
+                album: updated.album,
+                title: updated.title,
+                raw_artist: songArtist(updated),
+                raw_album: songAlbum(updated),
+                raw_title: songTitle(updated),
+                cover_url: songCover(updated),
+                lyrics_level: updated.lyrics_level,
+                is_duet: updated.is_duet,
+              }
+            : null,
+        );
+
         if (
-          current &&
-          current !== updated &&
-          current.artist === updated.artist &&
-          current.album === updated.album &&
-          current.title === updated.title
+          this.midiPlayer.isLoaded() &&
+          updated.midi_url &&
+          this.midiPlayer.activeMidiUrl() === updated.midi_url
         ) {
-          this.selectedManifest.set(updated);
-          this.setCoverUrlIfChanged(sizedImageUrl(songCover(updated), 768), true);
-          this.lyricsOffsetMs.set(updated.lyrics_offset_ms ?? 0);
-          if (
-            this.midiPlayer.isLoaded() &&
-            updated.midi_url &&
-            this.midiPlayer.activeMidiUrl() === updated.midi_url
-          ) {
-            this.midiPlayer.setMelodyChannels(resolveSongMidiMelodyChannels(updated));
+          this.midiPlayer.setMelodyChannels(resolveSongMidiMelodyChannels(updated));
+          this.midiPlayer.setMutedChannels(resolveSongMidiMutedChannels(updated));
+        }
+
+        if (prevLyricsSig !== nextLyricsSig) {
+          const hasAnyLyrics =
+            (updated.lyrics?.length ?? 0) > 0 || Boolean(updated.midi_lyrics_url);
+          if (hasAnyLyrics) {
+            void this.loadLyricsFor(updated, this.playbackMode(), true);
+          } else {
+            this.lyricsService.clearLyrics();
           }
         }
       });
@@ -426,6 +534,17 @@ export class NowPlayingControllerService {
     this.audioPlayer.seek(mediaSec);
   }
 
+  /** Keyboard shortcut helper (← / →): jumps backward or forward on the display timeline. */
+  seekRelativeSeconds(deltaSec: number): void {
+    const total = this.displayDurationSeconds();
+    if (!total || !this.audioPlayer.duration() || !Number.isFinite(deltaSec)) return;
+    if (this.announcement() || this.leadInActive()) {
+      this.dismissAnnouncement(true);
+    }
+    const target = Math.max(0, Math.min(total, this.displayCurrentSeconds() + deltaSec));
+    this.seekDisplaySeconds(target);
+  }
+
   /**
    * Race-free, glitch-free hybrid switch between Original studio audio stems and Karaoke MIDI.
    * Cleanly cancels any active announcement/countdown gate, preserves playing/paused intent,
@@ -438,7 +557,6 @@ export class NowPlayingControllerService {
     if (nextMode === 'midi' && !this.canPlayMidi()) return;
     if (nextMode === 'audio' && !this.canPlayAudio()) return;
 
-    // Capture transport intent BEFORE cancelling any active announcement / pre-play gate.
     const shouldResume = this.isTransportPlaying();
     const wasInGate = this.gate.isInGatePhase();
     if (wasInGate) {
@@ -447,6 +565,8 @@ export class NowPlayingControllerService {
 
     const request = ++this.manifestRequest;
     this.preparingTrack.set(false);
+    this.initialLyricsDeferred.set(false);
+    this.backgroundLyricsSyncing.set(false);
     this.switchingMode.set(true);
     this.switchingToMode.set(nextMode);
     this.playbackError.set('');
@@ -463,8 +583,6 @@ export class NowPlayingControllerService {
 
       const guidePromise = this.melodyGuide.loadForSong(manifest, nextMode).catch(() => undefined);
 
-      // If switching before initial stems/MIDI finished loading (e.g. during announcement card),
-      // load the requested mode directly and start playback if the transport was active.
       if (!this.audioPlayer.hasMedia) {
         this.loader.resetLoadedKey();
         this.playbackMode.set(nextMode);
@@ -527,28 +645,61 @@ export class NowPlayingControllerService {
     }
   }
 
-  /** Keyboard shortcut helper ('S'): toggles Original <-> Karaoke MIDI on hybrid songs. */
+  /** Keyboard shortcut helper (default 'S'): toggles Original <-> Karaoke MIDI on hybrid songs. */
   togglePlaybackModeShortcut(): void {
     if (!this.canSwitchPlaybackMode() || this.switchingMode()) return;
     const next: PlaybackSourceMode = this.playbackMode() === 'midi' ? 'audio' : 'midi';
     void this.setPlaybackMode(next);
+    this.toast.toggle(
+      'playback-mode',
+      next === 'midi' ? 'Audio: Karaoke MIDI' : 'Audio: Original stems',
+      {
+        icon: next === 'midi' ? 'music' : 'disc',
+        accentColor: next === 'midi' ? '#f5c26b' : '#6fd3e3',
+      },
+    );
   }
 
-  /** Keyboard shortcut helper ('M'): cycles Guide Melody Off -> Manual -> Auto -> Off. */
+  /** Keyboard shortcut helper (default 'G'): cycles Guide Melody Off -> Manual -> Auto -> Off. */
   cycleGuideMelodyModeShortcut(): void {
     if (!this.canControlGuideMelody()) return;
     const next = this.melodyGuide.cycleMode();
-    const label = next === 'off' ? 'Off' : next === 'manual' ? 'Manual' : 'Auto';
-    this.toast.show(`Guide melody: ${label}`, 'info');
+    const label = next === 'off' ? 'Off' : next === 'manual' ? 'Manual' : 'Auto-duck';
+    this.toast.toggle('guide-melody', `Guide melody: ${label}`, {
+      icon: 'music',
+      accentColor: next === 'off' ? '#94a3b8' : next === 'auto' ? '#71cfa9' : '#6fd3e3',
+    });
+  }
+
+  /** Keyboard shortcut helper (default ',' / '.'): nudges lyrics offset by ±0.1s and saves. */
+  nudgeLyricsOffsetShortcut(deltaSec: number): void {
+    const song = this.selectedManifest();
+    if (
+      !song ||
+      !this.lyricsService.lyrics()?.length ||
+      (this.playbackMode() === 'midi' && !!song.midi_lyrics_url)
+    ) {
+      return;
+    }
+    this.adjustLyricsOffset(deltaSec);
+    const ms = this.lyricsOffsetMs();
+    const sec = (ms / 1000).toFixed(1);
+    const sign = ms > 0 ? '+' : '';
+    this.toast.toggle('lyrics-offset', `Lyrics timing: ${sign}${sec}s`, {
+      icon: 'sliders',
+      accentColor: ms === 0 ? '#94a3b8' : '#b6a8e6',
+    });
   }
 
   private buildMidiSource(manifest: SongManifest): MidiPlaybackSource | null {
     if (!manifest.has_midi_karaoke || !manifest.midi_url) return null;
     const melodyChannels = resolveSongMidiMelodyChannels(manifest);
+    const mutedChannels = resolveSongMidiMutedChannels(manifest);
     return {
       midiUrl: manifest.midi_url,
       melodyChannel: manifest.midi_melody_channel ?? melodyChannels[0] ?? null,
       melodyChannels,
+      mutedChannels,
       fallbackDuration: manifest.midi_duration_seconds ?? manifest.duration_seconds ?? null,
       keyCompensationSemitones: resolveMidiBandKeyCompensation(manifest.midi_alignment),
     };
@@ -747,12 +898,6 @@ export class NowPlayingControllerService {
     void this.playQueueItem(track);
   }
 
-  /**
-   * Unified Play/Pause control:
-   * - During active announcement/lead-in padding: pauses or resumes the countdown in place.
-   * - During smart/immediate intro playback: pauses/resumes both the audio and announcement hold together.
-   * - During normal playback: toggles audio/MIDI play/pause.
-   */
   async togglePlayback(): Promise<void> {
     if (this.audioPlayer.isPlaying()) {
       this.audioPlayer.pause();
@@ -841,7 +986,10 @@ export class NowPlayingControllerService {
     const song = this.selectedManifest();
     if (!song || this.autoSyncingLyrics()) return;
     if (song.is_midi_only || (this.playbackMode() === 'midi' && !!song.midi_lyrics_url)) {
-      this.toast.show('MIDI Karaoke lyrics are already locked to the track.', 'info');
+      this.toast.toggle('lyrics-offset', 'MIDI lyrics are already locked to track', {
+        icon: 'music',
+        accentColor: '#f5c26b',
+      });
       return;
     }
     this.autoSyncingLyrics.set(true);
@@ -866,9 +1014,17 @@ export class NowPlayingControllerService {
           const sec = (res.offset_ms / 1000).toFixed(2);
           const sign = res.offset_ms > 0 ? '+' : '';
           const conf = Math.round((res.confidence ?? 0) * 100);
-          this.toast.success(`Lyrics synced (${sign}${sec}s · ${conf}% confidence).`);
+          this.toast.notify({
+            slotKey: 'lyrics-offset',
+            kind: 'success',
+            icon: 'sparkles',
+            message: `Lyrics synced (${sign}${sec}s)`,
+            detail: `${conf}% vocal match confidence`,
+          });
         } else {
-          this.toast.show(res.reason || 'Could not improve lyrics sync.', 'info');
+          this.toast.toggle('lyrics-offset', res.reason || 'Could not improve lyrics sync', {
+            icon: 'info',
+          });
         }
       },
       error: (err: { error?: { detail?: string } }) => {
@@ -924,6 +1080,8 @@ export class NowPlayingControllerService {
     if (updated.status !== 'completed') {
       this.manifestRequest++;
       this.gate.cancel();
+      this.initialLyricsDeferred.set(false);
+      this.backgroundLyricsSyncing.set(false);
       this.audioPlayer.transitioning.set(false);
       this.audioPlayer.pause();
       if (this.selectedManifest()) this.lyricsService.clearLyrics();
@@ -953,9 +1111,13 @@ export class NowPlayingControllerService {
 
   private stopPlayback(): void {
     this.manifestRequest++;
+    this.lastPrewarmedTaskId = null;
+    this.lastRecordedPlayKey = null;
     this.queueEndedAtStart.set(false);
     this.gate.cancel();
     this.preparingTrack.set(false);
+    this.initialLyricsDeferred.set(false);
+    this.backgroundLyricsSyncing.set(false);
     this.switchingMode.set(false);
     this.switchingToMode.set(null);
     this.melodyGuide.resume();
@@ -986,7 +1148,10 @@ export class NowPlayingControllerService {
     const request = ++this.manifestRequest;
     const isCompleted = track.status === 'completed';
 
+    this.lastPrewarmedTaskId = null;
     this.queueEndedAtStart.set(false);
+    this.initialLyricsDeferred.set(false);
+    this.backgroundLyricsSyncing.set(false);
     this.switchingMode.set(false);
     this.switchingToMode.set(null);
     this.melodyGuide.resume();
@@ -1096,7 +1261,10 @@ export class NowPlayingControllerService {
     queueTaskId: string | null = null,
   ): Promise<void> {
     const request = ++this.manifestRequest;
+    this.lastPrewarmedTaskId = null;
     this.queueEndedAtStart.set(false);
+    this.initialLyricsDeferred.set(false);
+    this.backgroundLyricsSyncing.set(false);
     this.switchingMode.set(false);
     this.switchingToMode.set(null);
     this.melodyGuide.resume();
@@ -1166,9 +1334,12 @@ export class NowPlayingControllerService {
           this.songsService.setNowPlaying(fullSong, queueTaskId);
         }
         const [, mediaReady] = await Promise.all([
-          this.loadLyricsFor(fullSong, mode),
+          this.loadLyricsBounded(fullSong, mode, request),
           this.preparePlayback(fullSong, mode, request),
         ]);
+        if (isCurrent()) {
+          this.triggerBackgroundEnrichment(fullSong, request);
+        }
         return mediaReady;
       };
 
@@ -1239,10 +1410,155 @@ export class NowPlayingControllerService {
     }
 
     const [, ready] = await Promise.all([
-      this.loadLyricsFor(manifest, mode),
+      this.loadLyricsBounded(manifest, mode, request),
       this.preparePlayback(manifest, mode, request),
     ]);
+    if (this.manifestRequest === request) {
+      this.triggerBackgroundEnrichment(manifest, request);
+    }
     return ready && this.manifestRequest === request;
+  }
+
+  private loadLyricsBounded(
+    song: SongManifest,
+    mode: PlaybackSourceMode,
+    request: number,
+  ): Promise<void> {
+    let settled = false;
+    const lyricsTask = this.loadLyricsFor(song, mode, false).finally(() => {
+      settled = true;
+      if (this.manifestRequest === request) {
+        this.initialLyricsDeferred.set(false);
+      }
+    });
+
+    return new Promise<void>((resolve) => {
+      const timer = setTimeout(() => {
+        if (!settled && this.manifestRequest === request) {
+          this.initialLyricsDeferred.set(true);
+        }
+        resolve();
+      }, INITIAL_LYRICS_WAIT_CAP_MS);
+
+      void lyricsTask.finally(() => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+  }
+
+  private applyLiveEnrichedManifest(
+    previous: SongManifest,
+    enriched: SongManifest,
+    request: number,
+  ): void {
+    this.library.replaceSong(previous, enriched);
+    if (this.manifestRequest !== request) return;
+
+    const current = this.selectedManifest() ?? previous;
+    const prevLyricsSig = lyricsSignature(current);
+    const nextLyricsSig = lyricsSignature(enriched);
+    const prevCover = songCover(current);
+    const nextRawCover = songCover(enriched);
+
+    this.selectedManifest.set(enriched);
+    this.songsService.setNowPlaying(enriched, this.selectedTrack()?.task_id ?? null);
+
+    if (nextRawCover && nextRawCover !== prevCover) {
+      const cover = sizedImageUrl(nextRawCover, 768);
+      const previewCover = sizedImageUrl(nextRawCover, 128);
+      void preloadImage(cover);
+      this.setCoverUrlIfChanged(cover, true);
+
+      const activeIntro = this.announcement();
+      if (activeIntro && !activeIntro.exiting) {
+        this.gate.update(activeIntro.id, (cur) => ({
+          ...cur,
+          title: songTitle(enriched),
+          artist: songArtist(enriched),
+          album: songAlbum(enriched),
+          coverUrl: cover ?? cur.coverUrl,
+          previewCoverUrl: previewCover ?? cur.previewCoverUrl,
+        }));
+      }
+
+      this.audioPlayer.setMediaMetadata({
+        title: songTitle(enriched),
+        artist: songArtist(enriched),
+        album: songAlbum(enriched),
+        artworkUrl: cover ?? this.coverUrl(),
+      });
+    }
+
+    this.selectedTrack.update((track) =>
+      track
+        ? {
+            ...track,
+            raw_title: songTitle(enriched),
+            raw_artist: songArtist(enriched),
+            raw_album: songAlbum(enriched),
+            cover_url: nextRawCover ?? track.cover_url,
+            lyrics_level: enriched.lyrics_level,
+            is_duet: enriched.is_duet,
+          }
+        : null,
+    );
+
+    if (prevLyricsSig !== nextLyricsSig) {
+      void this.loadLyricsFor(enriched, this.playbackMode(), true);
+    }
+
+    this.queueService.refresh(true);
+  }
+
+  private triggerBackgroundEnrichment(song: SongManifest, request: number): void {
+    const key = songKey(song);
+
+    if (
+      song.is_midi_only &&
+      this.playbackSettings.autoReflowMidiLyrics() &&
+      !this.midiReflowAttempted.has(key)
+    ) {
+      this.midiReflowAttempted.add(key);
+      this.backgroundLyricsSyncing.set(true);
+      void firstValueFrom(this.songsService.autoFetchLyrics(song, { reflow_midi: true }))
+        .then((res) => {
+          if (res.song) {
+            this.applyLiveEnrichedManifest(song, res.song, request);
+          }
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          if (this.manifestRequest === request) {
+            this.backgroundLyricsSyncing.set(false);
+          }
+        });
+    }
+
+    const needsCover = !songCover(song);
+    const needsMeta =
+      song.is_midi_only === true &&
+      (isAlbumPlaceholder(songAlbum(song)) || !song.genre || !song.year);
+
+    if (
+      this.playbackSettings.autoFetchMissingMetadata() &&
+      (needsCover || needsMeta) &&
+      !this.enrichAttempted.has(key)
+    ) {
+      this.enrichAttempted.add(key);
+      void firstValueFrom(
+        this.songsService.enrichSongMetadata(song, {
+          fetch_cover: needsCover,
+          fetch_metadata: needsMeta,
+        }),
+      )
+        .then((res) => {
+          if (res.song) {
+            this.applyLiveEnrichedManifest(song, res.song, request);
+          }
+        })
+        .catch(() => undefined);
+    }
   }
 
   private async loadManifestAndLyrics(track: QueueItem): Promise<void> {

@@ -29,7 +29,8 @@ app-dropdown {
   cursor: pointer;
   transition: background-color 160ms ease, box-shadow 160ms ease;
 
-  &:hover:not(:disabled) {
+  &:hover:not(:disabled),
+  &:focus-visible:not(:disabled) {
     background: rgba(255, 255, 255, 0.13);
   }
 
@@ -106,8 +107,9 @@ app-dropdown {
   cursor: pointer;
   transition: background-color 140ms ease, color 140ms ease;
 
-  &:hover {
-    background: rgba(255, 255, 255, 0.13);
+  &:hover,
+  &:focus-visible {
+    background: rgba(255, 255, 255, 0.14);
     color: #fff;
   }
 

@@ -1,5 +1,6 @@
 export type VoiceType = 'Bass' | 'Baritone' | 'Tenor' | 'Alto' | 'Mezzo-Soprano' | 'Soprano';
 export type ProfileVoiceType = VoiceType | 'Uncalibrated';
+export type VocalCharacter = 'auto' | 'male' | 'neutral' | 'female';
 
 export interface UserProfile {
   id: string;
@@ -8,6 +9,10 @@ export interface UserProfile {
   initials: string;
   accentColor: string;
   voiceType: ProfileVoiceType;
+  /** Optional explicit formant character; defaults to 'auto' (inferred from calibrated range & voiceType). */
+  voiceCharacter?: VocalCharacter;
+  /** Measured acoustic F1–F3 vocal-tract formant centroid in Hz (900–2400 Hz) from Vocal Range Calibration. */
+  vocalFormantHz?: number | null;
   minHz: number | null;
   maxHz: number | null;
   minNote: string | null;

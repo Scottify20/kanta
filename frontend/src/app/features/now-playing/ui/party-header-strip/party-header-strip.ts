@@ -4,6 +4,7 @@ import {
   DestroyRef,
   ElementRef,
   Injector,
+  NgZone,
   TemplateRef,
   ViewContainerRef,
   afterNextRender,
@@ -19,20 +20,32 @@ import {
 import { toSignal } from '@angular/core/rxjs-interop';
 import { Overlay, OverlayRef } from '@angular/cdk/overlay';
 import { TemplatePortal } from '@angular/cdk/portal';
-import { LucideBookmark, LucidePencil, LucideUserMinus } from '@lucide/angular';
+import {
+  LucideBookmark,
+  LucideGripVertical,
+  LucidePencil,
+  LucideRefreshCw,
+  LucideUserMinus,
+  LucideUsers,
+} from '@lucide/angular';
 
-import { PopupHoverGroupService, PopupPanel } from '../../../../shared/components/popup-panel/popup-panel';
+import {
+  PopupHoverGroupService,
+  PopupPanel,
+} from '../../../../shared/components/popup-panel/popup-panel';
 import { SongAssignmentDialog } from '../../../../shared/components/song-assignment-dialog/song-assignment-dialog';
+import { Tooltip } from '../../../../shared/directives/tooltip';
 import { PopupStateService } from '../../../../shared/services/popup-state.service';
 import {
   PartySessionService,
   QueueSingerAssignment,
   UserProfile,
 } from '../../../../shared/services/party-session.service';
+import { PlaybackActions } from '../../../../shared/services/playback-actions.service';
 import { SongsService } from '../../../../shared/services/songs.service';
+import { ToastAvatar, ToastService } from '../../../../shared/services/toast.service';
 import { QueueService } from '../../../queue/data-access/queue.service';
 import { QueueItem } from '../../../queue/interfaces/queue.models';
-import { ToastService } from '../../../../shared/services/toast.service';
 import { VocalRangeModal } from '../../../settings/ui/vocal-range-modal/vocal-range-modal';
 
 import {
@@ -42,7 +55,10 @@ import {
 } from './party-queue-preview/party-queue-preview';
 import { PartyAddSinger } from './party-add-singer/party-add-singer';
 import { PartyEditSinger } from './party-edit-singer/party-edit-singer';
-import { PartyRemoveSinger, RemoveSingerConfirmation } from './party-remove-singer/party-remove-singer';
+import {
+  PartyRemoveSinger,
+  RemoveSingerConfirmation,
+} from './party-remove-singer/party-remove-singer';
 import { computeInitials } from './party-singer-form.util';
 
 interface ActiveMorphGhost extends UpNextMorphPayload {
@@ -71,8 +87,22 @@ interface HeaderRectSnapshot {
   prevVisibleInactive: UserProfile[];
 }
 
+interface RosterDragState {
+  pointerId: number;
+  singerId: string;
+  rowEl: HTMLElement;
+  anchorY: number;
+  startY: number;
+  rowStride: number;
+  activeIndex: number;
+  moved: boolean;
+  didReorder: boolean;
+}
+
 const MORPH_DURATION_MS = 380;
 const HEADER_FLIP_MS = 340;
+const ROW_FLIP_MS = 210;
+const DRAG_THRESHOLD_PX = 4;
 const FLUID_EASING = 'cubic-bezier(0.22, 1, 0.36, 1)';
 
 @Component({
@@ -81,14 +111,18 @@ const FLUID_EASING = 'cubic-bezier(0.22, 1, 0.36, 1)';
   imports: [
     PopupPanel,
     SongAssignmentDialog,
+    Tooltip,
     VocalRangeModal,
     PartyQueuePreview,
     PartyAddSinger,
     PartyEditSinger,
     PartyRemoveSinger,
     LucideBookmark,
+    LucideGripVertical,
     LucidePencil,
+    LucideRefreshCw,
     LucideUserMinus,
+    LucideUsers,
   ],
   templateUrl: './party-header-strip.html',
   styleUrl: './party-header-strip.scss',
@@ -106,6 +140,7 @@ export class PartyHeaderStrip {
 
   protected readonly party = inject(PartySessionService);
   protected readonly hoverGroups = inject(PopupHoverGroupService);
+  private readonly playbackActions = inject(PlaybackActions);
   private readonly songs = inject(SongsService);
   private readonly queue = inject(QueueService);
   private readonly popups = inject(PopupStateService);
@@ -113,13 +148,15 @@ export class PartyHeaderStrip {
   private readonly overlay = inject(Overlay);
   private readonly viewContainer = inject(ViewContainerRef);
   private readonly injector = inject(Injector);
+  private readonly ngZone = inject(NgZone);
   private readonly destroyRef = inject(DestroyRef);
   private readonly queueSnapshot = toSignal(this.queue.queue$, { initialValue: null });
 
   private readonly partyPopupGroup = viewChild<ElementRef<HTMLElement>>('partyPopupGroup');
   private readonly queuePreviewComp = viewChild(PartyQueuePreview);
-  private readonly singerMenu = viewChild<PopupPanel>('singerMenu');
   private readonly songAssignMenu = viewChild<PopupPanel>('songAssignMenu');
+  private readonly rosterMoreMenu = viewChild<PopupPanel>('rosterMoreMenu');
+  private readonly rosterListEl = viewChild<ElementRef<HTMLElement>>('rosterListEl');
   private readonly editSingerComponent = viewChild(PartyEditSinger);
   private readonly addSingerComponent = viewChild(PartyAddSinger);
   private readonly removeSingerComponent = viewChild(PartyRemoveSinger);
@@ -136,8 +173,8 @@ export class PartyHeaderStrip {
   private readonly morphFromEl = viewChild<ElementRef<HTMLElement>>('morphFromEl');
   private readonly morphToEl = viewChild<ElementRef<HTMLElement>>('morphToEl');
 
-  readonly selectedSinger = signal<UserProfile | null>(null);
   readonly editingProfile = signal<UserProfile | null>(null);
+  readonly draggingSingerId = signal<string | null>(null);
 
   readonly activatingSingerId = signal<string | null>(null);
   readonly handoffLanded = signal(false);
@@ -155,6 +192,7 @@ export class PartyHeaderStrip {
   private lastVisibleInactive: UserProfile[] = [];
   private exitCounter = 0;
   private headerFlipSeq = 0;
+  private rowFlipSeq = 0;
 
   private activateTimer: ReturnType<typeof setTimeout> | null = null;
   private landedTimer: ReturnType<typeof setTimeout> | null = null;
@@ -167,6 +205,7 @@ export class PartyHeaderStrip {
   private morphAnimations: Animation[] = [];
   private elementAnimations = new WeakMap<HTMLElement, Animation>();
   private activeHeaderAnimations = new Set<Animation>();
+  private rosterDrag: RosterDragState | null = null;
 
   readonly currentSong = this.songs.currentSong;
 
@@ -180,22 +219,71 @@ export class PartyHeaderStrip {
     const isDuet = this.currentSong()?.is_duet === true || this.currentQueueItem()?.is_duet === true;
     if (!isDuet) return null;
     const taskId = this.songs.currentQueueTaskId();
-    const primary = (taskId ? this.party.queueSinger(taskId, 'primary') : null) ?? this.party.currentSinger();
-    const secondary = (taskId ? this.party.queueSinger(taskId, 'secondary') : null) ?? this.party.currentDuetSinger();
+    if (taskId) {
+      const primary = this.party.queueSinger(taskId, 'primary');
+      const secondary = this.party.queueSinger(taskId, 'secondary');
+      if (!primary || !secondary || primary.id === secondary.id) return null;
+      return { primary, secondary };
+    }
+    const primary = this.party.currentSinger();
+    const secondary = this.party.currentDuetSinger();
     if (!primary || !secondary || primary.id === secondary.id) return null;
     return { primary, secondary };
   });
 
   readonly activeSoloSinger = computed<UserProfile | null>(() => {
     if (this.mergedDuetSingers()) return null;
-    return this.party.currentSinger() ?? this.party.roster()[0] ?? null;
+    const taskId = this.songs.currentQueueTaskId();
+    if (taskId) {
+      return this.party.queueSinger(taskId, 'primary') ?? this.party.queueSinger(taskId, 'secondary');
+    }
+    return this.party.currentSinger();
+  });
+
+  readonly activeChipStateId = computed<string>(() => {
+    const duet = this.mergedDuetSingers();
+    if (duet) return 'duet-merged';
+    return this.activeSoloSinger()?.id ?? 'anyone';
+  });
+
+  readonly currentChipPrimaryColor = computed<string>(() => {
+    const duet = this.mergedDuetSingers();
+    if (duet) return duet.primary.accentColor;
+    return this.activeSoloSinger()?.accentColor ?? '#ffffff';
+  });
+
+  readonly currentChipSecondaryColor = computed<string>(() => {
+    const duet = this.mergedDuetSingers();
+    if (duet) return duet.secondary.accentColor;
+    return this.activeSoloSinger()?.accentColor ?? '#ffffff';
+  });
+
+  readonly currentChipAriaLabel = computed<string>(() => {
+    const duet = this.mergedDuetSingers();
+    if (duet) {
+      return `Duet: ${duet.primary.name} & ${duet.secondary.name}. Click to reassign.`;
+    }
+    const solo = this.activeSoloSinger();
+    if (solo) {
+      return `${solo.name}. Click to reassign singer.`;
+    }
+    return 'Anyone singing. Click to assign a singer.';
+  });
+
+  readonly currentChipTitle = computed<string | null>(() => {
+    if (this.hoverGroups.isArmed('party-header')) return null;
+    const duet = this.mergedDuetSingers();
+    if (duet) return `${duet.primary.name} & ${duet.secondary.name} · Click to reassign`;
+    const solo = this.activeSoloSinger();
+    if (solo) return `${solo.name} · Click to reassign`;
+    return 'Anyone · Click to assign a singer';
   });
 
   private readonly activeSingerKey = computed<string>(() => {
     const duet = this.mergedDuetSingers();
     if (duet) return `duet:${duet.primary.id}:${duet.secondary.id}`;
     const solo = this.activeSoloSinger();
-    return solo ? `solo:${solo.id}` : 'none';
+    return solo ? `solo:${solo.id}` : 'anyone';
   });
 
   readonly inactiveSingers = computed<UserProfile[]>(() => {
@@ -216,10 +304,11 @@ export class PartyHeaderStrip {
     const active = this.activeSingerKey();
     const visible = this.visibleInactiveSingers().map((s) => s.id).join(',');
     const overflow = Math.max(0, this.inactiveSingers().length - 3);
+    const turns = this.party.roundRobinEnabled() ? 1 : 0;
     const activeName = this.mergedDuetSingers()
       ? `${this.mergedDuetSingers()!.primary.name}&${this.mergedDuetSingers()!.secondary.name}`
-      : (this.activeSoloSinger()?.name ?? '');
-    return `${active}|${activeName}|${visible}|${overflow}`;
+      : (this.activeSoloSinger()?.name ?? 'Anyone');
+    return `${active}|${activeName}|${visible}|${overflow}|${turns}`;
   });
 
   readonly currentSongAssignment = computed<QueueSingerAssignment>(() => {
@@ -240,6 +329,54 @@ export class PartyHeaderStrip {
     };
   });
 
+  private readonly onRosterPointerMove = (event: PointerEvent): void => {
+    const drag = this.rosterDrag;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+
+    const rawDy = event.clientY - drag.startY;
+    if (!drag.moved) {
+      if (Math.abs(rawDy) < DRAG_THRESHOLD_PX) return;
+      drag.moved = true;
+      this.ngZone.run(() => this.draggingSingerId.set(drag.singerId));
+    }
+
+    const offsetY = event.clientY - drag.anchorY;
+    const roster = untracked(() => this.party.roster());
+    const deltaIdx = Math.round(offsetY / Math.max(1, drag.rowStride));
+    const nextIndex = Math.max(0, Math.min(roster.length - 1, drag.activeIndex + deltaIdx));
+
+    if (nextIndex !== drag.activeIndex) {
+      const beforeRects = this.captureRosterRowRects();
+      const ids = roster.map((s) => s.id);
+      const [movedId] = ids.splice(drag.activeIndex, 1);
+      ids.splice(nextIndex, 0, movedId);
+
+      drag.anchorY += (nextIndex - drag.activeIndex) * drag.rowStride;
+      drag.activeIndex = nextIndex;
+      drag.didReorder = true;
+
+      this.ngZone.run(() => {
+        this.party.reorderRoster(ids);
+        this.scheduleRosterRowFlip(beforeRects, drag.singerId);
+      });
+    }
+
+    const liveDy = event.clientY - drag.anchorY;
+    drag.rowEl.style.transform = `translate3d(0, ${liveDy.toFixed(1)}px, 0) scale(1.018)`;
+  };
+
+  private readonly onRosterPointerUp = (event: PointerEvent): void => {
+    const drag = this.rosterDrag;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    this.finishRosterDrag(false);
+  };
+
+  private readonly onRosterPointerCancel = (event: PointerEvent): void => {
+    const drag = this.rosterDrag;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    this.finishRosterDrag(true);
+  };
+
   constructor() {
     effect((onCleanup) => {
       const el = this.partyPopupGroup()?.nativeElement;
@@ -251,6 +388,7 @@ export class PartyHeaderStrip {
       if (!this.active()) {
         untracked(() => {
           this.hoverGroups.disarm('party-header');
+          this.finishRosterDrag(true);
           this.cancelMorphFlight();
           this.cancelHeaderAnimations();
           this.exitingAvatars.set([]);
@@ -279,11 +417,14 @@ export class PartyHeaderStrip {
 
         if (!this.prefersReducedMotion()) {
           this.scheduleHeaderFlip(snapshot, nextVisibleInactive);
+        } else {
+          this.repositionOpenHeaderPopups();
         }
       });
     });
 
     this.destroyRef.onDestroy(() => {
+      this.finishRosterDrag(true);
       this.cancelMorphFlight();
       this.cancelHeaderAnimations();
       if (this.activateTimer) clearTimeout(this.activateTimer);
@@ -293,6 +434,171 @@ export class PartyHeaderStrip {
       for (const timer of this.exitingAvatarTimers.values()) clearTimeout(timer);
       this.exitingAvatarTimers.clear();
     });
+  }
+
+  isCurrentlySinging(singerId: string): boolean {
+    const duet = this.mergedDuetSingers();
+    if (duet) return duet.primary.id === singerId || duet.secondary.id === singerId;
+    return this.activeSoloSinger()?.id === singerId;
+  }
+
+  toggleRoundRobin(enabled: boolean): void {
+    this.party.setRoundRobinEnabled(enabled);
+    if (enabled) {
+      void this.playbackActions.reorderQueueRoundRobin();
+    }
+  }
+
+  onRosterRowPointerDown(event: PointerEvent, singer: UserProfile): void {
+    if (event.button !== 0 || this.party.roster().length < 2) return;
+    const target = event.target as Element | null;
+    if (target?.closest('button, input, a')) return;
+
+    const rowEl = event.currentTarget as HTMLElement;
+    const listEl = this.rosterListEl()?.nativeElement;
+    if (!rowEl || !listEl) return;
+
+    const rows = Array.from(listEl.querySelectorAll<HTMLElement>('.roster-drag-row'));
+    const activeIndex = rows.indexOf(rowEl);
+    if (activeIndex < 0) return;
+
+    let rowStride = rowEl.getBoundingClientRect().height + 4;
+    if (rows.length >= 2) {
+      const r0 = rows[0].getBoundingClientRect();
+      const r1 = rows[1].getBoundingClientRect();
+      const measured = r1.top - r0.top;
+      if (measured > 20) rowStride = measured;
+    }
+
+    event.preventDefault();
+    this.hoverGroups.beginPanelDrag();
+
+    this.rosterDrag = {
+      pointerId: event.pointerId,
+      singerId: singer.id,
+      rowEl,
+      anchorY: event.clientY,
+      startY: event.clientY,
+      rowStride,
+      activeIndex,
+      moved: false,
+      didReorder: false,
+    };
+
+    try {
+      rowEl.setPointerCapture(event.pointerId);
+    } catch {
+      // ignore if capture is unavailable
+    }
+
+    this.ngZone.runOutsideAngular(() => {
+      window.addEventListener('pointermove', this.onRosterPointerMove, { passive: true });
+      window.addEventListener('pointerup', this.onRosterPointerUp);
+      window.addEventListener('pointercancel', this.onRosterPointerCancel);
+    });
+  }
+
+  onRosterRowKeydown(event: KeyboardEvent, singer: UserProfile): void {
+    if (!event.altKey || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return;
+    const roster = this.party.roster();
+    const idx = roster.findIndex((s) => s.id === singer.id);
+    if (idx < 0) return;
+    const nextIdx = event.key === 'ArrowUp' ? idx - 1 : idx + 1;
+    if (nextIdx < 0 || nextIdx >= roster.length) return;
+
+    event.preventDefault();
+    event.stopPropagation();
+
+    const beforeRects = this.captureRosterRowRects();
+    const ids = roster.map((s) => s.id);
+    const [moved] = ids.splice(idx, 1);
+    ids.splice(nextIdx, 0, moved);
+
+    this.party.reorderRoster(ids);
+    this.scheduleRosterRowFlip(beforeRects, null);
+    if (this.party.roundRobinEnabled()) {
+      void this.playbackActions.reorderQueueRoundRobin();
+    }
+  }
+
+  private finishRosterDrag(cancelled: boolean): void {
+    const drag = this.rosterDrag;
+    if (!drag) return;
+    this.rosterDrag = null;
+
+    window.removeEventListener('pointermove', this.onRosterPointerMove);
+    window.removeEventListener('pointerup', this.onRosterPointerUp);
+    window.removeEventListener('pointercancel', this.onRosterPointerCancel);
+
+    try {
+      if (drag.rowEl.hasPointerCapture(drag.pointerId)) {
+        drag.rowEl.releasePointerCapture(drag.pointerId);
+      }
+    } catch {
+      // ignore
+    }
+
+    const fromTransform = drag.rowEl.style.transform;
+    drag.rowEl.style.transform = '';
+    if (drag.moved && fromTransform && !cancelled && !this.prefersReducedMotion()) {
+      drag.rowEl.animate(
+        [{ transform: fromTransform }, { transform: 'translate3d(0, 0, 0) scale(1)' }],
+        { duration: 190, easing: FLUID_EASING },
+      );
+    }
+
+    this.ngZone.run(() => {
+      this.draggingSingerId.set(null);
+      if (drag.didReorder && !cancelled && this.party.roundRobinEnabled()) {
+        void this.playbackActions.reorderQueueRoundRobin();
+      }
+    });
+  }
+
+  private captureRosterRowRects(): Map<string, DOMRect> {
+    const map = new Map<string, DOMRect>();
+    const list = this.rosterListEl()?.nativeElement;
+    if (!list) return map;
+    list.querySelectorAll<HTMLElement>('.roster-drag-row[data-singer-id]').forEach((el) => {
+      const id = el.dataset['singerId'];
+      if (id) map.set(id, el.getBoundingClientRect());
+    });
+    return map;
+  }
+
+  private scheduleRosterRowFlip(
+    beforeRects: ReadonlyMap<string, DOMRect>,
+    excludeSingerId: string | null,
+  ): void {
+    if (this.prefersReducedMotion() || !beforeRects.size) return;
+    const seq = ++this.rowFlipSeq;
+    afterNextRender(
+      () => {
+        if (seq !== this.rowFlipSeq) return;
+        const list = this.rosterListEl()?.nativeElement;
+        if (!list) return;
+        this.ngZone.runOutsideAngular(() => {
+          list.querySelectorAll<HTMLElement>('.roster-drag-row[data-singer-id]').forEach((el) => {
+            const id = el.dataset['singerId'];
+            if (!id || id === excludeSingerId) return;
+            const oldRect = beforeRects.get(id);
+            if (!oldRect) return;
+            const newRect = el.getBoundingClientRect();
+            const dy = oldRect.top - newRect.top;
+            if (Math.abs(dy) > 0.5) {
+              el.animate(
+                [
+                  { transform: `translate3d(0, ${dy}px, 0)` },
+                  { transform: 'translate3d(0, 0, 0)' },
+                ],
+                { duration: ROW_FLIP_MS, easing: FLUID_EASING },
+              );
+            }
+          });
+        });
+      },
+      { injector: this.injector },
+    );
   }
 
   private captureHeaderSnapshot(): HeaderRectSnapshot {
@@ -324,7 +630,7 @@ export class PartyHeaderStrip {
     afterNextRender(
       () => {
         if (seq !== this.headerFlipSeq || !this.active()) return;
-        this.runHeaderFlip(snapshot, nextVisibleInactive);
+        this.ngZone.runOutsideAngular(() => this.runHeaderFlip(snapshot, nextVisibleInactive));
       },
       { injector: this.injector },
     );
@@ -336,18 +642,20 @@ export class PartyHeaderStrip {
   ): void {
     this.queuePreviewComp()?.flipFromRects(snapshot.trackRects, HEADER_FLIP_MS);
 
+    const assignOpen = untracked(() => this.songAssignMenu()?.isOpen() === true);
+    const rosterOpen = untracked(() => this.rosterMoreMenu()?.isOpen() === true);
     const currentEl = this.currentSingerButton()?.nativeElement ?? null;
     const currentBgEl = this.currentSingerBg()?.nativeElement ?? null;
 
     if (currentEl) {
-      if (this.hidingCurrentSingerForMorph()) {
+      if (untracked(() => this.hidingCurrentSingerForMorph())) {
         this.elementAnimations.get(currentEl)?.cancel();
         if (currentBgEl) this.elementAnimations.get(currentBgEl)?.cancel();
       } else {
         const newRect = currentEl.getBoundingClientRect();
         if (snapshot.currentSingerRect && snapshot.currentSingerRect.width > 0) {
           const dx = snapshot.currentSingerRect.right - newRect.right;
-          if (Math.abs(dx) > 0.5) {
+          if (!assignOpen && Math.abs(dx) > 0.5) {
             this.animateElement(
               currentEl,
               [
@@ -355,6 +663,7 @@ export class PartyHeaderStrip {
                 { transform: 'translate3d(0, 0, 0)' },
               ],
               { duration: HEADER_FLIP_MS, easing: FLUID_EASING },
+              () => this.repositionOpenHeaderPopups(),
             );
           }
           if (currentBgEl && newRect.width - snapshot.currentSingerRect.width > 1.5) {
@@ -373,8 +682,19 @@ export class PartyHeaderStrip {
             if (copyEl) {
               this.animateElement(
                 copyEl,
-                [{ opacity: 0.45 }, { opacity: 1 }],
-                { duration: 220, easing: FLUID_EASING },
+                [
+                  { opacity: 0.35, transform: 'translate3d(-4px, 0, 0)' },
+                  { opacity: 1, transform: 'translate3d(0, 0, 0)' },
+                ],
+                { duration: 240, easing: FLUID_EASING },
+              );
+            }
+            const avatarEl = currentEl.querySelector<HTMLElement>('.singer-avatar, .duet-avatars');
+            if (avatarEl) {
+              this.animateElement(
+                avatarEl,
+                [{ transform: 'scale(0.86)' }, { transform: 'scale(1)' }],
+                { duration: 240, easing: FLUID_EASING },
               );
             }
           }
@@ -386,6 +706,7 @@ export class PartyHeaderStrip {
               { opacity: 1, transform: 'translate3d(0, 0, 0) scale(1)' },
             ],
             { duration: 280, easing: FLUID_EASING },
+            () => this.repositionOpenHeaderPopups(),
           );
         }
       }
@@ -449,22 +770,27 @@ export class PartyHeaderStrip {
           ghosts.push({
             key,
             singer,
-            left: Math.max(0, Math.min(newRosterRect.width - oldRect.width, oldRect.left - newRosterRect.left)),
+            left: Math.max(
+              0,
+              Math.min(newRosterRect.width - oldRect.width, oldRect.left - newRosterRect.left),
+            ),
             top: oldRect.top - newRosterRect.top,
           });
         }
         if (ghosts.length) {
-          this.exitingAvatars.update((list) => [...list, ...ghosts]);
+          this.ngZone.run(() => this.exitingAvatars.update((list) => [...list, ...ghosts]));
           for (const ghost of ghosts) {
             const timer = setTimeout(() => {
               this.exitingAvatarTimers.delete(ghost.key);
-              this.exitingAvatars.update((list) => list.filter((g) => g.key !== ghost.key));
+              this.ngZone.run(() =>
+                this.exitingAvatars.update((list) => list.filter((g) => g.key !== ghost.key)),
+              );
             }, 200);
             this.exitingAvatarTimers.set(ghost.key, timer);
           }
         }
       }
-    } else if (rosterEl && !snapshot.rosterMoreRect) {
+    } else if (rosterEl && !snapshot.rosterMoreRect && !rosterOpen) {
       this.animateElement(
         rosterEl,
         [
@@ -474,16 +800,27 @@ export class PartyHeaderStrip {
         { duration: 280, easing: FLUID_EASING },
       );
     } else if (!rosterEl && snapshot.rosterMoreRect && snapshot.prevVisibleInactive.length) {
-      this.exitingRosterPill.set({
-        rect: snapshot.rosterMoreRect,
-        singers: snapshot.prevVisibleInactive,
-      });
+      this.ngZone.run(() =>
+        this.exitingRosterPill.set({
+          rect: snapshot.rosterMoreRect!,
+          singers: snapshot.prevVisibleInactive,
+        }),
+      );
       if (this.exitingPillTimer) clearTimeout(this.exitingPillTimer);
       this.exitingPillTimer = setTimeout(() => {
         this.exitingPillTimer = null;
-        this.exitingRosterPill.set(null);
+        this.ngZone.run(() => this.exitingRosterPill.set(null));
       }, 190);
     }
+
+    if (assignOpen || rosterOpen) {
+      this.repositionOpenHeaderPopups();
+    }
+  }
+
+  private repositionOpenHeaderPopups(): void {
+    this.songAssignMenu()?.reposition();
+    this.rosterMoreMenu()?.reposition();
   }
 
   onUpNextMorph(payload: UpNextMorphPayload): void {
@@ -508,17 +845,19 @@ export class PartyHeaderStrip {
       targetIsDuet,
     });
 
-    this.morphFrame1 = requestAnimationFrame(() => {
-      this.morphFrame1 = null;
-      this.morphFrame2 = requestAnimationFrame(() => {
-        this.morphFrame2 = null;
-        this.runMorphFlight();
+    this.ngZone.runOutsideAngular(() => {
+      this.morphFrame1 = requestAnimationFrame(() => {
+        this.morphFrame1 = null;
+        this.morphFrame2 = requestAnimationFrame(() => {
+          this.morphFrame2 = null;
+          this.runMorphFlight();
+        });
       });
     });
   }
 
   private runMorphFlight(): void {
-    const ghost = this.morphGhost();
+    const ghost = untracked(() => this.morphGhost());
     const ghostEl = this.morphGhostEl()?.nativeElement;
     const bgFromEl = this.morphBgFromEl()?.nativeElement;
     const bgToEl = this.morphBgToEl()?.nativeElement;
@@ -526,8 +865,8 @@ export class PartyHeaderStrip {
     const toEl = this.morphToEl()?.nativeElement;
     const targetEl = this.currentSingerButton()?.nativeElement;
 
-    if (!this.active() || !ghost || !ghostEl || !targetEl) {
-      this.cancelMorphFlight();
+    if (!untracked(() => this.active()) || !ghost || !ghostEl || !targetEl) {
+      this.ngZone.run(() => this.cancelMorphFlight());
       return;
     }
 
@@ -536,7 +875,7 @@ export class PartyHeaderStrip {
     const src = ghost.sourceRect;
     const tgt = targetEl.getBoundingClientRect();
     if (tgt.width === 0 || tgt.height === 0) {
-      this.cancelMorphFlight();
+      this.ngZone.run(() => this.cancelMorphFlight());
       return;
     }
 
@@ -598,16 +937,18 @@ export class PartyHeaderStrip {
 
     containerAnim.finished
       .then(() => {
-        if (this.morphGhost() !== ghost) return;
-        this.hidingCurrentSingerForMorph.set(false);
-        this.morphGhost.set(null);
-        this.morphAnimations = [];
-        this.handoffLanded.set(true);
-        if (this.landedTimer) clearTimeout(this.landedTimer);
-        this.landedTimer = setTimeout(() => {
-          this.handoffLanded.set(false);
-          this.landedTimer = null;
-        }, 260);
+        if (untracked(() => this.morphGhost()) !== ghost) return;
+        this.ngZone.run(() => {
+          this.hidingCurrentSingerForMorph.set(false);
+          this.morphGhost.set(null);
+          this.morphAnimations = [];
+          this.handoffLanded.set(true);
+          if (this.landedTimer) clearTimeout(this.landedTimer);
+          this.landedTimer = setTimeout(() => {
+            this.handoffLanded.set(false);
+            this.landedTimer = null;
+          }, 260);
+        });
       })
       .catch(() => undefined);
   }
@@ -633,12 +974,14 @@ export class PartyHeaderStrip {
     el: HTMLElement,
     keyframes: Keyframe[],
     options: KeyframeAnimationOptions,
+    onDone?: () => void,
   ): void {
     this.elementAnimations.get(el)?.cancel();
     const anim = el.animate(keyframes, options);
     this.elementAnimations.set(el, anim);
     this.activeHeaderAnimations.add(anim);
     anim.finished
+      .then(() => onDone?.())
       .catch(() => undefined)
       .finally(() => {
         this.activeHeaderAnimations.delete(anim);
@@ -657,7 +1000,10 @@ export class PartyHeaderStrip {
   }
 
   private prefersReducedMotion(): boolean {
-    return typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    return (
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    );
   }
 
   singerInitial(profile: UserProfile | null): string {
@@ -666,7 +1012,9 @@ export class PartyHeaderStrip {
   }
 
   rangeLabel(profile: UserProfile): string {
-    return profile.minNote && profile.maxNote ? `${profile.minNote}–${profile.maxNote}` : 'Uncalibrated';
+    return profile.minNote && profile.maxNote
+      ? `${profile.minNote}–${profile.maxNote}`
+      : 'Uncalibrated';
   }
 
   private pulseSelection(id: string): void {
@@ -713,18 +1061,15 @@ export class PartyHeaderStrip {
     const taskId = this.songs.currentQueueTaskId();
     if (taskId) {
       this.party.setExplicitQueueAssignment(taskId, assignment);
-    } else if (assignment.primarySingerId) {
+    } else {
       this.party.setActiveSinger(assignment.primarySingerId);
     }
-    this.pulseSelection(this.mergedDuetSingers() ? 'duet-merged' : (assignment.primarySingerId ?? 'active'));
-  }
-
-  openSingerContextMenu(event: MouseEvent, singer: UserProfile): void {
-    event.preventDefault();
-    event.stopPropagation();
-    this.hoverGroups.disarm('party-header');
-    this.selectedSinger.set(singer);
-    this.singerMenu()?.openAt(event);
+    this.pulseSelection(
+      this.mergedDuetSingers()
+        ? 'duet-merged'
+        : (assignment.primarySingerId ?? 'anyone'),
+    );
+    this.songAssignMenu()?.reposition();
   }
 
   startEditingProfile(singer: UserProfile, event: MouseEvent): void {
@@ -734,8 +1079,9 @@ export class PartyHeaderStrip {
       clearTimeout(this.clearEditTimer);
       this.clearEditTimer = null;
     }
-    const anchor = this.rosterMoreButton()?.nativeElement ?? this.currentSingerButton()?.nativeElement ?? null;
-    this.popups.close('context-menu', 'party-singer-context');
+    const anchor =
+      this.rosterMoreButton()?.nativeElement ?? this.currentSingerButton()?.nativeElement ?? null;
+    this.popups.close('player', 'party-roster-more');
     this.editingProfile.set(singer);
     setTimeout(() => {
       if (anchor?.isConnected) this.editSingerComponent()?.openAnchoredTo(anchor);
@@ -756,8 +1102,9 @@ export class PartyHeaderStrip {
   promptRemoveSinger(singer: UserProfile, event: MouseEvent): void {
     event.preventDefault();
     event.stopPropagation();
-    const anchor = this.rosterMoreButton()?.nativeElement ?? this.currentSingerButton()?.nativeElement ?? null;
-    this.popups.close('context-menu', 'party-singer-context');
+    const anchor =
+      this.rosterMoreButton()?.nativeElement ?? this.currentSingerButton()?.nativeElement ?? null;
+    this.popups.close('player', 'party-roster-more');
     const songs = this.singerAssignedSongs(singer.id);
     if (songs.length === 0) {
       this.confirmRemoveSinger({ singerId: singer.id, action: 'keep-songs' });
@@ -768,10 +1115,18 @@ export class PartyHeaderStrip {
     }, 0);
   }
 
-  makeGuestPermanent(profile: UserProfile): void {
-    this.popups.closeAll();
+  makeGuestPermanent(profile: UserProfile, event?: MouseEvent): void {
+    event?.stopPropagation();
     try {
       this.party.promoteGuest(profile.id);
+      this.toast.notify({
+        slotKey: `singer:${profile.id}`,
+        kind: 'success',
+        eyebrow: 'Profile saved',
+        message: profile.name,
+        detail: 'Saved to household singers',
+        avatar: this.toToastAvatar(profile, 'saved'),
+      });
     } catch {
       this.toast.error('Could not make profile permanent.');
     }
@@ -789,7 +1144,7 @@ export class PartyHeaderStrip {
   }
 
   confirmRemoveSinger({ singerId, action }: RemoveSingerConfirmation): void {
-    const singer = this.party.roster().find((s) => s.id === singerId);
+    const singer = this.party.roster().find((s) => s.id === singerId) ?? null;
     const songs = this.singerAssignedSongs(singerId);
     const removed = this.party.removeSinger(singerId, true);
     if (!removed) {
@@ -797,22 +1152,46 @@ export class PartyHeaderStrip {
       return;
     }
 
+    const avatar = singer ? this.toToastAvatar(singer, 'removed') : undefined;
+
     if (action === 'remove-songs' && songs.length > 0) {
       for (const song of songs) {
         this.party.removeQueueAssignment(song.task_id);
         this.queue.removeKaraokeTrack(song.task_id).subscribe({
-          error: () => this.toast.error(`Could not remove “${song.raw_title || song.title}” from queue.`),
+          error: () =>
+            this.toast.error(`Could not remove “${song.raw_title || song.title}” from queue.`),
         });
       }
-      this.toast.show(
-        `Removed ${singer?.name ?? 'singer'} and ${songs.length} assigned ${songs.length === 1 ? 'song' : 'songs'}.`,
-      );
+      this.toast.notify({
+        slotKey: `singer:${singerId}`,
+        kind: 'info',
+        eyebrow: 'Removed from party',
+        message: singer?.name ?? 'Singer',
+        detail: `Removed with ${songs.length} assigned ${songs.length === 1 ? 'song' : 'songs'}`,
+        avatar,
+        icon: 'user-minus',
+        accentColor: '#f27272',
+      });
     } else if (songs.length > 0) {
-      this.toast.show(
-        `Removed ${singer?.name ?? 'singer'}. Kept ${songs.length} unassigned ${songs.length === 1 ? 'song' : 'songs'} in queue.`,
-      );
+      this.toast.notify({
+        slotKey: `singer:${singerId}`,
+        kind: 'info',
+        eyebrow: 'Removed from party',
+        message: singer?.name ?? 'Singer',
+        detail: `Kept ${songs.length} unassigned ${songs.length === 1 ? 'song' : 'songs'} in queue`,
+        avatar,
+        icon: 'user-minus',
+      });
     } else {
-      this.toast.show(`Removed ${singer?.name ?? 'singer'} from party.`);
+      this.toast.notify({
+        slotKey: `singer:${singerId}`,
+        kind: 'info',
+        compact: true,
+        message: `Removed ${singer?.name ?? 'singer'}`,
+        avatar,
+        icon: 'user-minus',
+        durationMs: 3200,
+      });
     }
   }
 
@@ -854,9 +1233,23 @@ export class PartyHeaderStrip {
 
   selectedMicrophoneId(): string {
     try {
-      return globalThis.localStorage?.getItem('kanta.microphoneDeviceId') ?? '';
+      return (
+        globalThis.localStorage?.getItem('kanta.mic.deviceId') ||
+        globalThis.localStorage?.getItem('kanta.microphoneDeviceId') ||
+        ''
+      );
     } catch {
       return '';
     }
+  }
+
+  private toToastAvatar(profile: UserProfile, badge?: ToastAvatar['badge']): ToastAvatar {
+    return {
+      name: profile.name,
+      initials: this.singerInitial(profile),
+      imageUrl: profile.avatar,
+      accentColor: profile.accentColor,
+      badge,
+    };
   }
 }

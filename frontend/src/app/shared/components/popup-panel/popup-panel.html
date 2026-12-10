@@ -15,9 +15,11 @@
     [attr.data-align]="resolvedAlign()"
     [style.background]="background()"
     role="dialog"
+    tabindex="-1"
     [attr.aria-label]="label()"
     (pointerdown)="onPanelPointerDown()"
     (focusout)="onPanelFocusOut($event)"
+    (keydown)="onPanelKeydown($event)"
     (click)="onContentClick($event)"
   >
     <ng-content select="[popup-content]"></ng-content>

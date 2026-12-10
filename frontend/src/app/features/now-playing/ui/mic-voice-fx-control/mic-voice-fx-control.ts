@@ -10,54 +10,84 @@ import {
   viewChild,
 } from '@angular/core';
 import {
-  LucideChevronDown,
   LucideHeadphones,
   LucideMic,
   LucideMicOff,
+  LucideRefreshCw,
   LucideRotateCcw,
-  LucideSlidersHorizontal,
   LucideSparkles,
+  LucideVolume2,
   LucideVolumeX,
   LucideX,
 } from '@lucide/angular';
 
+import { Dropdown, DropdownOption } from '../../../../shared/components/dropdown/dropdown';
+import { MicCalibrationModalService } from '../../../../shared/components/mic-calibration-modal/mic-calibration-modal';
 import { PopupPanel } from '../../../../shared/components/popup-panel/popup-panel';
 import { Tooltip } from '../../../../shared/directives/tooltip';
 import { AudioPlayerService } from '../../../../shared/services/audio-player.service';
 import { MelodyGuideSynthService } from '../../../../shared/services/melody-guide-synth.service';
 import {
   MicCaptureMode,
+  MicInputChannelMode,
   MicPitchService,
   MicSensitivity,
 } from '../../../../shared/services/mic-pitch.service';
+import { ShortcutsService } from '../../../../shared/services/shortcuts.service';
 import {
+  VocalPocketPresetId,
+  VocalPocketService,
+} from '../../../../shared/services/vocal-pocket.service';
+import {
+  VoiceFxCategory,
   VoiceFxEngineService,
   VoiceFxId,
   VoiceFxLayerView,
+  VoiceFxPresetId,
 } from '../../../../shared/services/voice-fx-engine.service';
+
+export type MicPopoverTab = 'mic' | 'effects' | 'setup';
+
+const POPOVER_TABS: readonly { id: MicPopoverTab; label: string }[] = [
+  { id: 'mic', label: 'Mic' },
+  { id: 'effects', label: 'Effects' },
+  { id: 'setup', label: 'Setup' },
+];
 
 const MIC_CAPTURE_MODES: readonly { id: MicCaptureMode; label: string; tip: string }[] = [
   {
     id: 'studio',
     label: 'Studio',
-    tip: 'Zero browser DSP (cleanest sound; uses Windows Voice Clarity in Tauri or with WASAPIRawAudioCapture disabled)',
+    tip: 'Raw low-latency capture with zero OS processing — cleanest for USB interfaces & mixers.',
   },
   {
     id: 'os-voice',
     label: 'OS Voice',
-    tip: 'Requests system voice isolation without browser WebRTC noise suppression or AGC',
+    tip: 'Uses default system mic cleanup without aggressive voice-call gating.',
   },
   {
     id: 'denoise',
     label: 'Denoise',
-    tip: 'Enables browser noise suppression for noisy rooms (keeps AGC off for vocal punch)',
+    tip: 'Built-in 48 kHz vocal denoiser with 80 Hz hum filter and singing-safe note preservation.',
   },
+];
+
+const INPUT_CHANNEL_MODES: readonly { id: MicInputChannelMode; label: string; tip: string }[] = [
+  { id: 'sum', label: 'Auto Sum', tip: 'Mixes all input channels evenly' },
+  { id: 'left', label: 'Ch 1 (L)', tip: 'Input 1 only (+6 dB cleaner on 2-channel USB interfaces)' },
+  { id: 'right', label: 'Ch 2 (R)', tip: 'Input 2 only (when mic is plugged into the right jack)' },
 ];
 
 const MIC_SENSITIVITY_OPTIONS: readonly { id: MicSensitivity; label: string; tip: string }[] = [
   { id: 'sensitive', label: 'Sensitive', tip: 'Ducks quickly on quiet vocals (best for headphones)' },
   { id: 'balanced', label: 'Balanced', tip: 'Balanced vocal detection for speakers' },
   { id: 'strict', label: 'Strict', tip: 'Requires strong singing to reject loud speaker bleed' },
+];
+
+const FX_GROUP_META: readonly { id: VoiceFxCategory; title: string }[] = [
+  { id: 'core', title: 'Core polish' },
+  { id: 'space', title: 'Space & doubling' },
+  { id: 'creative', title: 'Creative' },
 ];
 
 const CAPTURE_MODE_LABELS: Record<MicCaptureMode, string> = {
@@ -70,15 +100,16 @@ const CAPTURE_MODE_LABELS: Record<MicCaptureMode, string> = {
   selector: 'app-mic-voice-fx-control',
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
+    Dropdown,
     PopupPanel,
     Tooltip,
-    LucideChevronDown,
     LucideHeadphones,
     LucideMic,
     LucideMicOff,
+    LucideRefreshCw,
     LucideRotateCcw,
-    LucideSlidersHorizontal,
     LucideSparkles,
+    LucideVolume2,
     LucideVolumeX,
     LucideX,
   ],
@@ -89,23 +120,61 @@ export class MicVoiceFxControl {
   readonly micPitch = inject(MicPitchService);
   readonly melodyGuide = inject(MelodyGuideSynthService);
   readonly voiceFx = inject(VoiceFxEngineService);
+  readonly vocalPocket = inject(VocalPocketService);
   readonly audioPlayer = inject(AudioPlayerService);
 
+  private readonly calModal = inject(MicCalibrationModalService);
+  private readonly shortcuts = inject(ShortcutsService);
   private readonly ngZone = inject(NgZone);
   private readonly scrollHost = viewChild<ElementRef<HTMLElement>>('scrollHost');
 
+  readonly tabs = POPOVER_TABS;
   readonly captureModes = MIC_CAPTURE_MODES;
+  readonly inputChannelModes = INPUT_CHANNEL_MODES;
   readonly micSensitivities = MIC_SENSITIVITY_OPTIONS;
 
-  readonly micSettingsOpen = signal(false);
+  readonly activeTab = signal<MicPopoverTab>('mic');
   readonly draggingSlider = signal<string | null>(null);
   readonly headerStuck = signal(false);
   readonly footerStuck = signal(false);
+
+  readonly activeTabIndex = computed(() => {
+    const idx = POPOVER_TABS.findIndex((t) => t.id === this.activeTab());
+    return idx >= 0 ? idx : 0;
+  });
+
+  readonly micMuteShortcutLabel = computed(() => this.shortcuts.labelFor('mic-mute'));
+
+  readonly deviceOptions = computed<readonly DropdownOption<string>[]>(() => [
+    { value: '', label: 'System default' },
+    ...this.micPitch.devices().map((dev) => ({
+      value: dev.deviceId,
+      label: dev.label,
+    })),
+  ]);
 
   readonly activeCaptureModeIndex = computed(() => {
     const idx = MIC_CAPTURE_MODES.findIndex((opt) => opt.id === this.micPitch.captureMode());
     return idx >= 0 ? idx : 1;
   });
+
+  readonly activeCaptureModeDescription = computed(() => {
+    const mode = this.micPitch.captureMode();
+    return MIC_CAPTURE_MODES.find((opt) => opt.id === mode)?.tip ?? '';
+  });
+
+  readonly activeChannelModeIndex = computed(() => {
+    const idx = INPUT_CHANNEL_MODES.findIndex(
+      (opt) => opt.id === this.micPitch.inputChannelMode(),
+    );
+    return idx >= 0 ? idx : 0;
+  });
+
+  readonly showChannelSelector = computed(
+    () =>
+      this.micPitch.nativeMonitor.supported() &&
+      (this.micPitch.detectedInputChannels() > 1 || this.micPitch.inputChannelMode() !== 'sum'),
+  );
 
   readonly activeMicSensitivityIndex = computed(() => {
     const idx = MIC_SENSITIVITY_OPTIONS.findIndex(
@@ -129,6 +198,12 @@ export class MicVoiceFxControl {
   readonly inputTrimModified = computed(
     () => this.micPitch.inputTrimDb() !== -8 || this.micPitch.lastCalibration() !== null,
   );
+
+  /** Maps the raw noise-gate threshold onto the post-trim VU meter scale (-54..-6 dBFS). */
+  readonly vuGateMarkerPercent = computed(() => {
+    const postTrimThreshold = this.micPitch.gateThresholdDb() + this.micPitch.inputTrimDb();
+    return Math.max(0, Math.min(100, ((postTrimThreshold + 54) / 48) * 100));
+  });
 
   readonly formattedMixMatchDb = computed(() => {
     const db = this.micPitch.appliedMixMatchDb();
@@ -159,51 +234,31 @@ export class MicVoiceFxControl {
     Math.max(0, Math.min(1, this.melodyGuide.autoDuckFloor() / 0.4)),
   );
 
-  readonly calibrationPercent = computed(() =>
-    Math.round(this.micPitch.calibrationProgress() * 100),
-  );
-
-  readonly calibrationStageLabel = computed(() => {
-    const stage = this.micPitch.calibrationStage();
-    if (stage === 'room') return 'Step 1/2 · Room';
-    if (stage === 'waiting-voice') return 'Step 2/2 · Ready';
-    if (stage === 'voice') return 'Step 2/2 · Voice';
-    return '';
-  });
-
-  readonly calibrationStatusOutput = computed(() => {
-    if (this.micPitch.calibrationStage() === 'waiting-voice') return 'Waiting…';
-    return `${this.calibrationPercent()}%`;
-  });
-
-  readonly calibrationButtonLabel = computed(() => {
-    const stage = this.micPitch.calibrationStage();
-    if (stage === 'room') return 'Cancel · Room';
-    if (stage === 'waiting-voice') return 'Cancel · Speak';
-    if (stage === 'voice') return `Cancel · ${this.calibrationPercent()}%`;
-    return 'Calibrate mic';
-  });
-
   readonly vuStatusText = computed(() => {
     if (this.micPitch.feedbackAlert()) return 'Feedback muted';
-    if (this.micPitch.calibrating()) {
-      const stage = this.micPitch.calibrationStage();
-      if (stage === 'room') return 'Measuring room';
-      if (stage === 'waiting-voice') return 'Waiting for voice';
-      return 'Sampling voice';
-    }
+    if (this.micPitch.muted()) return 'Muted';
     if (this.micPitch.isClipping()) return 'Clipping';
     if (this.micPitch.noiseGateEnabled()) {
       return this.micPitch.gateOpen() ? 'Gate open' : 'Gated';
     }
+    const latency = this.micPitch.activeLatencyBadge();
+    if (latency) return latency;
     return this.micPitch.activeCaptureMeta() || 'Ready';
+  });
+
+  readonly fxGroups = computed(() => {
+    const all = this.voiceFx.effects();
+    return FX_GROUP_META.map((group) => ({
+      ...group,
+      items: all.filter((fx) => fx.category === group.id),
+    }));
   });
 
   readonly songProfileBadge = computed(() => {
     if (this.voiceFx.bypassedForCalibration()) return 'Bypassed';
     if (this.voiceFx.loadingProfile()) return 'Loading…';
     if (!this.voiceFx.hasSongProfile()) return 'Manual';
-    return `${this.voiceFx.detectedEffectCount()} detected`;
+    return `${this.voiceFx.detectedEffectCount()} in song`;
   });
 
   readonly fxVisuallyBypassed = computed(
@@ -211,39 +266,48 @@ export class MicVoiceFxControl {
   );
 
   readonly triggerTooltip = computed(() => {
+    const key = this.micMuteShortcutLabel();
+    const keyHint = key ? ` (${key})` : '';
     const parts: string[] = ['Mic & Voice FX'];
     if (this.micPitch.feedbackAlert()) {
       parts.push(`Monitor auto-muted (feedback at ${this.formattedFeedbackFreq()})`);
       return parts.join(' · ');
     }
-    if (this.micPitch.calibrating()) {
-      parts.push('Calibrating (FX bypassed)');
-      return parts.join(' · ');
-    }
     if (this.micPitch.active()) {
-      parts.push(this.micPitch.monitorEnabled() ? 'Monitor on' : 'Mic listening');
+      if (this.micPitch.muted()) {
+        parts.push(`Mic muted${keyHint}`);
+      } else {
+        parts.push(
+          this.micPitch.monitorEnabled()
+            ? `Monitor on${keyHint}`
+            : `Mic listening${keyHint}`,
+        );
+      }
     } else {
-      parts.push('Mic off');
+      parts.push(`Mic off${keyHint}`);
     }
     if (this.voiceFx.masterEnabled()) {
       parts.push(`FX ${this.voiceFx.activeEffectCount()} on`);
     } else {
       parts.push('FX bypassed');
     }
+    if (this.vocalPocket.depth() > 0.005) {
+      parts.push(`Pocket ${this.vocalPocket.depthPercent()}%`);
+    }
     return parts.join(' · ');
   });
 
   constructor() {
+    // Keep sticky header/footer progressive-blur states synced across tab & content changes.
     effect((onCleanup) => {
-      this.micSettingsOpen();
+      this.activeTab();
       this.micPitch.active();
-      this.micPitch.calibrating();
-      this.micPitch.calibrationStage();
-      this.micPitch.calibrationMessage();
+      this.micPitch.muted();
       this.micPitch.lastCalibration();
       this.micPitch.feedbackAlert();
       this.micPitch.error();
       this.voiceFx.effects();
+      this.showChannelSelector();
 
       const el = this.scrollHost()?.nativeElement;
       if (!el) {
@@ -271,6 +335,42 @@ export class MicVoiceFxControl {
         observer?.disconnect();
       });
     });
+
+    // Keep native WASAPI health stats (sample rate, drift ppm, xruns) fresh while Setup tab is open.
+    effect((onCleanup) => {
+      const onSetup = this.activeTab() === 'setup';
+      const running = this.micPitch.nativeMonitor.running();
+      if (!onSetup || !running) return;
+
+      void this.micPitch.nativeMonitor.refreshStatus();
+      let timer: ReturnType<typeof setInterval> | null = null;
+      this.ngZone.runOutsideAngular(() => {
+        timer = setInterval(() => {
+          void this.micPitch.nativeMonitor.refreshStatus();
+        }, 2500);
+      });
+      onCleanup(() => {
+        if (timer !== null) clearInterval(timer);
+      });
+    });
+  }
+
+  selectTab(tab: MicPopoverTab): void {
+    if (this.activeTab() === tab) return;
+    this.activeTab.set(tab);
+    const el = this.scrollHost()?.nativeElement;
+    if (el) {
+      el.scrollTop = 0;
+      requestAnimationFrame(() => this.updateStickyState(el));
+    }
+  }
+
+  onTabKeydown(event: KeyboardEvent): void {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    const delta = event.key === 'ArrowRight' ? 1 : -1;
+    const nextIdx = (this.activeTabIndex() + delta + POPOVER_TABS.length) % POPOVER_TABS.length;
+    this.selectTab(POPOVER_TABS[nextIdx].id);
   }
 
   onScroll(event: Event): void {
@@ -279,6 +379,9 @@ export class MicVoiceFxControl {
 
   onTriggerInteract(): void {
     void this.micPitch.refreshDevices();
+    if (this.micPitch.nativeMonitor.running()) {
+      void this.micPitch.nativeMonitor.refreshStatus();
+    }
     const el = this.scrollHost()?.nativeElement;
     if (el) {
       requestAnimationFrame(() => this.updateStickyState(el));
@@ -287,6 +390,10 @@ export class MicVoiceFxControl {
 
   captureModeLabel(mode: MicCaptureMode): string {
     return CAPTURE_MODE_LABELS[mode] ?? mode;
+  }
+
+  roundWhole(value: number): number {
+    return Math.round(value);
   }
 
   startDrag(id: string): void {
@@ -308,6 +415,10 @@ export class MicVoiceFxControl {
     }
   }
 
+  toggleMicMute(): void {
+    this.micPitch.toggleMute(false);
+  }
+
   toggleMonitor(event: Event): void {
     const checked = (event.target as HTMLInputElement).checked;
     void this.micPitch.setMonitorEnabled(checked);
@@ -317,8 +428,30 @@ export class MicVoiceFxControl {
     this.micPitch.setMonitorVolume(Number((event.target as HTMLInputElement).value));
   }
 
+  resetMonitorVolume(): void {
+    if (!this.micPitch.monitorEnabled()) return;
+    this.micPitch.setMonitorVolume(1.0);
+  }
+
+  setVocalPocketDepth(event: Event): void {
+    this.vocalPocket.setDepth(Number((event.target as HTMLInputElement).value));
+  }
+
+  resetVocalPocket(): void {
+    this.vocalPocket.setDepth(0);
+  }
+
+  applyPocketPreset(id: VocalPocketPresetId): void {
+    this.vocalPocket.applyPreset(id);
+  }
+
   setInputTrim(event: Event): void {
     this.micPitch.setInputTrimDb(Number((event.target as HTMLInputElement).value));
+  }
+
+  resetInputTrimOnly(): void {
+    const cal = this.micPitch.lastCalibration();
+    this.micPitch.setInputTrimDb(cal ? cal.appliedTrimDb : -8);
   }
 
   resetInputTrim(): void {
@@ -344,8 +477,8 @@ export class MicVoiceFxControl {
     this.micPitch.dismissFeedbackAlert();
   }
 
-  toggleCalibration(): void {
-    void this.micPitch.startCalibration();
+  openCalibrationModal(): void {
+    this.calModal.open(false);
   }
 
   toggleCalibrationEq(event: Event): void {
@@ -362,21 +495,20 @@ export class MicVoiceFxControl {
     void this.micPitch.setCaptureMode(mode);
   }
 
+  setInputChannelMode(mode: MicInputChannelMode): void {
+    this.micPitch.setInputChannelMode(mode);
+  }
+
+  setPreferNativeMonitor(event: Event): void {
+    this.micPitch.nativeMonitor.setPreferNative((event.target as HTMLInputElement).checked);
+  }
+
   toggleNoiseGate(event: Event): void {
     const checked = (event.target as HTMLInputElement).checked;
     this.micPitch.setNoiseGateEnabled(checked);
   }
 
-  toggleMicSettings(): void {
-    const next = !this.micSettingsOpen();
-    this.micSettingsOpen.set(next);
-    if (next) {
-      void this.micPitch.refreshDevices();
-    }
-  }
-
-  setMicDevice(event: Event): void {
-    const id = (event.target as HTMLSelectElement).value;
+  setMicDeviceId(id: string): void {
     void this.micPitch.setDevice(id);
   }
 
@@ -385,6 +517,7 @@ export class MicVoiceFxControl {
   }
 
   toggleEchoCancellation(event: Event): void {
+    if (this.micPitch.monitorEnabled()) return;
     const checked = (event.target as HTMLInputElement).checked;
     void this.micPitch.setEchoCancellation(checked);
   }
@@ -399,6 +532,10 @@ export class MicVoiceFxControl {
 
   setAutoDuckFloor(event: Event): void {
     this.melodyGuide.setAutoDuckFloor(Number((event.target as HTMLInputElement).value));
+  }
+
+  applyFxPreset(id: VoiceFxPresetId): void {
+    this.voiceFx.applyPreset(id);
   }
 
   toggleMasterFx(event: Event): void {
@@ -423,6 +560,10 @@ export class MicVoiceFxControl {
     }
   }
 
+  resetEffectIntensity(fx: VoiceFxLayerView): void {
+    this.voiceFx.setEffectIntensity(fx.id, fx.defaultIntensity);
+  }
+
   effectLiveLevel(id: VoiceFxId): number {
     return this.voiceFx.liveLevels()[id] ?? 0;
   }
@@ -437,6 +578,7 @@ export class MicVoiceFxControl {
       fx.isAutoFollowing &&
       !this.fxVisuallyBypassed() &&
       this.micPitch.active() &&
+      !this.micPitch.muted() &&
       this.audioPlayer.isPlaying() &&
       this.draggingSlider() !== `fx-${fx.id}`
     ) {
@@ -447,10 +589,6 @@ export class MicVoiceFxControl {
 
   isUndetectedInSong(fx: VoiceFxLayerView): boolean {
     return this.voiceFx.hasSongProfile() && fx.autoSupported && !fx.detected;
-  }
-
-  isMutedBadge(fx: VoiceFxLayerView): boolean {
-    return !fx.autoSupported || this.isUndetectedInSong(fx);
   }
 
   effectTooltip(fx: VoiceFxLayerView): string {
@@ -464,16 +602,15 @@ export class MicVoiceFxControl {
   }
 
   effectBadgeText(fx: VoiceFxLayerView): string | null {
-    if (!fx.autoSupported) return 'Manual';
-    if (!this.voiceFx.hasSongProfile()) return null;
-    if (!fx.detected) return 'Not in song';
+    if (!fx.autoSupported) return null;
+    if (!this.voiceFx.hasSongProfile() || !fx.detected) return null;
     if (fx.id === 'reverb') {
       const size = this.voiceFx.songFxSummary()?.reverb_size;
-      return size ? `${size[0].toUpperCase()}${size.slice(1)} hall` : 'Detected';
+      return size ? `${size[0].toUpperCase()}${size.slice(1)} hall` : 'In song';
     }
     if (fx.id === 'delay') {
       const sub = this.voiceFx.songFxSummary()?.delay_subdivision;
-      return sub ? `${sub} sync` : 'Detected';
+      return sub ? `${sub} sync` : 'In song';
     }
     if (fx.id === 'harmony') {
       return this.voiceFx.songProfile()?.has_backing_stem ? '3-Stem' : 'Stereo';

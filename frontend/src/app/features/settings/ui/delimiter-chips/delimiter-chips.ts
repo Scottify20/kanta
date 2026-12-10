@@ -1,12 +1,10 @@
 import { ChangeDetectionStrategy, Component, input, output, signal } from '@angular/core';
-import { LucidePlus, LucideRotateCcw, LucideX } from '@lucide/angular';
-
-const MAX_DELIMITERS = 32;
+import { LucidePlus, LucideRotateCcw, LucideTrash2, LucideX } from '@lucide/angular';
 
 @Component({
   selector: 'app-delimiter-chips',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [LucidePlus, LucideRotateCcw, LucideX],
+  imports: [LucidePlus, LucideRotateCcw, LucideTrash2, LucideX],
   template: `
     <div class="delimiter-box">
       <div class="delimiter-header">
@@ -26,17 +24,30 @@ const MAX_DELIMITERS = 32;
             <svg lucideRotateCcw [size]="12" aria-hidden="true"></svg>
             <span>Reset</span>
           </button>
+        } @else if (allowClear() && values().length) {
+          <button
+            class="reset-link"
+            type="button"
+            (click)="clearAll()"
+          >
+            <svg lucideTrash2 [size]="12" aria-hidden="true"></svg>
+            <span>Clear</span>
+          </button>
         }
       </div>
 
       <div class="chips-wrap" (click)="chipInput.focus()">
         @for (item of values(); track item) {
-          <span class="chip">
-            <code>{{ item }}</code>
+          <span class="chip" [class.is-text]="!mono()">
+            @if (mono()) {
+              <code>{{ item }}</code>
+            } @else {
+              <span>{{ item }}</span>
+            }
             <button
               type="button"
               class="chip-remove"
-              [attr.aria-label]="'Remove separator ' + item"
+              [attr.aria-label]="'Remove ' + itemLabel() + ' ' + item"
               (click)="remove(item); $event.stopPropagation()"
             >
               <svg lucideX [size]="12" aria-hidden="true"></svg>
@@ -49,9 +60,9 @@ const MAX_DELIMITERS = 32;
           class="chip-input"
           autocomplete="off"
           spellcheck="false"
-          maxlength="32"
+          [attr.maxlength]="maxLength()"
           [attr.aria-label]="'Add ' + label()"
-          [placeholder]="values().length ? 'Add separator…' : placeholder()"
+          [placeholder]="values().length ? 'Add ' + itemLabel() + '…' : placeholder()"
           [value]="draft()"
           (input)="draft.set($any($event.target).value)"
           (keydown.enter)="commitDraft($event)"
@@ -61,7 +72,7 @@ const MAX_DELIMITERS = 32;
           <button
             type="button"
             class="chip-add-btn"
-            aria-label="Add separator"
+            [attr.aria-label]="'Add ' + itemLabel()"
             (click)="commitDraft($event)"
           >
             <svg lucidePlus [size]="13" aria-hidden="true"></svg>
@@ -78,10 +89,10 @@ const MAX_DELIMITERS = 32;
     .delimiter-box {
       display: grid;
       gap: 0.65rem;
-      padding: 1rem 1.15rem;
-      border-radius: 1rem;
-      background: rgba(255, 255, 255, 0.045);
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09);
+      padding: 0.95rem 1.1rem;
+      border-radius: 0.95rem;
+      background: rgba(255, 255, 255, 0.042);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.085);
     }
 
     .delimiter-header {
@@ -97,13 +108,13 @@ const MAX_DELIMITERS = 32;
 
       strong {
         color: #fff;
-        font-size: 0.9rem;
+        font-size: 0.88rem;
         font-weight: 600;
       }
 
       small {
         color: rgba(255, 255, 255, 0.54);
-        font-size: 0.78rem;
+        font-size: 0.76rem;
         line-height: 1.4;
       }
     }
@@ -112,7 +123,7 @@ const MAX_DELIMITERS = 32;
       display: inline-flex;
       align-items: center;
       gap: 0.32rem;
-      height: 1.85rem;
+      height: 1.8rem;
       padding: 0 0.65rem;
       border: 0;
       border-radius: 99rem;
@@ -139,49 +150,60 @@ const MAX_DELIMITERS = 32;
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      gap: 0.42rem;
-      min-height: 2.85rem;
-      padding: 0.45rem 0.65rem;
-      border-radius: 0.85rem;
+      gap: 0.4rem;
+      min-height: 2.75rem;
+      padding: 0.42rem 0.62rem;
+      border-radius: 0.82rem;
       background: rgba(0, 0, 0, 0.24);
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09);
       cursor: text;
-      transition: box-shadow 160ms ease;
+      transition: box-shadow 160ms ease, background-color 160ms ease;
 
       &:focus-within {
+        background: rgba(0, 0, 0, 0.3);
         box-shadow:
-          inset 0 1px 0 rgba(255, 255, 255, 0.26),
-          inset 0 0 0 1px rgba(255, 255, 255, 0.24);
+          inset 0 1px 0 rgba(255, 255, 255, 0.22),
+          inset 0 0 0 1px color-mix(in srgb, var(--cat-accent, #ffffff) 38%, transparent);
       }
     }
 
     .chip {
       display: inline-flex;
       align-items: center;
-      gap: 0.3rem;
-      height: 1.85rem;
-      padding: 0 0.32rem 0 0.65rem;
+      gap: 0.28rem;
+      height: 1.82rem;
+      padding: 0 0.3rem 0 0.64rem;
       border-radius: 99rem;
-      background: rgba(255, 255, 255, 0.14);
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
+      background: rgba(255, 255, 255, 0.12);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2);
       color: #fff;
 
       code {
         font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-        font-size: 0.8rem;
+        font-size: 0.79rem;
         font-weight: 600;
+      }
+
+      &.is-text {
+        background: color-mix(in srgb, var(--cat-accent, #ffffff) 16%, rgba(255, 255, 255, 0.09));
+        box-shadow: inset 0 1px 0 color-mix(in srgb, var(--cat-accent, #ffffff) 34%, rgba(255, 255, 255, 0.18));
+
+        span {
+          font-size: 0.79rem;
+          font-weight: 560;
+        }
       }
     }
 
     .chip-remove {
       display: grid;
       place-items: center;
-      width: 1.35rem;
-      height: 1.35rem;
+      width: 1.32rem;
+      height: 1.32rem;
       padding: 0;
       border: 0;
       border-radius: 50%;
-      color: rgba(255, 255, 255, 0.72);
+      color: rgba(255, 255, 255, 0.7);
       background: transparent;
       cursor: pointer;
 
@@ -194,25 +216,25 @@ const MAX_DELIMITERS = 32;
     .chip-input {
       flex: 1 1 7rem;
       min-width: 6rem;
-      height: 1.85rem;
+      height: 1.82rem;
       padding: 0 0.3rem;
       border: 0;
       background: transparent;
       color: #fff;
       font: inherit;
-      font-size: 0.85rem;
+      font-size: 0.83rem;
       outline: none;
 
       &::placeholder {
-        color: rgba(255, 255, 255, 0.42);
+        color: rgba(255, 255, 255, 0.4);
       }
     }
 
     .chip-add-btn {
       display: grid;
       place-items: center;
-      width: 1.75rem;
-      height: 1.75rem;
+      width: 1.72rem;
+      height: 1.72rem;
       padding: 0;
       border: 0;
       border-radius: 50%;
@@ -226,6 +248,12 @@ export class DelimiterChips {
   readonly label = input.required<string>();
   readonly hint = input('');
   readonly placeholder = input('Type a separator and press Enter');
+  readonly itemLabel = input('separator');
+  readonly mono = input(true);
+  readonly caseInsensitive = input(false);
+  readonly allowClear = input(false);
+  readonly maxItems = input(32);
+  readonly maxLength = input(32);
   readonly values = input.required<string[]>();
   readonly defaults = input<readonly string[]>([]);
   readonly valuesChange = output<string[]>();
@@ -243,7 +271,10 @@ export class DelimiterChips {
     const token = this.draft().trim();
     if (!token) return;
     const current = this.values();
-    if (!current.includes(token) && current.length < MAX_DELIMITERS) {
+    const exists = this.caseInsensitive()
+      ? current.some((item) => item.toLowerCase() === token.toLowerCase())
+      : current.includes(token);
+    if (!exists && current.length < this.maxItems()) {
       this.valuesChange.emit([...current, token]);
     }
     this.draft.set('');
@@ -251,6 +282,12 @@ export class DelimiterChips {
 
   remove(token: string): void {
     this.valuesChange.emit(this.values().filter((item) => item !== token));
+  }
+
+  clearAll(): void {
+    if (!this.values().length) return;
+    this.valuesChange.emit([]);
+    this.draft.set('');
   }
 
   onBackspace(): void {

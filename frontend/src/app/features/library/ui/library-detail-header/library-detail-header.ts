@@ -1,5 +1,27 @@
-import { ChangeDetectionStrategy, Component, computed, input, output, signal } from '@angular/core';
-import { LucidePlay, LucideListPlus, LucideShuffle, LucideSkipForward } from '@lucide/angular';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  ElementRef,
+  Injector,
+  NgZone,
+  afterNextRender,
+  computed,
+  effect,
+  inject,
+  input,
+  output,
+  signal,
+  untracked,
+  viewChild,
+} from '@angular/core';
+import {
+  LucideListPlus,
+  LucidePencil,
+  LucidePlay,
+  LucideShuffle,
+  LucideSkipForward,
+  LucideUser,
+} from '@lucide/angular';
 
 import { ArtistInfo } from '../../../../shared/services/artist-info.service';
 import { sizedImageUrl } from '../../../../shared/util/image-url';
@@ -8,7 +30,14 @@ import { LibraryEntry, formatRuntime } from '../../data/library-entries';
 @Component({
   selector: 'app-library-detail-header',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [LucidePlay, LucideListPlus, LucideShuffle, LucideSkipForward],
+  imports: [
+    LucidePlay,
+    LucideListPlus,
+    LucidePencil,
+    LucideShuffle,
+    LucideSkipForward,
+    LucideUser,
+  ],
   templateUrl: './library-detail-header.html',
   styleUrl: './library-detail-header.scss',
 })
@@ -16,19 +45,30 @@ export class LibraryDetailHeader {
   readonly entry = input.required<LibraryEntry>();
   readonly artistInfo = input<ArtistInfo | null>(null);
   readonly bioExpanded = signal(false);
+  readonly bioOverflows = signal(false);
 
   readonly playAll = output<HTMLElement | void>();
   readonly shuffle = output<HTMLElement | void>();
   readonly addToQueue = output<HTMLElement | void>();
   readonly playNext = output<HTMLElement | void>();
+  readonly editArtistPhoto = output<void>();
+
+  private readonly bioEl = viewChild<ElementRef<HTMLParagraphElement>>('bioEl');
+  private readonly ngZone = inject(NgZone);
+  private readonly injector = inject(Injector);
 
   readonly kindLabel = computed(() => {
     switch (this.entry().kind) {
-      case 'artist': return 'Artist';
-      case 'album': return 'Album';
-      case 'genre': return 'Genre';
-      case 'playlist': return 'Playlist';
-      default: return 'Catalog';
+      case 'artist':
+        return 'Artist';
+      case 'album':
+        return 'Album';
+      case 'genre':
+        return 'Genre';
+      case 'playlist':
+        return 'Playlist';
+      default:
+        return 'Catalog';
     }
   });
 
@@ -52,4 +92,46 @@ export class LibraryDetailHeader {
     if (seconds) parts.push(formatRuntime(seconds));
     return parts.join(' · ');
   });
+
+  readonly showBioToggle = computed(() => this.bioOverflows() || this.bioExpanded());
+  readonly showBioMeta = computed(
+    () => this.showBioToggle() || Boolean(this.artistInfo()?.sources?.length),
+  );
+
+  constructor() {
+    // Collapse bio whenever the active artist or bio text changes.
+    effect(() => {
+      this.entry().key;
+      this.artistInfo()?.bio;
+      untracked(() => {
+        this.bioExpanded.set(false);
+        this.bioOverflows.set(false);
+      });
+    });
+
+    // Re-measure real 3-line clamp overflow on text/layout resize.
+    effect((onCleanup) => {
+      const bio = this.artistInfo()?.bio;
+      const el = this.bioEl()?.nativeElement;
+      if (!bio || !el) {
+        this.bioOverflows.set(false);
+        return;
+      }
+
+      const measure = (): void => {
+        if (!el.isConnected || untracked(() => this.bioExpanded())) return;
+        const overflowing = el.scrollHeight > el.clientHeight + 1;
+        if (overflowing !== untracked(() => this.bioOverflows())) {
+          this.ngZone.run(() => this.bioOverflows.set(overflowing));
+        }
+      };
+
+      const observer =
+        typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+      this.ngZone.runOutsideAngular(() => observer?.observe(el));
+
+      afterNextRender(() => measure(), { injector: this.injector });
+      onCleanup(() => observer?.disconnect());
+    });
+  }
 }

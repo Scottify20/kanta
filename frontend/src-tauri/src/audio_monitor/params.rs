@@ -27,6 +27,18 @@ pub struct MonitorStatus {
     pub render_period_frames: u32,
     pub estimated_roundtrip_ms: f32,
     pub low_latency_shared: bool,
+    #[serde(default)]
+    pub input_channels: u16,
+    #[serde(default)]
+    pub underruns: u32,
+    #[serde(default)]
+    pub overruns: u32,
+    #[serde(default)]
+    pub peak_level: f32,
+    #[serde(default)]
+    pub drift_ppm: i32,
+    #[serde(default)]
+    pub gate_open: bool,
     pub error: Option<String>,
 }
 
@@ -42,6 +54,12 @@ impl Default for MonitorStatus {
             render_period_frames: 0,
             estimated_roundtrip_ms: 0.0,
             low_latency_shared: false,
+            input_channels: 0,
+            underruns: 0,
+            overruns: 0,
+            peak_level: 0.0,
+            drift_ppm: 0,
+            gate_open: true,
             error: None,
         }
     }
@@ -56,6 +74,9 @@ pub struct MonitorParams {
     pub monitor_volume: f32,
     pub input_trim_db: f32,
     pub mix_match_db: f32,
+    /// Capture channel routing for multi-channel USB interfaces: 0 = Sum all, 1 = Ch 1 (Left), 2 = Ch 2 (Right)
+    #[serde(default)]
+    pub input_channel_mode: u8,
 
     // Calibrated pre-FX EQ & leveler
     pub cal_eq_enabled: bool,
@@ -97,6 +118,7 @@ impl Default for MonitorParams {
             monitor_volume: 1.0,
             input_trim_db: -8.0,
             mix_match_db: 0.0,
+            input_channel_mode: 0,
 
             cal_eq_enabled: false,
             cal_low_eq_db: 0.0,

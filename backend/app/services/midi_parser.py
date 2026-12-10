@@ -1,4 +1,4 @@
-"""Binary Standard MIDI / .kar parser, strict multi-layer vocal detector, syllable TTML & v4 melody.json builders."""
+"""Binary Standard MIDI / .kar parser, strict multi-layer vocal detector, duet-aware syllable TTML & melody builders."""
 from __future__ import annotations
 
 from bisect import bisect_left
@@ -17,6 +17,7 @@ from app.services.melody_guide import (
     PHRASE_GAP_MS,
     PITCH_BEND_RANGE_SEMITONES,
 )
+from app.services.midi_language import analyze_midi_semantics
 from app.services.midi_metadata import (
     build_normalized_lyric_blob,
     clean_midi_display_name,
@@ -25,13 +26,14 @@ from app.services.midi_metadata import (
     infer_names_from_filename,
     orient_artist_title_pair,
     parse_kar_header_lines,
+    parse_videoke_metadata,
     strip_double_midi_ext,
 )
 from app.services.vocal_pitch import MIN_VOICED_FRAMES, summarize_pitches
 
 _POSITIVE_NAME_RE = re.compile(
     r"\b(melod\w*|vocal\w*|vox|lead|voice|sing\w*|cant\w*|chant|gesang|vokal\w*|"
-    r"part\s+vocals|harm(?:ony|onies|\d+)|duet|karaoke|soprano|tenor|alto|main\s*mel)\b",
+    r"part\s+vocals|harm(?:ony|onies|\d+)|duet|karaoke|soprano|tenor|alto|main\s*mel|rap\s*line)\b",
     re.IGNORECASE,
 )
 _NEGATIVE_NAME_RE = re.compile(
@@ -47,6 +49,26 @@ _MELODY_GM_PROGRAMS = set(range(52, 55)) | set(range(64, 76)) | set(range(80, 82
 _BASS_GM_PROGRAMS = set(range(32, 40))
 _VOCAL_HARMONY_INTERVALS = {3, 4, 5, 7, 8, 9}
 _KAR_TAG_RE = re.compile(r"^@([A-Za-z])(.*)$")
+
+_DUET_PREFIX_RE = re.compile(
+    r"^\s*(?:"
+    r"(?P<br>[\(\[\<])\s*(?P<btag>male|female|both|duet|all|man|woman|boy|girl|guy|m&f|f&m|m/f|f/m|v1|v2|m|f|b|d)\s*[\)\]\>]\s*:?\s*"
+    r"|"
+    r"(?P<ctag>male|female|both|duet|all|man|woman|boy|girl|guy|m&f|f&m|m/f|f/m|v1|v2|m|f|b|d)\s*:\s*"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def _duet_tag_to_agent(tag: str) -> Optional[str]:
+    low = tag.strip().lower()
+    if low in ("m", "male", "man", "boy", "guy", "v1"):
+        return "v1"
+    if low in ("f", "female", "woman", "girl", "v2"):
+        return "v2"
+    if low in ("b", "d", "both", "duet", "all", "m&f", "f&m", "m/f", "f/m"):
+        return "v1000"
+    return None
 
 
 def _decode_midi_text(raw: bytes) -> str:
@@ -114,10 +136,6 @@ def _measure_layer_relation(
     primary_starts: list[int],
     double_tol: int,
 ) -> tuple[float, float, float, float]:
-    """
-    Compare a candidate track against the primary melody using tight onset locking.
-    Returns (aligned_onset_ratio, unison_or_octave_ratio, close_harmony_ratio, time_overlap_ratio).
-    """
     if not cand_notes or not primary_sorted:
         return 0.0, 0.0, 0.0, 0.0
 
@@ -174,11 +192,6 @@ def _detect_melody_layers(
     preferred_streams: Optional[Sequence[tuple[int, int]]] = None,
     preferred_channels: Optional[Sequence[int]] = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """
-    Resolve primary + secondary melody layers.
-    Manual selections match exact (track, channel) pairs (never track-only OR matching, which
-    would grab every channel in Format 0 MIDI files).
-    """
     def _layer_info(cand: dict[str, Any], role: str) -> dict[str, Any]:
         return {
             "track": cand["track"],
@@ -195,10 +208,11 @@ def _detect_melody_layers(
     primary_sorted = sorted(chosen["_raw_notes"], key=lambda n: (n[0], -n[2]))
     primary_starts = [n[0] for n in primary_sorted]
 
-    # 1. Explicit multi-stream selection by exact (track, channel) pairs.
     if preferred_streams:
-        want_pairs = {(int(t), int(c)) for t, c in preferred_streams}
+        want_pairs = {(int(t), int(c)) for t, c in preferred_streams if int(c) != 9}
         for cand in candidates:
+            if cand["channel"] == 9:
+                continue
             pair = (cand["track"], cand["channel"])
             if pair == (chosen["track"], chosen["channel"]):
                 continue
@@ -212,10 +226,11 @@ def _detect_melody_layers(
                     complementary.append(cand)
         return layers, complementary
 
-    # 2. Legacy channel-only multi-select (matches channel ONLY, never track).
     if preferred_channels:
         want_c = {int(c) for c in preferred_channels if 0 <= int(c) <= 15 and int(c) != 9}
         for cand in candidates:
+            if cand["channel"] == 9:
+                continue
             if cand["track"] == chosen["track"] and cand["channel"] == chosen["channel"]:
                 continue
             if cand["channel"] in want_c:
@@ -228,11 +243,9 @@ def _detect_melody_layers(
                     complementary.append(cand)
         return layers, complementary
 
-    # 3. Single explicit override respects the exact chosen stream without auto-adding extras.
     if explicit_single:
         return layers, complementary
 
-    # 4. Strict automatic multi-layer detection (never mutes backing instruments).
     active_channels = {c["channel"] for c in candidates if c["channel"] != 9}
     if len(active_channels) <= 1:
         return layers, complementary
@@ -265,7 +278,6 @@ def _detect_melody_layers(
         role: Optional[str] = None
         merge_into_guide = False
 
-        # A. Tight unison or octave double of the primary melody.
         if (
             cand["mono"] >= 0.85
             and 0.35 <= count_ratio <= 1.50
@@ -274,7 +286,6 @@ def _detect_melody_layers(
         ):
             role = "unison_double"
 
-        # B. Complementary / duet vocal split covering lyrics where primary is silent.
         elif (
             has_lyrics
             and len(uncovered_lyrics) >= max(8, int(len(lyric_ticks) * 0.12))
@@ -294,7 +305,6 @@ def _detect_melody_layers(
                     if not _has_near_tick(cand["_note_starts"], lt, sync_tol)
                 ]
 
-        # C. Same MIDI channel split across separate Format 1 tracks.
         elif (
             ch == chosen["channel"]
             and cand["track"] != chosen["track"]
@@ -305,7 +315,6 @@ def _detect_melody_layers(
             role = "complementary"
             merge_into_guide = True
 
-        # D. Tight vocal harmony (3rds/4ths/5ths/6ths within 1 octave) locked to primary onsets.
         elif (
             cand["mono"] >= 0.86
             and not cand["name_soft_neg"]
@@ -316,7 +325,6 @@ def _detect_melody_layers(
         ):
             role = "harmony_double"
 
-        # E. Explicitly labeled vocal/melody/harmony/duet track with real lyric sync if lyrics exist.
         elif (
             cand["name_pos"]
             and cand["mono"] >= 0.85
@@ -402,6 +410,78 @@ def _merge_complementary_notes(
     return cleaned
 
 
+def _enforce_monotonic_line_tokens(tokens: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Guarantee strictly sequential, non-overlapping spans inside a single line (single sweeper)."""
+    if not tokens:
+        return []
+    out: list[dict[str, Any]] = []
+    for raw in tokens:
+        s_ms = max(0, int(raw["start_ms"]))
+        e_ms = max(s_ms + 30, int(raw["end_ms"]))
+        if out:
+            prev = out[-1]
+            if s_ms < prev["start_ms"]:
+                s_ms = prev["end_ms"]
+            if prev["end_ms"] > s_ms:
+                if s_ms - prev["start_ms"] >= 25:
+                    prev["end_ms"] = s_ms
+                else:
+                    s_ms = prev["end_ms"]
+            if e_ms <= s_ms:
+                e_ms = s_ms + 30
+        out.append({**raw, "start_ms": s_ms, "end_ms": e_ms})
+    return out
+
+
+def _apply_duet_agents_to_lines(lines: list[dict[str, Any]]) -> None:
+    """Detect inline karaoke duet prefixes (M:/F:/B:/D:/[Male]/[Female]) and assign TTML agents."""
+    if not lines:
+        return
+    explicit_agents: list[Optional[str]] = []
+    cleaned_first_texts: list[Optional[tuple[int, str]]] = []
+
+    for line in lines:
+        full_text = str(line.get("text") or "")
+        m = _DUET_PREFIX_RE.match(full_text)
+        if not m:
+            explicit_agents.append(None)
+            cleaned_first_texts.append(None)
+            continue
+        tag = m.group("btag") or m.group("ctag") or ""
+        agent = _duet_tag_to_agent(tag)
+        explicit_agents.append(agent)
+        cleaned_first_texts.append((m.end(), full_text[m.end():].lstrip()))
+
+    distinct = {a for a in explicit_agents if a is not None}
+    if len(distinct) < 2 and "v2" not in distinct and "v1000" not in distinct:
+        return
+
+    active_agent = "v1"
+    for line, found_agent, strip_info in zip(lines, explicit_agents, cleaned_first_texts):
+        if found_agent is not None:
+            active_agent = found_agent
+            if strip_info is not None:
+                strip_len, new_text = strip_info
+                tokens = line.get("tokens") or []
+                rem = strip_len
+                new_tokens: list[dict[str, Any]] = []
+                for tok in tokens:
+                    txt = str(tok["text"])
+                    if rem > 0:
+                        if len(txt) <= rem:
+                            rem -= len(txt)
+                            continue
+                        txt = txt[rem:].lstrip()
+                        rem = 0
+                        if not txt:
+                            continue
+                    new_tokens.append({**tok, "text": txt})
+                if new_tokens and new_text:
+                    line["tokens"] = new_tokens
+                    line["text"] = new_text
+        line["agent"] = active_agent
+
+
 def _reconstruct_lyric_lines(
     raw_events: list[tuple[int, str]],
     tick_to_ms,
@@ -409,6 +489,13 @@ def _reconstruct_lyric_lines(
 ) -> list[dict[str, Any]]:
     if not raw_events:
         return []
+
+    ordered_events = sorted(enumerate(raw_events), key=lambda pair: (pair[1][0], pair[0]))
+    deduped: list[tuple[int, str]] = []
+    for _, (tick, txt) in ordered_events:
+        if deduped and abs(tick - deduped[-1][0]) <= 4 and txt.strip() and txt.strip() == deduped[-1][1].strip():
+            continue
+        deduped.append((tick, txt))
 
     note_starts = [n["start_ms"] for n in melody_notes]
     lines: list[dict[str, Any]] = []
@@ -434,24 +521,25 @@ def _reconstruct_lyric_lines(
                     matched_end = best_n["end_ms"]
             if nxt_ms is not None:
                 e_ms = min(matched_end, nxt_ms) if matched_end else nxt_ms
-                e_ms = max(s_ms + 40, min(e_ms, s_ms + 3000))
+                e_ms = max(s_ms + 30, min(e_ms, max(s_ms + 30, nxt_ms), s_ms + 3000))
             else:
                 e_ms = matched_end if (matched_end and matched_end > s_ms) else (s_ms + 550)
                 e_ms = max(s_ms + 80, min(e_ms, s_ms + 4500))
             tok["end_ms"] = int(e_ms)
 
-        text = "".join(t["text"] for t in cur_tokens).strip()
+        monotonic = _enforce_monotonic_line_tokens(cur_tokens)
+        text = "".join(t["text"] for t in monotonic).strip()
         text = re.sub(r"\s+", " ", text)
         if text:
             lines.append({
-                "start_ms": cur_tokens[0]["start_ms"],
-                "end_ms": max(t["end_ms"] for t in cur_tokens),
+                "start_ms": monotonic[0]["start_ms"],
+                "end_ms": max(t["end_ms"] for t in monotonic),
                 "text": text,
-                "tokens": list(cur_tokens),
+                "tokens": monotonic,
             })
         cur_tokens.clear()
 
-    for tick, raw_txt in raw_events:
+    for tick, raw_txt in deduped:
         cleaned = raw_txt.replace("\r\n", "\n").replace("\r", "\n")
         if not cleaned.strip() and "\n" not in cleaned:
             if cur_tokens and not cur_tokens[-1]["text"].endswith(" "):
@@ -480,6 +568,7 @@ def _reconstruct_lyric_lines(
             _flush_line()
 
     _flush_line()
+    _apply_duet_agents_to_lines(lines)
     return lines
 
 
@@ -495,13 +584,6 @@ def parse_midi_karaoke(
     preferred_channels: Optional[Sequence[int]] = None,
     disable_melody: bool = False,
 ) -> dict[str, Any]:
-    """
-    Parse a Standard MIDI / .kar file into:
-    - strict primary & layered vocal melody channels/tracks (or NO_MELODY for backing-only files)
-    - millisecond-timed melody notes
-    - syllable-level & line-grouped lyrics
-    - smartly oriented metadata (auto-corrects inverted Title - Artist using lyrics & cues)
-    """
     hdr_idx = midi_bytes.find(b"MThd", 0, 128)
     if hdr_idx < 0 or hdr_idx + 14 > len(midi_bytes):
         raise ValueError("File is not a valid Standard MIDI / KAR file (missing MThd header).")
@@ -514,7 +596,9 @@ def parse_midi_karaoke(
     tpq = max(1, division)
 
     tempo_changes: list[tuple[int, int]] = [(0, 500_000)]
+    smf_key_sig: Optional[tuple[int, int]] = None
     track_names: dict[int, str] = {}
+    markers: list[tuple[int, str]] = []
     stream_notes: dict[tuple[int, int], list[tuple[int, int, int, int]]] = {}
     stream_program: dict[tuple[int, int], int] = {}
     lyric_ff05: list[tuple[int, str]] = []
@@ -568,6 +652,11 @@ def parse_midi_karaoke(
                     us_beat = int.from_bytes(mdata, "big")
                     if us_beat > 0:
                         tempo_changes.append((tick, us_beat))
+                elif meta_type == 0x59 and len(mdata) == 2 and smf_key_sig is None:
+                    sf = struct.unpack("b", mdata[0:1])[0]
+                    mi = mdata[1]
+                    if -7 <= sf <= 7 and mi in (0, 1):
+                        smf_key_sig = (sf, mi)
                 elif meta_type == 0x03:
                     name = _decode_midi_text(mdata).strip()
                     if name and t_idx not in track_names:
@@ -576,6 +665,10 @@ def parse_midi_karaoke(
                     raw_txt = _decode_midi_text(mdata)
                     if raw_txt and not raw_txt.strip().startswith("{#"):
                         lyric_ff05.append((tick, raw_txt))
+                elif meta_type == 0x06:
+                    marker_txt = _decode_midi_text(mdata).strip()
+                    if marker_txt:
+                        markers.append((tick, marker_txt))
                 elif meta_type == 0x01:
                     raw_txt = _decode_midi_text(mdata)
                     stripped = raw_txt.strip()
@@ -615,9 +708,6 @@ def parse_midi_karaoke(
                 break
             d1, d2 = midi_bytes[pos], midi_bytes[pos + 1]
             pos += 2
-
-            if channel == 9:
-                continue
 
             if ev_type == 0x90 and d2 > 0:
                 active.setdefault((channel, d1), []).append((tick, d2))
@@ -685,12 +775,39 @@ def parse_midi_karaoke(
     sync_tol = max(1, tpq // 4)
     double_tol = max(1, tpq // 16)
     candidates: list[dict[str, Any]] = []
+    percussion_candidates: list[dict[str, Any]] = []
 
     for (t_idx, ch), notes in stream_notes.items():
         if len(notes) < 12:
             continue
         t_name = track_names.get(t_idx, "")
         prog = stream_program.get((t_idx, ch), -1)
+
+        # Keep GM Channel 10 (percussion/drums) visible for playback mute/solo, never as vocal melody.
+        if ch == 9:
+            percussion_candidates.append({
+                "score": -500.0,
+                "track": t_idx,
+                "channel": ch,
+                "channel_display": ch + 1,
+                "track_name": t_name or "Drums / Percussion",
+                "program": prog,
+                "note_count": len(notes),
+                "mono": 0.0,
+                "lyric_sync": 0.0,
+                "lyric_recall": 0.0,
+                "note_prec": 0.0,
+                "in_vocal_range": 0.0,
+                "med_pitch": 0,
+                "span_ratio": 1.0,
+                "name_pos": False,
+                "name_neg": True,
+                "name_soft_neg": True,
+                "is_percussion": True,
+                "_raw_notes": notes,
+                "_note_starts": [],
+            })
+            continue
 
         pitches = sorted(n[2] for n in notes)
         n_count = len(pitches)
@@ -781,6 +898,7 @@ def parse_midi_karaoke(
             "name_pos": name_pos,
             "name_neg": name_neg,
             "name_soft_neg": name_soft_neg,
+            "is_percussion": False,
             "_raw_notes": notes,
             "_note_starts": note_starts,
         })
@@ -839,7 +957,6 @@ def parse_midi_karaoke(
         is_disqualified = chosen["name_neg"] or chosen["program"] in _BASS_GM_PROGRAMS
         if not is_disqualified:
             if has_lyrics:
-                # Backing-only .kar files have lyrics without a matching vocal track: require real lyric sync.
                 if chosen["mono"] >= 0.80 and chosen["lyric_recall"] >= 0.45 and (
                     chosen["lyric_sync"] >= 0.45
                     or (chosen["lyric_recall"] >= 0.58 and chosen["score"] >= 58.0)
@@ -854,7 +971,6 @@ def parse_midi_karaoke(
                 ):
                     verdict = "POSSIBLE"
             else:
-                # Without lyrics, require full-song span, vocal register, and high monophony to reject riffs/solos.
                 vocal_ok = (
                     chosen["in_vocal_range"] >= 0.80
                     and 50 <= chosen["med_pitch"] <= 81
@@ -940,23 +1056,45 @@ def parse_midi_karaoke(
         known_artists=known_artists,
     )
 
+    videoke_meta = parse_videoke_metadata(
+        markers,
+        track_names,
+        filename=filename,
+        fn_artist=fn_artist,
+        fn_title=fn_title,
+    )
+    vk_title = videoke_meta["title"]
+    vk_artist = videoke_meta["artist"]
+    vk_structured = bool(videoke_meta["structured"])
+    karaoke_code = videoke_meta["karaoke_code"]
+    karaoke_source = videoke_meta["karaoke_source"]
+
     pair_candidates: list[tuple[str, str]] = []
     seen_pairs: set[tuple[str, str]] = set()
-    for a, t in (*kar_pairs, *fn_pairs):
+    vk_pairs = [(vk_artist, vk_title)] if vk_title else []
+    for a, t in (*vk_pairs, *kar_pairs, *fn_pairs):
         key = (a.casefold(), t.casefold())
         if t and key not in seen_pairs:
             seen_pairs.add(key)
             pair_candidates.append((a, t))
 
     raw_title = (
-        kar_title
+        vk_title
+        or kar_title
         or fn_title
         or clean_midi_display_name(strip_double_midi_ext(filename))
         or Path(filename).stem
     )
-    raw_artist = kar_artist or fn_artist or "Unknown Artist"
+    raw_artist = vk_artist or kar_artist or fn_artist or "Unknown Artist"
 
-    if raw_artist and raw_title and raw_artist.casefold() != "unknown artist":
+    structured_meta = bool(vk_structured or (karaoke_code and fn_artist and fn_title and not kar_title))
+
+    if (
+        not structured_meta
+        and raw_artist
+        and raw_title
+        and raw_artist.casefold() != "unknown artist"
+    ):
         raw_artist, raw_title = orient_artist_title_pair(
             raw_artist,
             raw_title,
@@ -966,6 +1104,17 @@ def parse_midi_karaoke(
             prior_bias=0.6,
         )
 
+    semantics = analyze_midi_semantics(
+        markers,
+        track_names,
+        filename=filename,
+        raw_artist=raw_artist,
+        raw_title=raw_title,
+        lyric_lines=lyric_lines,
+        lyric_blob=lyric_blob,
+        smf_key_sig=smf_key_sig,
+    )
+
     _HIDDEN_CAND_KEYS = {
         "name_neg",
         "name_soft_neg",
@@ -974,9 +1123,10 @@ def parse_midi_karaoke(
         "note_prec",
         "span_ratio",
     }
+    combined_public = list(candidates[:15]) + percussion_candidates[:1]
     public_candidates = [
         {k: v for k, v in c.items() if not k.startswith("_") and k not in _HIDDEN_CAND_KEYS}
-        for c in candidates[:16]
+        for c in combined_public
     ]
 
     return {
@@ -993,6 +1143,14 @@ def parse_midi_karaoke(
         "kar_artist": kar_artist,
         "raw_title": raw_title,
         "raw_artist": raw_artist,
+        "structured_meta": structured_meta,
+        "karaoke_code": karaoke_code or None,
+        "karaoke_source": karaoke_source or None,
+        "language": semantics["language"],
+        "detected_key": semantics["detected_key"],
+        "detected_key_mode": semantics["detected_key_mode"],
+        "detected_vocal_gender": semantics["detected_vocal_gender"],
+        "detected_genre": semantics["detected_genre"],
         "pair_candidates": pair_candidates,
         "kar_lang": kar_lang,
         "melody_disabled": bool(disable_melody),
@@ -1015,12 +1173,38 @@ def generate_ttml_from_midi_lyrics(
     duration_ms: int,
     *,
     lang: str = "en",
+    strip_syllable_hyphens: bool = True,
 ) -> Optional[str]:
     if not lyric_lines:
         return None
-    total_dur = format_ttml_time(max(duration_ms, lyric_lines[-1]["end_ms"]))
-    body_start = format_ttml_time(lyric_lines[0]["start_ms"])
-    body_end = format_ttml_time(lyric_lines[-1]["end_ms"])
+
+    ordered_lines = sorted(lyric_lines, key=lambda ln: int(ln["start_ms"]))
+    agents_used = {
+        str(ln["agent"])
+        for ln in ordered_lines
+        if ln.get("agent") in ("v1", "v2", "v3", "v1000")
+    }
+    has_duet = any(a in agents_used for a in ("v2", "v3", "v1000"))
+
+    prepared: list[tuple[list[dict[str, Any]], str]] = []
+    for line in ordered_lines:
+        tokens = _enforce_monotonic_line_tokens(line.get("tokens") or [])
+        if not tokens:
+            continue
+        agent = str(line.get("agent") or ("v1" if has_duet else ""))
+        if prepared and (not has_duet or prepared[-1][1] == agent):
+            prev_tokens = prepared[-1][0]
+            next_start = tokens[0]["start_ms"]
+            if prev_tokens[-1]["end_ms"] > next_start > prev_tokens[-1]["start_ms"] + 25:
+                prev_tokens[-1]["end_ms"] = next_start
+        prepared.append((tokens, agent))
+
+    if not prepared:
+        return None
+
+    total_dur = format_ttml_time(max(duration_ms, prepared[-1][0][-1]["end_ms"]))
+    body_start = format_ttml_time(prepared[0][0][0]["start_ms"])
+    body_end = format_ttml_time(prepared[-1][0][-1]["end_ms"])
 
     parts: list[str] = [
         '<?xml version="1.0" encoding="utf-8"?>',
@@ -1030,25 +1214,47 @@ def generate_ttml_from_midi_lyrics(
             'xmlns:itunes="http://music.apple.com/lyric-ttml-internal" '
             f'itunes:timing="Word" xml:lang="{xml_escape(lang or "en")}">'
         ),
-        f'  <body dur="{total_dur}">',
-        f'    <div begin="{body_start}" end="{body_end}">',
     ]
 
-    for idx, line in enumerate(lyric_lines, 1):
-        p_begin = format_ttml_time(line["start_ms"])
-        p_end = format_ttml_time(max(line["start_ms"] + 60, line["end_ms"]))
-        tokens = line.get("tokens") or []
+    if has_duet:
+        parts.extend([
+            "  <head>",
+            "    <metadata>",
+            '      <ttm:agent type="person" xml:id="v1"/>',
+            '      <ttm:agent type="person" xml:id="v2"/>',
+        ])
+        if "v3" in agents_used:
+            parts.append('      <ttm:agent type="person" xml:id="v3"/>')
+        if "v1000" in agents_used:
+            parts.append('      <ttm:agent type="other" xml:id="v1000"/>')
+        parts.extend([
+            "    </metadata>",
+            "  </head>",
+        ])
+
+    parts.extend([
+        f'  <body dur="{total_dur}">',
+        f'    <div begin="{body_start}" end="{body_end}">',
+    ])
+
+    for idx, (tokens, agent) in enumerate(prepared, 1):
+        p_begin_ms = tokens[0]["start_ms"]
+        p_end_ms = max(p_begin_ms + 60, tokens[-1]["end_ms"])
+        p_begin = format_ttml_time(p_begin_ms)
+        p_end = format_ttml_time(p_end_ms)
+
         spans: list[str] = []
         for t_idx, tok in enumerate(tokens):
-            raw = tok["text"]
+            raw = str(tok["text"])
             lead_sp = " " if raw.startswith(" ") else ""
             trail_sp = " " if raw.endswith(" ") else ""
             core = raw.strip()
             if not core:
                 continue
-            next_tok = tokens[t_idx + 1]["text"] if t_idx + 1 < len(tokens) else ""
+            next_tok = str(tokens[t_idx + 1]["text"]) if t_idx + 1 < len(tokens) else ""
             if (
-                len(core) > 1
+                strip_syllable_hyphens
+                and len(core) > 1
                 and core.endswith("-")
                 and not trail_sp
                 and next_tok
@@ -1056,12 +1262,13 @@ def generate_ttml_from_midi_lyrics(
             ):
                 core = core[:-1]
             sb = format_ttml_time(tok["start_ms"])
-            se = format_ttml_time(max(tok["start_ms"] + 30, tok["end_ms"]))
+            se = format_ttml_time(max(tok["start_ms"] + 25, tok["end_ms"]))
             spans.append(f'{lead_sp}<span begin="{sb}" end="{se}">{xml_escape(core)}</span>{trail_sp}')
         if not spans:
             continue
         joined = "".join(spans).strip()
-        parts.append(f'      <p begin="{p_begin}" end="{p_end}" itunes:key="L{idx}">{joined}</p>')
+        agent_attr = f' ttm:agent="{xml_escape(agent)}"' if has_duet and agent else ""
+        parts.append(f'      <p begin="{p_begin}" end="{p_end}"{agent_attr} itunes:key="L{idx}">{joined}</p>')
 
     parts.extend([
         "    </div>",

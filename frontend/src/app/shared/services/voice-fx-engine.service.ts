@@ -1,8 +1,18 @@
-import { DestroyRef, Injectable, computed, effect, inject, signal, untracked } from '@angular/core';
+import {
+  DestroyRef,
+  Injectable,
+  NgZone,
+  computed,
+  effect,
+  inject,
+  signal,
+  untracked,
+} from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 
 import { AudioPlayerService } from './audio-player.service';
 import { MicMonitorInsertBus, MicPitchService } from './mic-pitch.service';
+import { inputChannelModeToNative } from './mic-pitch.util';
 import { NativeMicMonitorService, NativeMonitorParams } from './native-mic-monitor.service';
 import {
   MidiAlignmentInfo,
@@ -23,9 +33,19 @@ export type VoiceFxId =
   | 'grit'
   | 'filter';
 
+export type VoiceFxCategory = 'core' | 'space' | 'creative';
+export type VoiceFxPresetId = 'auto' | 'studio' | 'hall' | 'intimate' | 'dry';
+
+export interface VoiceFxPreset {
+  id: VoiceFxPresetId;
+  label: string;
+  tip: string;
+}
+
 export interface VoiceFxDefinition {
   id: VoiceFxId;
   label: string;
+  category: VoiceFxCategory;
   tip: string;
   autoSupported: boolean;
   defaultEnabled: boolean;
@@ -133,10 +153,19 @@ const DEFAULT_AUTO_DSP_FX: readonly VoiceFxId[] = [
   'pan',
 ];
 
+export const VOICE_FX_PRESETS: readonly VoiceFxPreset[] = [
+  { id: 'auto', label: 'Song Auto', tip: 'Follows each song’s analyzed vocal effects automatically' },
+  { id: 'studio', label: 'Studio', tip: 'Crisp compression, gentle presence, and light room polish' },
+  { id: 'hall', label: 'Concert', tip: 'Lush hall reverb, stereo width, and subtle BPM echo' },
+  { id: 'intimate', label: 'Warm', tip: 'Close ballad warmth with smooth leveling and soft tail' },
+  { id: 'dry', label: 'Dry', tip: 'Bypass all voice effects cleanly' },
+];
+
 export const VOICE_FX_DEFINITIONS: readonly VoiceFxDefinition[] = [
   {
     id: 'compression',
     label: 'Compressor',
+    category: 'core',
     tip: 'Evens out quiet verses and loud chorus belts for close studio presence.',
     autoSupported: true,
     defaultEnabled: true,
@@ -145,6 +174,7 @@ export const VOICE_FX_DEFINITIONS: readonly VoiceFxDefinition[] = [
   {
     id: 'brightness',
     label: 'Presence / Air',
+    category: 'core',
     tip: 'Adds crisp high-end vocal clarity and air around 3.5 kHz.',
     autoSupported: true,
     defaultEnabled: true,
@@ -153,6 +183,7 @@ export const VOICE_FX_DEFINITIONS: readonly VoiceFxDefinition[] = [
   {
     id: 'reverb',
     label: 'Reverb',
+    category: 'core',
     tip: 'Stereo room/hall ambience automatically sized and toned to match the track.',
     autoSupported: true,
     defaultEnabled: true,
@@ -161,6 +192,7 @@ export const VOICE_FX_DEFINITIONS: readonly VoiceFxDefinition[] = [
   {
     id: 'harmony',
     label: 'Chorus / Harmony',
+    category: 'space',
     tip: 'Lush 3-voice stereo vocal chorus that swells during harmonized backing sections.',
     autoSupported: true,
     defaultEnabled: false,
@@ -169,6 +201,7 @@ export const VOICE_FX_DEFINITIONS: readonly VoiceFxDefinition[] = [
   {
     id: 'width',
     label: 'Doubler / Width',
+    category: 'space',
     tip: 'Stereo micro-detuned vocal doubler for wide chorus hooks.',
     autoSupported: true,
     defaultEnabled: false,
@@ -177,6 +210,7 @@ export const VOICE_FX_DEFINITIONS: readonly VoiceFxDefinition[] = [
   {
     id: 'pan',
     label: 'Stereo Pan',
+    category: 'space',
     tip: 'Follows song vocal panning automation (or subtle stereo drift when enabled manually).',
     autoSupported: true,
     defaultEnabled: false,
@@ -185,6 +219,7 @@ export const VOICE_FX_DEFINITIONS: readonly VoiceFxDefinition[] = [
   {
     id: 'delay',
     label: 'Echo / Delay',
+    category: 'creative',
     tip: 'BPM-synced vocal echo with warm damped repeats.',
     autoSupported: false,
     defaultEnabled: false,
@@ -193,6 +228,7 @@ export const VOICE_FX_DEFINITIONS: readonly VoiceFxDefinition[] = [
   {
     id: 'grit',
     label: 'Warm Grit',
+    category: 'creative',
     tip: 'Unity-gain analog vocal saturation for subtle warmth and rock edge without feedback.',
     autoSupported: false,
     defaultEnabled: false,
@@ -201,6 +237,7 @@ export const VOICE_FX_DEFINITIONS: readonly VoiceFxDefinition[] = [
   {
     id: 'filter',
     label: 'Telephone EQ',
+    category: 'creative',
     tip: 'Steep 24 dB/oct radio & telephone vocal bandpass with warm lo-fi crunch.',
     autoSupported: false,
     defaultEnabled: false,
@@ -479,11 +516,14 @@ export class VoiceFxEngineService {
   private readonly nativeMonitor = inject(NativeMicMonitorService);
   private readonly audioPlayer = inject(AudioPlayerService);
   private readonly songsService = inject(SongsService);
+  private readonly ngZone = inject(NgZone);
   private readonly destroyRef = inject(DestroyRef);
 
+  readonly presets = VOICE_FX_PRESETS;
   readonly masterEnabled = signal(readStorage(MASTER_KEY) !== 'false');
   readonly autoFollowSong = signal(readStorage(AUTO_FOLLOW_KEY) !== 'false');
   readonly layerStates = signal<Record<VoiceFxId, VoiceFxLayerState>>(readStoredLayers());
+  readonly lastSelectedPreset = signal<VoiceFxPresetId | null>(null);
 
   private readonly songSwitchOverrides = signal<Partial<Record<VoiceFxId, boolean>>>({});
 
@@ -501,6 +541,14 @@ export class VoiceFxEngineService {
   readonly bypassedForCalibration = computed(
     () => this.masterEnabled() && this.micPitch.calibrating(),
   );
+
+  readonly activePreset = computed<VoiceFxPresetId | null>(() => {
+    if (!this.masterEnabled()) return 'dry';
+    if (this.autoFollowSong() && Object.keys(this.songSwitchOverrides()).length === 0) {
+      return 'auto';
+    }
+    return this.lastSelectedPreset();
+  });
 
   readonly effects = computed<VoiceFxLayerView[]>(() => {
     const states = this.layerStates();
@@ -559,7 +607,6 @@ export class VoiceFxEngineService {
       });
     });
 
-    // Attach Web Audio FX graph only when NOT using native Rust WASAPI; keep automation running for both.
     effect(() => {
       this.micPitch.monitorGraphRevision();
       const micOn = this.micPitch.active();
@@ -580,7 +627,7 @@ export class VoiceFxEngineService {
       });
     });
 
-    // Reactively push any mic, calibration, mix-match, or FX parameter updates immediately.
+    // Reactively push any mic, mute, USB channel, calibration, mix-match, or FX changes immediately.
     effect(() => {
       this.masterEnabled();
       this.autoFollowSong();
@@ -589,6 +636,8 @@ export class VoiceFxEngineService {
       this.songProfile();
       this.nativeMonitor.running();
       this.micPitch.calibrating();
+      this.micPitch.muted();
+      this.micPitch.inputChannelMode();
       this.micPitch.monitorEnabled();
       this.micPitch.monitorVolume();
       this.micPitch.inputTrimDb();
@@ -609,6 +658,51 @@ export class VoiceFxEngineService {
     });
   }
 
+  applyPreset(id: VoiceFxPresetId): void {
+    if (id === 'dry') {
+      this.lastSelectedPreset.set('dry');
+      this.setMasterEnabled(false);
+      return;
+    }
+
+    this.setMasterEnabled(true);
+    if (id === 'auto') {
+      this.lastSelectedPreset.set('auto');
+      this.setAutoFollowSong(true);
+      this.songSwitchOverrides.set({});
+      return;
+    }
+
+    this.setAutoFollowSong(false);
+    this.songSwitchOverrides.set({});
+    this.lastSelectedPreset.set(id);
+
+    const next = defaultLayerStates();
+    for (const def of VOICE_FX_DEFINITIONS) {
+      next[def.id] = { enabled: false, intensity: def.defaultIntensity };
+    }
+
+    if (id === 'studio') {
+      next.compression = { enabled: true, intensity: 0.48 };
+      next.brightness = { enabled: true, intensity: 0.58 };
+      next.reverb = { enabled: true, intensity: 0.28 };
+    } else if (id === 'hall') {
+      next.compression = { enabled: true, intensity: 0.55 };
+      next.brightness = { enabled: true, intensity: 0.6 };
+      next.reverb = { enabled: true, intensity: 0.68 };
+      next.width = { enabled: true, intensity: 0.42 };
+      next.delay = { enabled: true, intensity: 0.34 };
+    } else if (id === 'intimate') {
+      next.compression = { enabled: true, intensity: 0.42 };
+      next.brightness = { enabled: true, intensity: 0.44 };
+      next.reverb = { enabled: true, intensity: 0.36 };
+      next.grit = { enabled: true, intensity: 0.22 };
+    }
+
+    this.layerStates.set(next);
+    writeStorage(LAYERS_KEY, JSON.stringify(next));
+  }
+
   setMasterEnabled(enabled: boolean): void {
     this.masterEnabled.set(enabled);
     writeStorage(MASTER_KEY, String(enabled));
@@ -619,6 +713,9 @@ export class VoiceFxEngineService {
     writeStorage(AUTO_FOLLOW_KEY, String(enabled));
     if (enabled) {
       this.songSwitchOverrides.set({});
+      this.lastSelectedPreset.set('auto');
+    } else if (this.lastSelectedPreset() === 'auto') {
+      this.lastSelectedPreset.set(null);
     }
   }
 
@@ -629,6 +726,7 @@ export class VoiceFxEngineService {
   }
 
   setEffectEnabled(id: VoiceFxId, enabled: boolean): void {
+    this.lastSelectedPreset.set(null);
     const currentView = this.effects().find((fx) => fx.id === id);
     if (this.autoFollowSong() && this.hasSongProfile() && currentView?.autoSupported) {
       this.songSwitchOverrides.update((cur) => ({ ...cur, [id]: enabled }));
@@ -642,6 +740,7 @@ export class VoiceFxEngineService {
   }
 
   setEffectIntensity(id: VoiceFxId, intensity: number): void {
+    this.lastSelectedPreset.set(null);
     const clamped = Number.isFinite(intensity) ? Math.max(0, Math.min(1, intensity)) : 0.5;
     this.layerStates.update((cur) => {
       const next = { ...cur, [id]: { ...cur[id], intensity: clamped } };
@@ -654,6 +753,7 @@ export class VoiceFxEngineService {
     const defaults = defaultLayerStates();
     this.layerStates.set(defaults);
     this.songSwitchOverrides.set({});
+    this.lastSelectedPreset.set(this.autoFollowSong() ? 'auto' : null);
     writeStorage(LAYERS_KEY, JSON.stringify(defaults));
   }
 
@@ -1179,7 +1279,9 @@ export class VoiceFxEngineService {
 
   private ensureAutomationLoop(): void {
     if (this.tickTimer !== null) return;
-    this.tickTimer = setInterval(() => this.applyCurrentFrame(true), AUTOMATION_TICK_MS);
+    this.ngZone.runOutsideAngular(() => {
+      this.tickTimer = setInterval(() => this.applyCurrentFrame(true), AUTOMATION_TICK_MS);
+    });
   }
 
   private computeTargetDelayMs(): number {
@@ -1366,10 +1468,11 @@ export class VoiceFxEngineService {
       const revTone = summary?.reverb_tone === 'dark' ? 0 : summary?.reverb_tone === 'bright' ? 2 : 1;
 
       const nativeParams: NativeMonitorParams = {
-        monitorEnabled: this.micPitch.monitorEnabled(),
+        monitorEnabled: this.micPitch.monitorEnabled() && !this.micPitch.muted(),
         monitorVolume: this.micPitch.monitorVolume(),
         inputTrimDb: this.micPitch.inputTrimDb(),
         mixMatchDb: this.micPitch.appliedMixMatchDb(),
+        inputChannelMode: inputChannelModeToNative(this.micPitch.inputChannelMode()),
 
         calEqEnabled: calEqActive,
         calLowEqDb: cal?.lowEqDb ?? 0,
@@ -1435,7 +1538,7 @@ export class VoiceFxEngineService {
       g.gritDry.gain.setTargetAtTime(1 - gritMix, now, grit.tc);
       g.gritWet.gain.setTargetAtTime(gritMix, now, grit.tc);
 
-      g.panner.pan.setTargetAtTime(panTarget, now, panTc);
+      g.panner.pan.setTargetAtTime(this.smoothedPan, now, panTc);
 
       g.chorusSend.gain.setTargetAtTime(harm.value * 0.74, now, harm.tc);
       g.widthSend.gain.setTargetAtTime(width.value * 0.62, now, width.tc);
@@ -1448,10 +1551,14 @@ export class VoiceFxEngineService {
     const changed =
       !isAutoTick ||
       VOICE_FX_DEFINITIONS.some(
-        (def) => Math.abs((prev[def.id] ?? 0) - this.smoothedLevels[def.id]) >= 0.004,
+        (def) => Math.abs((prev[def.id] ?? 0) - this.smoothedLevels[def.id]) >= 0.008,
       );
     if (changed) {
-      this.liveLevels.set({ ...this.smoothedLevels });
+      if (isAutoTick) {
+        this.ngZone.run(() => this.liveLevels.set({ ...this.smoothedLevels }));
+      } else {
+        this.liveLevels.set({ ...this.smoothedLevels });
+      }
     }
   }
 }

@@ -1,4 +1,4 @@
-"""High-level stem separation pipelines (Basic, Karaoke, Full) with auto Key/BPM/ReplayGain, MIDI promotion & telemetry."""
+"""High-level stem separation pipelines (Basic, Karaoke, Full) with source-aware max quality, Key/BPM/ReplayGain & MIDI promotion."""
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
@@ -22,12 +22,14 @@ from app.services.metadata import (
     convert_and_tag_stem,
     create_compressed_original_with_cover,
     extract_metadata_and_setup_dirs,
+    resolve_effective_output_plan,
 )
 from app.services.midi_karaoke import promote_standalone_midi_to_studio
 from app.services.model_registry import (
     KARAOKE_MDX_MODEL,
 )
 from app.services.paths import output_root_for_input, processing_dir
+from app.services.power_guard import background_worker_priority
 from app.services.separation_runtime import (
     TaskProgressTqdm,
     acquire_warm_separator,
@@ -49,7 +51,6 @@ from app.services.separation_runtime import (
 )
 from app.services.settings import (
     MIDI_ROOT_INDEX,
-    audio_extension,
     find_song_directory,
     get_analysis_karaoke_split,
     get_inference_device,
@@ -258,17 +259,35 @@ def _prune_stale_stem_variants(stems_dir: Path, stem_label: str, keep_path: Path
         pass
 
 
-def _encode_stems_parallel(jobs: list[tuple[Path, Path, str, str, str, Path, Path, Path, str]]) -> None:
+def _encode_stems_parallel(
+    jobs: list[tuple[Path, Path, str, str, str, Path, Path, Path, str]],
+    *,
+    bitrate_kbps: Optional[int] = None,
+) -> None:
     def _run(job):
-        wav_path, target, artist, album, stem_title, src, cover, stems_dir, label = job
-        convert_and_tag_stem(wav_path, target, artist, album, stem_title, src, cover)
-        _prune_stale_stem_variants(stems_dir, label, target)
+        with background_worker_priority():
+            wav_path, target, artist, album, stem_title, src, cover, stems_dir, label = job
+            convert_and_tag_stem(
+                wav_path,
+                target,
+                artist,
+                album,
+                stem_title,
+                src,
+                cover,
+                bitrate_kbps=bitrate_kbps,
+            )
+            _prune_stale_stem_variants(stems_dir, label, target)
 
-    if len(jobs) <= 1:
+    cores = os.cpu_count() or 4
+    # Cap concurrent FFmpeg encoders so low-core CPUs always retain headroom for live playback.
+    worker_cap = 1 if cores <= 4 else (2 if cores <= 8 else 3)
+    workers = max(1, min(worker_cap, len(jobs)))
+    if workers <= 1:
         for job in jobs:
             _run(job)
         return
-    with ThreadPoolExecutor(max_workers=min(3, len(jobs)), thread_name_prefix="kanta-encode") as pool:
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="kanta-encode") as pool:
         list(pool.map(_run, jobs))
 
 
@@ -277,8 +296,7 @@ def _save_processing_provenance(
     *,
     mode: str,
     separation_quality: str,
-    output_quality: str,
-    ext: str,
+    output_plan: dict[str, Any],
     models_used: list[str],
     source_sample_rate: Optional[int],
     source_bitrate: Optional[int],
@@ -305,8 +323,11 @@ def _save_processing_provenance(
     data["processing"] = {
         "mode": mode,
         "separation_quality": separation_quality,
-        "output_quality": output_quality,
-        "format": ext.lstrip("."),
+        "output_quality": output_plan["effective_quality"],
+        "max_output_quality": output_plan["max_quality"],
+        "effective_bitrate_kbps": output_plan["bitrate_kbps"],
+        "capped_to_source": bool(output_plan["capped_to_source"]),
+        "format": str(output_plan["ext"]).lstrip("."),
         "models_used": models_used,
         "inference_device": get_inference_device(),
         "source_sample_rate": source_sample_rate,
@@ -324,15 +345,18 @@ def _setup_song_assets(
     input_file_path: Path,
     output_root: Path,
     temp_dir: Path,
-    ext: str,
+    output_plan: dict[str, Any],
     task_id: Optional[str],
     *,
     master_pct: int = 20,
+    audio_info: Any = None,
 ) -> dict[str, Any]:
     set_pipeline_telemetry(task_id, stage="metadata")
     check_cancellation_and_update(task_id, "Extracting audio metadata...", 5)
     sep_input = separator_input_path(input_file_path, temp_dir)
-    audio_info = read_audio_file(input_file_path)
+    info = audio_info if audio_info is not None else read_audio_file(input_file_path)
+    ext = str(output_plan["ext"])
+    bitrate_kbps = output_plan["bitrate_kbps"]
 
     temp_song_dir = temp_dir / "song"
     (
@@ -364,7 +388,7 @@ def _setup_song_assets(
         raw_album,
         raw_title,
         title,
-        audio_info.info.length if audio_info and audio_info.info else None,
+        info.info.length if info and info.info else None,
     )
 
     if get_keep_original():
@@ -379,11 +403,12 @@ def _setup_song_assets(
                 raw_artist,
                 raw_album,
                 raw_title,
+                bitrate_kbps=bitrate_kbps,
             )
 
     return {
         "separator_input": sep_input,
-        "audio_info": audio_info,
+        "audio_info": info,
         "raw_artist": raw_artist,
         "raw_album": raw_album,
         "raw_title": raw_title,
@@ -394,6 +419,22 @@ def _setup_song_assets(
         "stems_dir": stems_dir,
         "cover_path": cover_path,
     }
+
+
+def _log_output_plan_fallback(input_file_path: Path, plan: dict[str, Any]) -> None:
+    if not plan.get("capped_to_source"):
+        return
+    src_kbps = plan.get("source_bitrate_kbps")
+    target_kbps = plan.get("bitrate_kbps")
+    src_desc = f"{src_kbps} kbps" if src_kbps else "lossy"
+    out_desc = f"{plan['ext'].lstrip('.').upper()} {target_kbps}k" if target_kbps else plan["ext"]
+    logger.info(
+        "[Separator] %s is %s; capping max quality (%s) to %s",
+        input_file_path.name,
+        src_desc,
+        plan["max_quality"],
+        out_desc,
+    )
 
 
 def _run_primary_separation(
@@ -476,24 +517,37 @@ def run_basic_pipeline(input_file_path: Path, task_id: Optional[str] = None) -> 
 
 def _run_basic_pipeline(input_file_path: Path, output_root: Path, temp_dir: Path, task_id: Optional[str]) -> Path:
     device = get_inference_device()
-    output_quality = get_output_quality()
+    max_quality = get_output_quality()
     separation_quality = get_separation_quality()
     karaoke_model = resolve_karaoke_split_model(device, separation_quality)
     do_lead_split = get_analysis_karaoke_split()
     tuning = resolve_runtime_tuning(device, separation_quality)
-    ext = audio_extension(output_quality)
+
+    source_info = read_audio_file(input_file_path)
+    output_plan = resolve_effective_output_plan(input_file_path, max_quality, audio_info=source_info)
+    _log_output_plan_fallback(input_file_path, output_plan)
+    ext = str(output_plan["ext"])
+    bitrate_kbps = output_plan["bitrate_kbps"]
 
     set_pipeline_telemetry(
         task_id,
         mode="basic",
         separation_quality=separation_quality,
-        output_quality=output_quality,
+        output_quality=output_plan["effective_quality"],
         device=device,
         pass_index=1,
         pass_total=1,
     )
 
-    ctx = _setup_song_assets(input_file_path, output_root, temp_dir, ext, task_id, master_pct=20)
+    ctx = _setup_song_assets(
+        input_file_path,
+        output_root,
+        temp_dir,
+        output_plan,
+        task_id,
+        master_pct=20,
+        audio_info=source_info,
+    )
     final_song_dir: Path = ctx["final_song_dir"]
     stems_dir: Path = ctx["stems_dir"]
     cover_path: Path = ctx["cover_path"]
@@ -522,10 +576,13 @@ def _run_basic_pipeline(input_file_path: Path, output_root: Path, temp_dir: Path
     check_cancellation_and_update(task_id, "Encoding stems...", 76)
     inst_stem_path = stems_dir / f"{title} (Instrumental){ext}"
     vocal_stem_path = stems_dir / f"{title} (Vocals){ext}"
-    _encode_stems_parallel([
-        (inst_raw, inst_stem_path, raw_artist, raw_album, f"{raw_title} (Instrumental)", input_file_path, cover_path, stems_dir, "Instrumental"),
-        (vocal_raw, vocal_stem_path, raw_artist, raw_album, f"{raw_title} (Vocals)", input_file_path, cover_path, stems_dir, "Vocals"),
-    ])
+    _encode_stems_parallel(
+        [
+            (inst_raw, inst_stem_path, raw_artist, raw_album, f"{raw_title} (Instrumental)", input_file_path, cover_path, stems_dir, "Instrumental"),
+            (vocal_raw, vocal_stem_path, raw_artist, raw_album, f"{raw_title} (Vocals)", input_file_path, cover_path, stems_dir, "Vocals"),
+        ],
+        bitrate_kbps=bitrate_kbps,
+    )
 
     set_pipeline_telemetry(task_id, stage="analyzing_vocals")
     check_cancellation_and_update(task_id, "Analyzing key, BPM & loudness...", 80)
@@ -564,8 +621,7 @@ def _run_basic_pipeline(input_file_path: Path, output_root: Path, temp_dir: Path
         final_song_dir,
         mode="basic",
         separation_quality=separation_quality,
-        output_quality=output_quality,
-        ext=ext,
+        output_plan=output_plan,
         models_used=models_used,
         source_sample_rate=getattr(audio_info.info, "sample_rate", None) if audio_info and audio_info.info else None,
         source_bitrate=getattr(audio_info.info, "bitrate", None) if audio_info and audio_info.info else None,
@@ -597,23 +653,36 @@ def _run_karaoke_3stem_pipeline(
     task_id: Optional[str],
 ) -> Path:
     device = get_inference_device()
-    output_quality = get_output_quality()
+    max_quality = get_output_quality()
     separation_quality = get_separation_quality()
     karaoke_model = resolve_karaoke_split_model(device, separation_quality)
     tuning = resolve_runtime_tuning(device, separation_quality)
-    ext = audio_extension(output_quality)
+
+    source_info = read_audio_file(input_file_path)
+    output_plan = resolve_effective_output_plan(input_file_path, max_quality, audio_info=source_info)
+    _log_output_plan_fallback(input_file_path, output_plan)
+    ext = str(output_plan["ext"])
+    bitrate_kbps = output_plan["bitrate_kbps"]
 
     set_pipeline_telemetry(
         task_id,
         mode="karaoke",
         separation_quality=separation_quality,
-        output_quality=output_quality,
+        output_quality=output_plan["effective_quality"],
         device=device,
         pass_index=1,
         pass_total=2,
     )
 
-    ctx = _setup_song_assets(input_file_path, output_root, temp_dir, ext, task_id, master_pct=18)
+    ctx = _setup_song_assets(
+        input_file_path,
+        output_root,
+        temp_dir,
+        output_plan,
+        task_id,
+        master_pct=18,
+        audio_info=source_info,
+    )
     final_song_dir: Path = ctx["final_song_dir"]
     stems_dir: Path = ctx["stems_dir"]
     cover_path: Path = ctx["cover_path"]
@@ -664,12 +733,15 @@ def _run_karaoke_3stem_pipeline(
     lead_stem_path = stems_dir / f"{title} (Lead Vocals){ext}"
     backing_stem_path = stems_dir / f"{title} (Backing Vocals){ext}"
 
-    _encode_stems_parallel([
-        (inst_raw, inst_stem_path, raw_artist, raw_album, f"{raw_title} (Instrumental)", input_file_path, cover_path, stems_dir, "Instrumental"),
-        (vocal_raw, vocal_stem_path, raw_artist, raw_album, f"{raw_title} (Vocals)", input_file_path, cover_path, stems_dir, "Vocals"),
-        (lead_raw, lead_stem_path, raw_artist, raw_album, f"{raw_title} (Lead Vocals)", input_file_path, cover_path, stems_dir, "Lead Vocals"),
-        (backing_raw, backing_stem_path, raw_artist, raw_album, f"{raw_title} (Backing Vocals)", input_file_path, cover_path, stems_dir, "Backing Vocals"),
-    ])
+    _encode_stems_parallel(
+        [
+            (inst_raw, inst_stem_path, raw_artist, raw_album, f"{raw_title} (Instrumental)", input_file_path, cover_path, stems_dir, "Instrumental"),
+            (vocal_raw, vocal_stem_path, raw_artist, raw_album, f"{raw_title} (Vocals)", input_file_path, cover_path, stems_dir, "Vocals"),
+            (lead_raw, lead_stem_path, raw_artist, raw_album, f"{raw_title} (Lead Vocals)", input_file_path, cover_path, stems_dir, "Lead Vocals"),
+            (backing_raw, backing_stem_path, raw_artist, raw_album, f"{raw_title} (Backing Vocals)", input_file_path, cover_path, stems_dir, "Backing Vocals"),
+        ],
+        bitrate_kbps=bitrate_kbps,
+    )
 
     set_pipeline_telemetry(task_id, stage="analyzing_vocals")
     check_cancellation_and_update(task_id, "Analyzing key, BPM & loudness...", 89)
@@ -692,8 +764,7 @@ def _run_karaoke_3stem_pipeline(
         final_song_dir,
         mode="karaoke",
         separation_quality=separation_quality,
-        output_quality=output_quality,
-        ext=ext,
+        output_plan=output_plan,
         models_used=models_used,
         source_sample_rate=getattr(audio_info.info, "sample_rate", None) if audio_info and audio_info.info else None,
         source_bitrate=getattr(audio_info.info, "bitrate", None) if audio_info and audio_info.info else None,
@@ -721,23 +792,36 @@ def run_karaoke_pipeline(input_file_path: Path, task_id: Optional[str] = None) -
 def _run_karaoke_pipeline(input_file_path: Path, output_root: Path, temp_dir: Path, task_id: Optional[str]) -> Path:
     flush_separator_cache()
     device = get_inference_device()
-    output_quality = get_output_quality()
+    max_quality = get_output_quality()
     separation_quality = get_separation_quality()
     karaoke_model = resolve_karaoke_split_model(device, separation_quality)
     demucs_model = resolve_demucs_model(separation_quality)
-    ext = audio_extension(output_quality)
+
+    source_info = read_audio_file(input_file_path)
+    output_plan = resolve_effective_output_plan(input_file_path, max_quality, audio_info=source_info)
+    _log_output_plan_fallback(input_file_path, output_plan)
+    ext = str(output_plan["ext"])
+    bitrate_kbps = output_plan["bitrate_kbps"]
 
     set_pipeline_telemetry(
         task_id,
         mode="full",
         separation_quality=separation_quality,
-        output_quality=output_quality,
+        output_quality=output_plan["effective_quality"],
         device=device,
         pass_index=1,
         pass_total=3,
     )
 
-    ctx = _setup_song_assets(input_file_path, output_root, temp_dir, ext, task_id, master_pct=15)
+    ctx = _setup_song_assets(
+        input_file_path,
+        output_root,
+        temp_dir,
+        output_plan,
+        task_id,
+        master_pct=15,
+        audio_info=source_info,
+    )
     final_song_dir: Path = ctx["final_song_dir"]
     stems_dir: Path = ctx["stems_dir"]
     cover_path: Path = ctx["cover_path"]
@@ -761,10 +845,13 @@ def _run_karaoke_pipeline(input_file_path: Path, output_root: Path, temp_dir: Pa
 
     inst_stem_path = stems_dir / f"{title} (Instrumental){ext}"
     vocal_stem_path = stems_dir / f"{title} (Vocals){ext}"
-    _encode_stems_parallel([
-        (inst_raw, inst_stem_path, raw_artist, raw_album, f"{raw_title} (Instrumental)", input_file_path, cover_path, stems_dir, "Instrumental"),
-        (vocal_raw, vocal_stem_path, raw_artist, raw_album, f"{raw_title} (Vocals)", input_file_path, cover_path, stems_dir, "Vocals"),
-    ])
+    _encode_stems_parallel(
+        [
+            (inst_raw, inst_stem_path, raw_artist, raw_album, f"{raw_title} (Instrumental)", input_file_path, cover_path, stems_dir, "Instrumental"),
+            (vocal_raw, vocal_stem_path, raw_artist, raw_album, f"{raw_title} (Vocals)", input_file_path, cover_path, stems_dir, "Vocals"),
+        ],
+        bitrate_kbps=bitrate_kbps,
+    )
 
     separator: Optional["Separator"] = None
     try:
@@ -790,10 +877,13 @@ def _run_karaoke_pipeline(input_file_path: Path, output_root: Path, temp_dir: Pa
 
         lead_vocal_stem_path = stems_dir / f"{title} (Lead Vocals){ext}"
         backing_vocal_stem_path = stems_dir / f"{title} (Backing Vocals){ext}"
-        _encode_stems_parallel([
-            (lead_raw, lead_vocal_stem_path, raw_artist, raw_album, f"{raw_title} (Lead Vocals)", input_file_path, cover_path, stems_dir, "Lead Vocals"),
-            (backing_raw, backing_vocal_stem_path, raw_artist, raw_album, f"{raw_title} (Backing Vocals)", input_file_path, cover_path, stems_dir, "Backing Vocals"),
-        ])
+        _encode_stems_parallel(
+            [
+                (lead_raw, lead_vocal_stem_path, raw_artist, raw_album, f"{raw_title} (Lead Vocals)", input_file_path, cover_path, stems_dir, "Lead Vocals"),
+                (backing_raw, backing_vocal_stem_path, raw_artist, raw_album, f"{raw_title} (Backing Vocals)", input_file_path, cover_path, stems_dir, "Backing Vocals"),
+            ],
+            bitrate_kbps=bitrate_kbps,
+        )
 
         set_pipeline_telemetry(task_id, stage="analyzing_vocals")
         detected_bpm = _auto_analyze_key_bpm(final_song_dir, ctx["separator_input"])
@@ -832,7 +922,7 @@ def _run_karaoke_pipeline(input_file_path: Path, output_root: Path, temp_dir: Pa
             wav_file, stem_target, raw_artist, raw_album,
             f"{raw_title} ({stem_type})", input_file_path, cover_path, stems_dir, stem_type,
         ))
-    _encode_stems_parallel(instrument_jobs)
+    _encode_stems_parallel(instrument_jobs, bitrate_kbps=bitrate_kbps)
 
     check_cancellation_and_update(task_id, "Measuring ReplayGain loudness...", 93)
     _auto_analyze_replaygain(final_song_dir)
@@ -843,8 +933,7 @@ def _run_karaoke_pipeline(input_file_path: Path, output_root: Path, temp_dir: Pa
         final_song_dir,
         mode="full",
         separation_quality=separation_quality,
-        output_quality=output_quality,
-        ext=ext,
+        output_plan=output_plan,
         models_used=models_used,
         source_sample_rate=getattr(audio_info.info, "sample_rate", None) if audio_info and audio_info.info else None,
         source_bitrate=getattr(audio_info.info, "bitrate", None) if audio_info and audio_info.info else None,

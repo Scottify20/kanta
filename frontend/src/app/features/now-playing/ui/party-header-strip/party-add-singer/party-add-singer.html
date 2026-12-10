@@ -50,9 +50,15 @@
             } @else {
               {{ guestInitials() }}
             }
-            <label class="avatar-file-label" title="Upload photo">
-              <input #guestAvatarInput type="file" accept="image/*" (change)="chooseGuestPhoto($event)" />
-              <svg lucideCamera [size]="16"></svg>
+            <label class="avatar-file-label" appTooltip="Upload photo">
+              <input
+                #guestAvatarInput
+                type="file"
+                accept="image/*"
+                aria-label="Upload guest photo"
+                (change)="chooseGuestPhoto($event)"
+              />
+              <svg lucideCamera [size]="16" aria-hidden="true"></svg>
             </label>
           </div>
           @if (guestAvatar()) {
@@ -63,7 +69,7 @@
               appTooltip="Remove photo"
               (click)="removeGuestPhoto(guestAvatarInput)"
             >
-              <svg lucideX [size]="11"></svg>
+              <svg lucideX [size]="11" aria-hidden="true"></svg>
             </button>
           }
         </div>
@@ -83,7 +89,14 @@
 
       <div class="voice-row">
         <div class="input-wrap flex-1">
-          <span>Voice preset</span>
+          <div class="input-head">
+            <span>Voice range</span>
+            @if (guestCalibratedRange(); as range) {
+              @if (range.minNote && range.maxNote) {
+                <span class="range-pill">{{ range.minNote }}–{{ range.maxNote }}</span>
+              }
+            }
+          </div>
           <app-dropdown
             [options]="voiceDropdownOptions"
             [value]="guestVoice()"
@@ -92,9 +105,30 @@
         </div>
 
         <button type="button" class="btn-calibrate" (click)="openCalibration()">
-          <svg lucideMic [size]="15"></svg>
-          <span>Calibrate</span>
+          <svg lucideMic [size]="15" aria-hidden="true"></svg>
+          <span>Test range</span>
         </button>
+      </div>
+
+      <div class="input-wrap">
+        <div class="input-head">
+          <span>Voice character</span>
+          <span class="char-hint">For vocal timbre matching</span>
+        </div>
+        <div class="voice-char-segment" role="radiogroup" aria-label="Voice character">
+          @for (opt of voiceCharacterOptions; track opt.value) {
+            <button
+              type="button"
+              data-keep-open
+              [appTooltip]="opt.tip"
+              [class.selected]="guestVoiceCharacter() === opt.value"
+              [attr.aria-pressed]="guestVoiceCharacter() === opt.value"
+              (click)="setGuestVoiceCharacter(opt.value)"
+            >
+              {{ opt.label }}
+            </button>
+          }
+        </div>
       </div>
 
       <app-color-picker

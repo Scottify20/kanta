@@ -1,4 +1,4 @@
-"""Event-driven SQLite-backed library service: incremental rescans, batch upserts, pagination & FTS5 search."""
+"""Event-driven SQLite-backed library service: non-blocking cold starts, batch upserts, pagination & FTS5 search."""
 from __future__ import annotations
 
 import logging
@@ -48,7 +48,7 @@ from app.services.storage import is_available
 STATS_TTL_SECONDS = 30.0
 ASSET_HIT_TTL = 120.0
 ASSET_MISS_TTL = 15.0
-UPSERT_BATCH_SIZE = 200
+UPSERT_BATCH_SIZE = 250
 
 logger = logging.getLogger("uvicorn")
 
@@ -75,11 +75,16 @@ __all__ = [
     "get_etag",
     "get_genres_page",
     "get_group_songs",
+    "get_indexed_song",
     "get_library_stats",
+    "get_scan_status",
     "get_song",
     "get_song_vocal_profile",
     "get_songs_page",
     "invalidate",
+    "is_scanning",
+    "list_index_rows",
+    "list_languages",
     "list_songs",
     "lookup",
     "normalize_text",
@@ -110,6 +115,20 @@ def _available_roots() -> list[tuple[int, Path, str]]:
             resolved = root.resolve()
             out.append((idx, resolved, str(resolved)))
     return out
+
+
+def is_scanning() -> bool:
+    with _lock:
+        return _refresh_in_flight or _scan_lock.locked()
+
+
+def get_scan_status() -> dict[str, Any]:
+    roots = _ensure_roots_initialized(wait=False)
+    return {
+        "scanning": is_scanning(),
+        "total_songs": library_db.count_songs_in_roots(roots),
+        "etag": library_db.compute_catalog_etag(roots),
+    }
 
 
 def _safe_sorted_subdirs(directory: Path) -> list[Path]:
@@ -245,7 +264,7 @@ def _scan_root_incremental(
         )
 
 
-def _ensure_roots_initialized() -> list[str]:
+def _ensure_roots_initialized(*, wait: bool = False) -> list[str]:
     roots = _available_roots()
     unindexed: list[tuple[int, Path, str]] = []
     with _lock:
@@ -258,15 +277,18 @@ def _ensure_roots_initialized() -> list[str]:
                 unindexed.append((idx, resolved, r_str))
 
     if unindexed:
-        with _scan_lock:
-            seen_keys: set[tuple[str, str, str]] = set()
-            for idx, resolved, r_str in unindexed:
-                if library_db.get_meta(f"scanned_root:{r_str}") is not None:
-                    with _lock:
-                        _checked_roots.add(r_str)
-                    continue
-                for _ in _scan_root_incremental(idx, resolved, seen_keys=seen_keys):
-                    pass
+        if not wait:
+            schedule_refresh(force=False)
+        else:
+            with _scan_lock:
+                seen_keys: set[tuple[str, str, str]] = set()
+                for idx, resolved, r_str in unindexed:
+                    if library_db.get_meta(f"scanned_root:{r_str}") is not None:
+                        with _lock:
+                            _checked_roots.add(r_str)
+                        continue
+                    for _ in _scan_root_incremental(idx, resolved, seen_keys=seen_keys):
+                        pass
 
     return [r_str for _idx, _p, r_str in roots]
 
@@ -290,11 +312,13 @@ def upsert_song_dirs_batch(song_dirs: Iterable[Path]) -> int:
     roots_cache = [(idx, root.resolve()) for idx, root in all_indexed_roots()]
     batch: list[tuple[dict[str, Any], tuple[int, ...], str]] = []
     total_written = 0
+    deleted_any = False
 
     for raw_dir in song_dirs:
         resolved = Path(raw_dir).resolve()
         if not resolved.is_dir():
             library_db.delete_song_path(resolved)
+            deleted_any = True
             continue
 
         matched: Optional[tuple[int, Path, str, str, str]] = None
@@ -327,7 +351,7 @@ def upsert_song_dirs_batch(song_dirs: Iterable[Path]) -> int:
         total_written += len(batch)
         batch.clear()
 
-    if total_written > 0:
+    if total_written > 0 or deleted_any:
         with _lock:
             _stats_cache["data"] = None
             _assets.clear()
@@ -375,7 +399,7 @@ def schedule_refresh(*, force: bool = False) -> None:
             if force:
                 refresh_now()
             else:
-                _ensure_roots_initialized()
+                _ensure_roots_initialized(wait=True)
         except Exception as exc:
             logger.warning("Background library refresh failed: %s", exc)
         finally:
@@ -404,16 +428,28 @@ def refresh_now() -> list[dict[str, Any]]:
 
 
 def get_etag() -> str:
-    roots = _ensure_roots_initialized()
+    roots = _ensure_roots_initialized(wait=False)
     return f'"{library_db.compute_catalog_etag(roots)}"'
 
 
 def list_songs(base_url: str) -> list[dict[str, Any]]:
-    roots = _ensure_roots_initialized()
+    roots = _ensure_roots_initialized(wait=False)
     records = library_db.list_all_records(roots)
     if not base_url:
         return records
     return [absolutize(r, base_url) for r in records]
+
+
+def list_index_rows() -> list[dict[str, Any]]:
+    """Fast column-only catalog projection (no JSON parsing) for matching, promotion & exports."""
+    roots = _ensure_roots_initialized(wait=False)
+    return library_db.list_index_rows(roots)
+
+
+def list_languages() -> list[dict[str, Any]]:
+    """Return distinct non-empty catalog languages ordered by song count DESC."""
+    roots = _ensure_roots_initialized(wait=False)
+    return library_db.list_languages(roots)
 
 
 def stream_songs(
@@ -424,7 +460,7 @@ def stream_songs(
 ):
     base = base_url.rstrip("/")
     if not force_refresh:
-        roots = _ensure_roots_initialized()
+        roots = _ensure_roots_initialized(wait=False)
         for chunk in library_db.iter_records_chunked(roots, chunk_size=max(40, batch_size * 2)):
             if cancel and cancel.is_set():
                 return
@@ -483,6 +519,14 @@ def stream_songs(
         yield item
 
 
+def get_indexed_song(
+    artist: str, album: str, title: str, base_url: str
+) -> Optional[dict[str, Any]]:
+    """Fast O(1) SQLite manifest read after upsert_song_dirs_batch()."""
+    record = library_db.find_record_by_key(artist, album, title)
+    return absolutize(record, base_url) if record is not None else None
+
+
 def get_song(artist: str, album: str, title: str, base_url: str) -> Optional[dict[str, Any]]:
     location = find_song_directory(artist, album, title)
     if location is None:
@@ -492,21 +536,15 @@ def get_song(artist: str, album: str, title: str, base_url: str) -> Optional[dic
     resolved_root = root.resolve()
 
     existing = library_db.find_record_by_key(artist, album, title)
-    cached_entry: Optional[tuple[tuple[int, ...], dict[str, Any]]] = None
-    if existing and existing.get("path") == str(resolved):
-        sig_map = library_db.load_signatures_for_root(resolved_root)
-        cached_entry = sig_map.get(str(resolved))
-
-    record, sig, rebuilt = _build_song_record(
+    record, sig, _rebuilt = _build_song_record(
         resolved,
         resolved_root,
         root_index,
         artist,
         album,
         title,
-        cached_entry=cached_entry,
     )
-    if rebuilt or existing is None:
+    if existing is None or existing != record:
         library_db.upsert_record(record, sig, resolved_root)
         with _lock:
             _stats_cache["data"] = None
@@ -514,7 +552,7 @@ def get_song(artist: str, album: str, title: str, base_url: str) -> Optional[dic
 
 
 def lookup(artist: str, album: str, title: str) -> Optional[dict[str, Any]]:
-    roots = _ensure_roots_initialized()
+    roots = _ensure_roots_initialized(wait=False)
     return library_db.find_record_by_key(artist, album, title, roots)
 
 
@@ -526,7 +564,7 @@ def find_matching_song_dir(
     studio_only: bool = False,
     pair_candidates: Optional[list[tuple[str, str]]] = None,
 ) -> Optional[tuple[Path, dict[str, Any]]]:
-    roots = _ensure_roots_initialized()
+    roots = _ensure_roots_initialized(wait=False)
     return find_matching_song_in_db(
         roots,
         artist,
@@ -545,11 +583,13 @@ def get_songs_page(
     sort: str = "az",
     lyrics_filter: str = "all",
     source_filter: str = "all",
+    language: str = "",
     query: str = "",
     singer_min_hz: Optional[float] = None,
     singer_max_hz: Optional[float] = None,
+    singer_tessitura_max_hz: Optional[float] = None,
 ) -> dict[str, Any]:
-    roots = _ensure_roots_initialized()
+    roots = _ensure_roots_initialized(wait=False)
     records, total = library_db.query_songs_page(
         roots,
         offset=offset,
@@ -557,9 +597,11 @@ def get_songs_page(
         sort=sort,
         lyrics_filter=lyrics_filter,
         source_filter=source_filter,
+        language=language,
         query=query,
         singer_min_hz=singer_min_hz,
         singer_max_hz=singer_max_hz,
+        singer_tessitura_max_hz=singer_tessitura_max_hz,
     )
     return {
         "items": [absolutize_slim(r, base_url) for r in records],
@@ -567,6 +609,7 @@ def get_songs_page(
         "offset": offset,
         "limit": limit,
         "etag": library_db.compute_catalog_etag(roots),
+        "scanning": is_scanning(),
     }
 
 
@@ -577,7 +620,7 @@ def get_albums_page(
     limit: int = 100,
     sort: str = "az",
 ) -> dict[str, Any]:
-    roots = _ensure_roots_initialized()
+    roots = _ensure_roots_initialized(wait=False)
     base = base_url.rstrip("/")
     items, total = library_db.query_albums_page(roots, offset=offset, limit=limit, sort=sort)
     return {
@@ -588,6 +631,7 @@ def get_albums_page(
         "total": total,
         "offset": offset,
         "limit": limit,
+        "scanning": is_scanning(),
     }
 
 
@@ -598,7 +642,7 @@ def get_artists_page(
     limit: int = 100,
     sort: str = "az",
 ) -> dict[str, Any]:
-    roots = _ensure_roots_initialized()
+    roots = _ensure_roots_initialized(wait=False)
     base = base_url.rstrip("/")
     items, total = library_db.query_artists_page(roots, offset=offset, limit=limit, sort=sort)
     return {
@@ -609,6 +653,7 @@ def get_artists_page(
         "total": total,
         "offset": offset,
         "limit": limit,
+        "scanning": is_scanning(),
     }
 
 
@@ -619,7 +664,7 @@ def get_genres_page(
     limit: int = 100,
     sort: str = "az",
 ) -> dict[str, Any]:
-    roots = _ensure_roots_initialized()
+    roots = _ensure_roots_initialized(wait=False)
     base = base_url.rstrip("/")
     items, total = library_db.query_genres_page(roots, offset=offset, limit=limit, sort=sort)
     return {
@@ -633,17 +678,18 @@ def get_genres_page(
         "total": total,
         "offset": offset,
         "limit": limit,
+        "scanning": is_scanning(),
     }
 
 
 def get_group_songs(base_url: str, *, kind: str, key: str) -> list[dict[str, Any]]:
-    roots = _ensure_roots_initialized()
+    roots = _ensure_roots_initialized(wait=False)
     records = library_db.query_group_songs(roots, kind, key)
     return [absolutize_slim(r, base_url) for r in records]
 
 
 def get_library_stats() -> dict[str, Any]:
-    roots = _ensure_roots_initialized()
+    roots = _ensure_roots_initialized(wait=False)
     etag = library_db.compute_catalog_etag(roots)
     cache_key = (etag, tuple(roots))
     with _lock:
@@ -732,6 +778,34 @@ def queue_assets(
     return value
 
 
-def search_library(query: str, limit: int, base_url: str) -> dict[str, list]:
-    roots = _ensure_roots_initialized()
-    return run_fts_search(roots, query, limit, base_url)
+def search_library(
+    query: str,
+    limit: int,
+    base_url: str,
+    *,
+    kind: str = "all",
+    source_filter: str = "all",
+    word_sync_only: bool = False,
+    duets_only: bool = False,
+    natural_fit_only: bool = False,
+    language: str = "",
+    singer_min_hz: Optional[float] = None,
+    singer_max_hz: Optional[float] = None,
+    singer_tessitura_max_hz: Optional[float] = None,
+) -> dict[str, list]:
+    roots = _ensure_roots_initialized(wait=False)
+    return run_fts_search(
+        roots,
+        query,
+        limit,
+        base_url,
+        kind=kind,
+        source_filter=source_filter,
+        word_sync_only=word_sync_only,
+        duets_only=duets_only,
+        natural_fit_only=natural_fit_only,
+        language=language,
+        singer_min_hz=singer_min_hz,
+        singer_max_hz=singer_max_hz,
+        singer_tessitura_max_hz=singer_tessitura_max_hz,
+    )

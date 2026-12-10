@@ -10,8 +10,12 @@ import { Tooltip } from '../../../../shared/directives/tooltip';
 import { EntryAction } from '../../../../shared/components/entry-menu/entry-menu';
 import { UserProfile } from '../../../../shared/services/party-session.service';
 import { LibraryEntry, formatTrackDuration } from '../../data/library-entries';
-import { recommendSoloKey } from '../../../../shared/services/vocal-fit';
 import { sizedImageUrl } from '../../../../shared/util/image-url';
+import {
+  isAlbumPlaceholder,
+  isUnknownPlaceholder,
+} from '../../../../shared/util/metadata-delimiters';
+import { SongChip, buildSongChips } from '../../../../shared/util/song-chips';
 
 export type { EntryAction };
 
@@ -85,35 +89,44 @@ export class LibraryItem {
     sizedImageUrl(this.entry().covers[0], this.layout() === 'list' ? 128 : 384),
   );
 
-  readonly vocalFit = computed(() => {
+  readonly chips = computed<SongChip[]>(() => {
     const entry = this.entry();
-    const singer = this.fitSinger();
-    return entry.kind === 'song' && singer
-      ? recommendSoloKey(entry.songs[0], singer)
-      : null;
+    if (entry.kind !== 'song') return [];
+    return buildSongChips(entry.songs[0], {
+      includeSource: true,
+      includeLyrics: true,
+      includeNoLyrics: this.progress() === null,
+      includeDuet: true,
+      fitSinger: this.fitSinger(),
+    });
   });
 
-  readonly vocalFitLabel = computed(() => {
-    const fit = this.vocalFit();
-    if (!fit || fit.unanalyzed || fit.status === 'uncalibrated') return null;
-    if (fit.status === 'natural') return 'Natural';
-    if (fit.status === 'adjusted') return `${fit.semitones > 0 ? '+' : ''}${fit.semitones} st`;
-    return fit.semitones < 0 ? 'High' : 'Low';
+  readonly isMidiOnly = computed(
+    () => this.entry().kind === 'song' && this.entry().songs[0]?.is_midi_only === true,
+  );
+
+  readonly isPlaceholderTitle = computed(() => {
+    const entry = this.entry();
+    return (
+      entry.kind !== 'song' &&
+      entry.kind !== 'playlist' &&
+      isUnknownPlaceholder(entry.title)
+    );
   });
 
-  readonly lyricsLevel = computed(() =>
-    this.entry().kind === 'song' ? (this.entry().songs[0]?.lyrics_level ?? 'none') : null,
+  readonly isPlaceholderArtist = computed(
+    () => this.entry().kind === 'song' && isUnknownPlaceholder(this.entry().artist),
   );
-  readonly isDuet = computed(() =>
-    this.entry().kind === 'song' && this.entry().songs[0]?.is_duet === true,
+
+  readonly isPlaceholderAlbum = computed(
+    () => this.entry().kind === 'song' && isAlbumPlaceholder(this.entry().album),
   );
-  readonly isMidiOnly = computed(() =>
-    this.entry().kind === 'song' && this.entry().songs[0]?.is_midi_only === true,
-  );
-  readonly isHybridMidi = computed(() => {
-    const song = this.entry().kind === 'song' ? this.entry().songs[0] : null;
-    return Boolean(song?.has_midi_karaoke && !song.is_midi_only);
+
+  readonly isPlaceholderSubtitle = computed(() => {
+    const entry = this.entry();
+    return entry.kind === 'album' && isUnknownPlaceholder(entry.subtitle);
   });
+
   readonly durationLabel = computed(() =>
     this.entry().kind === 'song' ? formatTrackDuration(this.entry().duration) : '',
   );
@@ -123,6 +136,8 @@ export class LibraryItem {
   );
   readonly mosaicCovers = computed(() => {
     const covers = this.entry().covers;
-    return Array.from({ length: 4 }, (_, i) => sizedImageUrl(covers[i % Math.max(covers.length, 1)], 256));
+    return Array.from({ length: 4 }, (_, i) =>
+      sizedImageUrl(covers[i % Math.max(covers.length, 1)], 256),
+    );
   });
 }

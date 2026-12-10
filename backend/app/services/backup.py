@@ -20,6 +20,7 @@ from app.services.settings import (
     get_output_dirs,
     get_output_mode,
     get_output_quality,
+    get_protected_names,
     get_separation_quality,
     get_ui_settings,
     get_vocal_model,
@@ -32,7 +33,7 @@ from app.services.settings import (
 
 BACKUP_FORMAT = "kanta.backup"
 SCHEMA_VERSION = 1
-APP_VERSION = "1.0.0"
+APP_VERSION = "0.1.0"
 
 ALL_CATEGORIES: tuple[str, ...] = (
     "playback_and_ui",
@@ -83,6 +84,7 @@ def export_backup(
             "keep_original": get_keep_original(),
             "artist_delimiters": get_artist_delimiters(),
             "genre_delimiters": get_genre_delimiters(),
+            "protected_names": get_protected_names(),
             "lyrics_auto_fetch": get_lyrics_auto_fetch(),
             "lyrics_providers": get_lyrics_providers(),
             "lyrics_provider_order": get_lyrics_provider_order(),
@@ -295,7 +297,9 @@ def import_backup(
                 [str(p) for p in get_output_dirs()],
                 str(get_default_output_dir()),
                 str(get_model_dir()),
-                output_mode=proc.get("output_mode") if proc.get("output_mode") in ("basic", "full") else None,
+                output_mode=proc.get("output_mode")
+                if proc.get("output_mode") in ("basic", "karaoke", "full")
+                else None,
                 output_quality=proc.get("output_quality")
                 if proc.get("output_quality") in ("high", "opus_high", "opus_compact", "standard", "low")
                 else None,
@@ -307,6 +311,7 @@ def import_backup(
                 keep_original=proc.get("keep_original") if isinstance(proc.get("keep_original"), bool) else None,
                 artist_delimiters=proc.get("artist_delimiters") if isinstance(proc.get("artist_delimiters"), list) else None,
                 genre_delimiters=proc.get("genre_delimiters") if isinstance(proc.get("genre_delimiters"), list) else None,
+                protected_names=proc.get("protected_names") if isinstance(proc.get("protected_names"), list) else None,
             )
         except ValueError as exc:
             warnings.append(f"Some processing settings were skipped: {exc}")

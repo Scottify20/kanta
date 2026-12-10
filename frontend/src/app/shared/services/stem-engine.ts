@@ -21,7 +21,8 @@ export interface StemMixSnapshot {
   replayGainFactor: number;
   tempo: number;
   effectiveSemitones: number;
-  vocalTimbreMode: 'original' | 'deeper' | 'brighter';
+  leadFormantSemitones: number;
+  backingFormantSemitones: number;
   shouldUseMasterBypass: boolean;
 }
 
@@ -32,9 +33,16 @@ export interface StemEngineCallbacks {
   onTimeUpdate: (seconds: number) => void;
   onEnded: () => void;
   onIssue: (issue: PlaybackIssue) => void;
+  onStretchAvailabilityChange?: (available: boolean) => void;
 }
 
 const AUDIO_SEEK_SETTLE_MS = 500;
+const MAX_FORMANT_SEMITONES = 4.5;
+
+function clampFormant(semitones: number): number {
+  if (!Number.isFinite(semitones)) return 0;
+  return Math.max(-MAX_FORMANT_SEMITONES, Math.min(MAX_FORMANT_SEMITONES, semitones));
+}
 
 export class StemEngine {
   private context: AudioContext | null = null;
@@ -78,6 +86,10 @@ export class StemEngine {
 
   get hasStems(): boolean {
     return !!this.vocalsAudio && !!this.instrumentalAudio;
+  }
+
+  get hasStretch(): boolean {
+    return !!this.vocalsStretch && !!this.instrumentalStretch;
   }
 
   get hasBacking(): boolean {
@@ -203,6 +215,8 @@ export class StemEngine {
       this.vocalsStretch = vocalsStretch;
       this.backingStretch = backingStretch;
       this.instrumentalStretch = instrumentalStretch;
+      const stretchReady = !!vocalsStretch && !!instrumentalStretch;
+      this.cb.onStretchAvailabilityChange?.(stretchReady);
       this.watchStretchProcessor(vocalsStretch);
       this.watchStretchProcessor(backingStretch);
       this.watchStretchProcessor(instrumentalStretch);
@@ -263,7 +277,7 @@ export class StemEngine {
       }
       if (seq !== this.loadSeq) return null;
 
-      this.applyTempo(mix.tempo);
+      this.applyTempo(stretchReady ? mix.tempo : 1);
       this.usingMasterBypass = mix.shouldUseMasterBypass && !!this.masterAudio;
       this.stemsMixGain.gain.value = this.usingMasterBypass ? 0 : 1;
       this.masterBypassGain.gain.value = this.usingMasterBypass ? 1 : 0;
@@ -327,8 +341,9 @@ export class StemEngine {
 
       await this.schedulePitchShift(
         mix.effectiveSemitones,
-        mix.tempo,
-        mix.vocalTimbreMode,
+        stretchReady ? mix.tempo : 1,
+        mix.leadFormantSemitones,
+        mix.backingFormantSemitones,
       );
       if (seq !== this.loadSeq) return null;
 
@@ -479,6 +494,7 @@ export class StemEngine {
 
   applyTempo(rate: number): void {
     const hasStretch = !!(this.vocalsStretch && this.instrumentalStretch);
+    const effectiveRate = hasStretch ? rate : 1;
     for (const audio of [
       this.vocalsAudio,
       this.backingAudio,
@@ -486,7 +502,7 @@ export class StemEngine {
       this.masterAudio,
     ]) {
       if (!audio) continue;
-      audio.playbackRate = rate;
+      audio.playbackRate = effectiveRate;
       const preserve = !hasStretch;
       const el = audio as HTMLAudioElement & {
         preservesPitch?: boolean;
@@ -526,7 +542,8 @@ export class StemEngine {
   async schedulePitchShift(
     effectiveSemitones: number,
     tempo: number,
-    timbre: 'original' | 'deeper' | 'brighter',
+    leadFormantSemitones: number,
+    backingFormantSemitones = 0,
   ): Promise<void> {
     const req = ++this.pitchShiftSeq;
     const vocals = this.vocalsStretch;
@@ -553,7 +570,8 @@ export class StemEngine {
       this.outputLatencySeconds = Math.max(...latencies);
       const tempoComp = tempo === 1 ? 0 : -12 * Math.log2(tempo);
       const totalSemitones = effectiveSemitones + tempoComp;
-      const formantSemitones = timbre === 'deeper' ? -3.5 : timbre === 'brighter' ? 3.5 : 0;
+      const leadFormant = clampFormant(leadFormantSemitones);
+      const backingFormant = clampFormant(backingFormantSemitones);
       const outputTime = context.currentTime + this.outputLatencySeconds;
 
       const vocalSchedule: ExtendedStretchSchedule = {
@@ -561,7 +579,7 @@ export class StemEngine {
         output: outputTime,
         semitones: totalSemitones,
         formantCompensation: true,
-        formantSemitones,
+        formantSemitones: leadFormant,
         formantBaseHz: this.loadedFormantBaseHz,
         tonalityHz: 6000,
       };
@@ -570,7 +588,7 @@ export class StemEngine {
         output: outputTime,
         semitones: totalSemitones,
         formantCompensation: true,
-        formantSemitones: 0,
+        formantSemitones: backingFormant,
         formantBaseHz: this.loadedFormantBaseHz,
         tonalityHz: 6000,
       };
@@ -594,7 +612,7 @@ export class StemEngine {
         this.backingStretch === backing &&
         this.instrumentalStretch === instrumental
       ) {
-        this.fallbackToDirectPlayback(error, tempo);
+        this.fallbackToDirectPlayback(error);
       }
     }
   }
@@ -800,7 +818,7 @@ export class StemEngine {
     });
   }
 
-  private fallbackToDirectPlayback(error: unknown, tempo: number): void {
+  private fallbackToDirectPlayback(error: unknown): void {
     if (
       !this.vocalsAudio ||
       !this.instrumentalAudio ||
@@ -822,7 +840,8 @@ export class StemEngine {
     this.backingStretch = null;
     this.instrumentalStretch = null;
     this.outputLatencySeconds = 0;
-    this.applyTempo(tempo);
+    this.cb.onStretchAvailabilityChange?.(false);
+    this.applyTempo(1);
 
     this.vocalsSource.disconnect();
     this.backingSource?.disconnect();
@@ -856,7 +875,7 @@ export class StemEngine {
           this.backingStretch === stretch ||
           this.instrumentalStretch === stretch
         ) {
-          this.fallbackToDirectPlayback(error, this.instrumentalAudio?.playbackRate || 1);
+          this.fallbackToDirectPlayback(error);
         }
       },
       { once: true },
@@ -867,7 +886,7 @@ export class StemEngine {
     console.error('Signalsmith pitch-shift failed; falling back to direct stem playback:', error);
     this.cb.onIssue({
       kind: 'info',
-      message: 'Key adjustment is unavailable for this song; playback will continue without it.',
+      message: 'Key & tempo adjustment are unavailable for this song; playback will continue at original pitch and speed.',
     });
   }
 }

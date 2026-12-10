@@ -147,7 +147,10 @@ export class LyricsService {
     }
 
     try {
-      const response = await fetch(url, { signal: requestController.signal });
+      const response = await fetch(url, {
+        signal: requestController.signal,
+        cache: 'no-cache',
+      });
       if (!response.ok) {
         throw new Error(`Could not load stored lyrics (${response.status}).`);
       }

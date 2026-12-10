@@ -11,9 +11,9 @@ import {
 import { RouterLink, RouterLinkActive } from '@angular/router';
 import {
   LucideChevronRight,
-  LucideHome,
   LucideLayoutGrid,
   LucideSettings,
+  LucideDisc3,
 } from '@lucide/angular';
 
 import { LibraryToolsService } from '../../../features/settings/data-access/library-tools.service';
@@ -28,9 +28,9 @@ import { EdgeRevealDetector } from '../../util/edge-reveal';
     RouterLink,
     RouterLinkActive,
     LucideChevronRight,
-    LucideHome,
     LucideLayoutGrid,
     LucideSettings,
+    LucideDisc3,
   ],
   templateUrl: './sidebar.html',
   styleUrl: './sidebar.scss',

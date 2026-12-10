@@ -6,18 +6,28 @@ import {
   computed,
   inject,
   output,
+  signal,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import {
   LucideCheck,
+  LucideChevronDown,
+  LucideCircleAlert,
+  LucideDisc3,
   LucideFileAudio,
+  LucideFilePlus,
   LucideFolderOpen,
+  LucideHardDrive,
   LucideImage,
+  LucideLayers,
+  LucideMic,
   LucideMusic,
   LucideRefreshCw,
+  LucideSlidersHorizontal,
   LucideSparkles,
   LucideTag,
   LucideTrash2,
+  LucideUsers,
 } from '@lucide/angular';
 import { InfoTip } from '../../../../shared/components/info-tip/info-tip';
 import { Tooltip } from '../../../../shared/directives/tooltip';
@@ -26,7 +36,11 @@ import {
   MetadataProposal,
   MidiArchiveProposal,
 } from '../../../../shared/services/songs.service';
-import { LibraryToolsService, proposalKey } from '../../data-access/library-tools.service';
+import {
+  BatchToolTab,
+  LibraryToolsService,
+  proposalKey,
+} from '../../data-access/library-tools.service';
 
 interface AnalysisFieldChoice {
   key: 'vocal_range' | 'musical_key' | 'bpm' | 'replaygain';
@@ -38,6 +52,21 @@ interface MetadataFieldChoice {
   id: string;
   label: string;
 }
+
+interface ReadinessMetric {
+  id: string;
+  label: string;
+  done: number;
+  total: number;
+  pct: number;
+  missing: number;
+  accent?: 'midi' | 'default';
+  actionTab: BatchToolTab;
+  analysisKey?: 'vocal_range' | 'musical_key' | 'bpm' | 'replaygain';
+  tip: string;
+}
+
+const BATCH_TAB_ORDER: readonly BatchToolTab[] = ['analysis', 'lyrics', 'metadata', 'midi_archive'];
 
 const ANALYSIS_FIELD_CHOICES: readonly AnalysisFieldChoice[] = [
   {
@@ -89,14 +118,22 @@ const STANDALONE_LIMIT_OPTIONS: readonly { value: number; label: string }[] = [
     InfoTip,
     Tooltip,
     LucideCheck,
+    LucideChevronDown,
+    LucideDisc3,
     LucideFileAudio,
+    LucideFilePlus,
     LucideFolderOpen,
+    LucideHardDrive,
     LucideImage,
+    LucideLayers,
+    LucideMic,
     LucideMusic,
     LucideRefreshCw,
+    LucideSlidersHorizontal,
     LucideSparkles,
     LucideTag,
     LucideTrash2,
+    LucideUsers,
   ],
   templateUrl: './library-analysis-panel.html',
   styleUrl: './library-analysis-panel.scss',
@@ -104,6 +141,7 @@ const STANDALONE_LIMIT_OPTIONS: readonly { value: number; label: string }[] = [
 export class LibraryAnalysisPanel implements OnInit {
   readonly tools = inject(LibraryToolsService);
   readonly browseMidiArchive = output<void>();
+  readonly browseMidiArchiveFile = output<void>();
 
   readonly activeTab = this.tools.activeTab;
   readonly analysisOptions = this.tools.analysisOptions;
@@ -121,14 +159,217 @@ export class LibraryAnalysisPanel implements OnInit {
   readonly midiMaxStandalone = this.tools.midiMaxStandalone;
   readonly midiArchiveDryRun = this.tools.midiArchiveDryRun;
 
+  readonly midiAdvancedOpen = signal(false);
+
   readonly analysisChoices = ANALYSIS_FIELD_CHOICES;
   readonly metadataFieldChoices = METADATA_FIELD_CHOICES;
   readonly standaloneLimitOptions = STANDALONE_LIMIT_OPTIONS;
+
+  readonly activeTabIndex = computed(() => {
+    const idx = BATCH_TAB_ORDER.indexOf(this.activeTab());
+    return idx >= 0 ? idx : 0;
+  });
+
+  readonly standaloneMidiCount = computed(
+    () => this.tools.stats()?.analysis.standalone_midi ?? 0,
+  );
 
   readonly hybridMidiCount = computed(() => {
     const a = this.tools.stats()?.analysis;
     if (!a) return 0;
     return Math.max(0, (a.midi_karaoke ?? 0) - (a.standalone_midi ?? 0));
+  });
+
+  readonly studioSongCount = computed(() => {
+    const stats = this.tools.stats();
+    if (!stats) return 0;
+    return Math.max(0, stats.total_songs - this.standaloneMidiCount());
+  });
+
+  readonly songBreakdownSub = computed(() => {
+    const stats = this.tools.stats();
+    if (!stats || stats.total_songs === 0) return 'No tracks indexed';
+    const parts: string[] = [];
+    const studio = this.studioSongCount();
+    const standalone = this.standaloneMidiCount();
+    if (studio > 0 && standalone > 0) {
+      parts.push(`${studio.toLocaleString()} studio`, `${standalone.toLocaleString()} MIDI`);
+    } else if (standalone > 0) {
+      parts.push(`${standalone.toLocaleString()} MIDI`);
+    }
+    if (stats.duet_songs > 0) {
+      parts.push(`${stats.duet_songs.toLocaleString()} ${stats.duet_songs === 1 ? 'duet' : 'duets'}`);
+    }
+    return parts.length ? parts.join(' · ') : 'Studio audio';
+  });
+
+  readonly healthSummary = computed<{ text: string; hasIssue: boolean }>(() => {
+    const stats = this.tools.stats();
+    if (!stats || stats.total_songs === 0) return { text: 'Empty catalog', hasIssue: false };
+    const issues: string[] = [];
+    if (stats.health.missing_covers > 0) {
+      issues.push(`${stats.health.missing_covers.toLocaleString()} no cover`);
+    }
+    if (stats.health.missing_stems > 0) {
+      issues.push(`${stats.health.missing_stems.toLocaleString()} incomplete`);
+    }
+    if (!issues.length) return { text: 'All covers & stems healthy', hasIssue: false };
+    return { text: issues.join(' · '), hasIssue: true };
+  });
+
+  readonly lyricsCoverage = computed(() => {
+    const stats = this.tools.stats();
+    if (!stats || !stats.total_songs) {
+      return { wordPct: 0, linePct: 0, nonePct: 0, syncedPct: 0 };
+    }
+    const total = stats.total_songs;
+    const wordPct = (stats.lyrics.word / total) * 100;
+    const linePct = (stats.lyrics.line / total) * 100;
+    const nonePct = Math.max(0, 100 - wordPct - linePct);
+    return {
+      wordPct: Math.round(wordPct * 10) / 10,
+      linePct: Math.round(linePct * 10) / 10,
+      nonePct: Math.round(nonePct * 10) / 10,
+      syncedPct: Math.round(((stats.lyrics.word + stats.lyrics.line) / total) * 100),
+    };
+  });
+
+  readonly readinessMetrics = computed<readonly ReadinessMetric[]>(() => {
+    const stats = this.tools.stats();
+    if (!stats || stats.total_songs === 0) return [];
+    const total = stats.total_songs;
+    const studioTotal = Math.max(1, this.studioSongCount());
+    const a = stats.analysis;
+
+    const make = (
+      id: string,
+      label: string,
+      doneRaw: number,
+      denom: number,
+      actionTab: BatchToolTab,
+      tip: string,
+      opts?: {
+        analysisKey?: 'vocal_range' | 'musical_key' | 'bpm' | 'replaygain';
+        accent?: 'midi' | 'default';
+      },
+    ): ReadinessMetric => {
+      const done = Math.min(denom, Math.max(0, doneRaw));
+      const pct = denom > 0 ? Math.round((done / denom) * 100) : 0;
+      return {
+        id,
+        label,
+        done,
+        total: denom,
+        pct,
+        missing: Math.max(0, denom - done),
+        actionTab,
+        analysisKey: opts?.analysisKey,
+        accent: opts?.accent ?? 'default',
+        tip,
+      };
+    };
+
+    const items: ReadinessMetric[] = [
+      make(
+        'covers',
+        'Album covers',
+        total - stats.health.missing_covers,
+        total,
+        'metadata',
+        'Songs with embedded or cached album artwork',
+      ),
+      make(
+        'vocal_range',
+        'Vocal range & FX',
+        a.vocal_range,
+        total,
+        'analysis',
+        'Songs analyzed for Voice Fit key matching & vocal FX curves',
+        { analysisKey: 'vocal_range' },
+      ),
+      make(
+        'musical_key',
+        'Musical key',
+        a.musical_key,
+        total,
+        'analysis',
+        'Songs with detected musical key & Camelot code',
+        { analysisKey: 'musical_key' },
+      ),
+      make(
+        'bpm',
+        'BPM / Tempo',
+        a.bpm,
+        total,
+        'analysis',
+        'Songs with detected BPM for tempo-synced delay & display',
+        { analysisKey: 'bpm' },
+      ),
+      make(
+        'replaygain',
+        'ReplayGain',
+        a.replaygain,
+        this.studioSongCount() > 0 ? studioTotal : total,
+        'analysis',
+        'Studio tracks measured for consistent -18 LUFS loudness',
+        { analysisKey: 'replaygain' },
+      ),
+      make(
+        'midi',
+        'MIDI / Melody',
+        a.midi_karaoke ?? a.melody_guide ?? 0,
+        total,
+        'midi_archive',
+        'Songs with attached Karaoke MIDI or symbolic melody guide',
+        { accent: 'midi' },
+      ),
+    ];
+
+    return items;
+  });
+
+  readonly backgroundRunningBanner = computed<{ tab: BatchToolTab; label: string; progress: number } | null>(() => {
+    const active = this.activeTab();
+    if (active !== 'analysis' && this.tools.analysisRunning()) {
+      return { tab: 'analysis', label: 'Audio analysis running', progress: this.tools.analysisTask()?.progress ?? 0 };
+    }
+    if (active !== 'lyrics' && this.tools.lyricsRunning()) {
+      return { tab: 'lyrics', label: 'Lyrics fetch running', progress: this.tools.lyricsTask()?.progress ?? 0 };
+    }
+    if (active !== 'metadata' && this.tools.metadataRunning()) {
+      return { tab: 'metadata', label: 'Tags & covers scan running', progress: this.tools.metadataTask()?.progress ?? 0 };
+    }
+    if (active !== 'midi_archive' && this.tools.midiArchiveRunning()) {
+      return { tab: 'midi_archive', label: 'MIDI task running', progress: this.tools.midiArchiveTask()?.progress ?? 0 };
+    }
+    return null;
+  });
+
+  readonly lyricsScopeCount = computed(() => {
+    const stats = this.tools.stats();
+    if (!stats) return null;
+    const scope = this.lyricsScope();
+    if (scope === 'missing') return stats.lyrics.none;
+    if (scope === 'upgrade') return stats.lyrics.none + stats.lyrics.line;
+    return stats.total_songs;
+  });
+
+  readonly missingCoversCount = computed(
+    () => this.tools.stats()?.health.missing_covers ?? 0,
+  );
+
+  readonly activeAnalysisPreset = computed<'vocal' | 'full' | 'stems' | null>(() => {
+    const o = this.analysisOptions();
+    if (o.vocal_range && !o.musical_key && !o.bpm && !o.replaygain && !o.save_karaoke_stems) {
+      return 'vocal';
+    }
+    if (o.vocal_range && o.musical_key && o.bpm && o.replaygain && !o.save_karaoke_stems) {
+      return 'full';
+    }
+    if (!o.vocal_range && !o.musical_key && !o.bpm && !o.replaygain && !!o.save_karaoke_stems) {
+      return 'stems';
+    }
+    return null;
   });
 
   readonly midiRealignRunning = computed(
@@ -163,27 +404,70 @@ export class LibraryAnalysisPanel implements OnInit {
     if (this.tools.analysisRunning()) {
       return onlyStemUpgrade ? 'Upgrading stems…' : 'Analyzing…';
     }
-    return onlyStemUpgrade ? 'Upgrade stems' : 'Run analysis';
+    if (onlyStemUpgrade) return 'Upgrade to 3-Stem';
+    return opts.save_karaoke_stems ? 'Analyze & upgrade stems' : 'Run analysis';
   });
 
   readonly selectedProposalCount = computed(() => this.tools.selectedProposalKeys().size);
 
-  readonly lyricsCoverage = computed(() => {
-    const stats = this.tools.stats();
-    if (!stats || !stats.total_songs) {
-      return { wordPct: 0, linePct: 0, nonePct: 0 };
-    }
-    const total = stats.total_songs;
-    return {
-      wordPct: Math.round((stats.lyrics.word / total) * 100),
-      linePct: Math.round((stats.lyrics.line / total) * 100),
-      nonePct: Math.round((stats.lyrics.none / total) * 100),
-    };
-  });
-
   ngOnInit(): void {
     this.tools.refreshStats();
     this.tools.syncActiveTasks();
+  }
+
+  missingForAnalysisField(field: 'vocal_range' | 'musical_key' | 'bpm' | 'replaygain'): number {
+    const stats = this.tools.stats();
+    if (!stats || stats.total_songs === 0) return 0;
+    if (field === 'replaygain') {
+      const denom = this.studioSongCount() > 0 ? this.studioSongCount() : stats.total_songs;
+      return Math.max(0, denom - stats.analysis.replaygain);
+    }
+    return Math.max(0, stats.total_songs - stats.analysis[field]);
+  }
+
+  applyAnalysisPreset(preset: 'vocal' | 'full' | 'stems'): void {
+    if (this.tools.analysisRunning()) return;
+    if (preset === 'vocal') {
+      this.tools.setAnalysisOption('vocal_range', true);
+      this.tools.setAnalysisOption('musical_key', false);
+      this.tools.setAnalysisOption('bpm', false);
+      this.tools.setAnalysisOption('replaygain', false);
+      this.tools.setAnalysisOption('save_karaoke_stems', false);
+    } else if (preset === 'full') {
+      this.tools.setAnalysisOption('vocal_range', true);
+      this.tools.setAnalysisOption('musical_key', true);
+      this.tools.setAnalysisOption('bpm', true);
+      this.tools.setAnalysisOption('replaygain', true);
+      this.tools.setAnalysisOption('save_karaoke_stems', false);
+    } else {
+      this.tools.setAnalysisOption('vocal_range', false);
+      this.tools.setAnalysisOption('musical_key', false);
+      this.tools.setAnalysisOption('bpm', false);
+      this.tools.setAnalysisOption('replaygain', false);
+      this.tools.setAnalysisOption('save_karaoke_stems', true);
+    }
+  }
+
+  jumpToReadinessMetric(metric: ReadinessMetric): void {
+    this.activeTab.set(metric.actionTab);
+    if (metric.analysisKey && !this.tools.analysisRunning()) {
+      this.tools.setAnalysisOption('vocal_range', metric.analysisKey === 'vocal_range');
+      this.tools.setAnalysisOption('musical_key', metric.analysisKey === 'musical_key');
+      this.tools.setAnalysisOption('bpm', metric.analysisKey === 'bpm');
+      this.tools.setAnalysisOption('replaygain', metric.analysisKey === 'replaygain');
+      this.tools.setAnalysisOption('save_karaoke_stems', false);
+      this.tools.setAnalysisOption('missing_only', true);
+    }
+  }
+
+  jumpToLyricsUpgrade(): void {
+    const stats = this.tools.stats();
+    this.activeTab.set('lyrics');
+    if (stats && stats.lyrics.line > 0) {
+      this.lyricsScope.set('upgrade');
+    } else {
+      this.lyricsScope.set('missing');
+    }
   }
 
   setAnalysisOption(field: keyof BatchSongAnalysisOptions, value: boolean): void {
@@ -304,7 +588,9 @@ export class LibraryAnalysisPanel implements OnInit {
   formatSummary(formats: Record<string, number>): string {
     const parts = Object.entries(formats)
       .filter(([, count]) => count > 0)
-      .map(([fmt, count]) => `${count} ${fmt.toUpperCase()}`);
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 3)
+      .map(([fmt, count]) => `${count.toLocaleString()} ${fmt.toUpperCase()}`);
     return parts.length ? parts.join(' · ') : 'No tracks';
   }
 }

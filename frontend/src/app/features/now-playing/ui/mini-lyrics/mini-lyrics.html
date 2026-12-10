@@ -16,7 +16,7 @@
       [class.is-interacting]="window.interacting()"
       [class.is-resizing]="window.resizing()"
       [class.is-morphing]="morphing()"
-      [class.is-paused]="!audio.isPlaying() && !audio.transitioning()"
+      [class.is-paused]="!isPlaying() && !isTransitioning()"
       aria-label="Mini lyrics player"
     >
       <header class="mini-header">
@@ -29,14 +29,17 @@
           (dblclick)="toggleMinimized()"
           (keydown)="onKeyboard($event, 'move')"
         >
-          <span class="cover-thumb" [class.is-round]="minimized()" aria-hidden="true">
-            @if (cover(); as src) {
-              <img [src]="src" alt="" draggable="false" decoding="async" />
-            } @else {
-              <span class="cover-fallback">
-                <svg lucideMusic [size]="15"></svg>
-              </span>
-            }
+          <span class="cover-thumb" aria-hidden="true">
+            <span class="disc-rotor" [class.is-spinning]="isPlaying()">
+              @if (cover(); as src) {
+                <img [src]="src" alt="" draggable="false" decoding="async" />
+              } @else {
+                <span class="cover-fallback">
+                  <svg lucideMusic [size]="15"></svg>
+                </span>
+              }
+            </span>
+            <span class="disc-spindle"></span>
           </span>
 
           <div class="track-meta">
@@ -59,13 +62,14 @@
             (dblclick)="$event.stopPropagation()"
             (keydown)="$event.stopPropagation()"
           >
-            @if (audio.isPlaying()) {
+            @if (isPlaying()) {
               <button
                 class="header-button play-toggle"
                 type="button"
                 aria-label="Pause playback"
                 appTooltip="Pause"
-                (click)="audio.pause()"
+                [disabled]="!canTogglePlayback()"
+                (click)="togglePlayback()"
               >
                 <svg lucidePause [size]="15"></svg>
               </button>
@@ -73,10 +77,10 @@
               <button
                 class="header-button play-toggle"
                 type="button"
-                [attr.aria-label]="audio.transitioning() ? 'Play now' : 'Resume playback'"
-                [appTooltip]="audio.transitioning() ? 'Play now' : 'Resume'"
-                [disabled]="!canResume()"
-                (click)="resume()"
+                [attr.aria-label]="isTransitioning() ? 'Play now' : 'Resume playback'"
+                [appTooltip]="isTransitioning() ? 'Play now' : 'Resume'"
+                [disabled]="!canTogglePlayback()"
+                (click)="togglePlayback()"
               >
                 <svg class="play-icon" lucidePlay [size]="15"></svg>
               </button>
@@ -245,22 +249,24 @@
                 [songKey]="key()"
                 [lyrics]="lyrics.lyrics()"
                 [currentTime]="time()"
+                [tempo]="audio.tempo()"
+                [offsetMs]="activeLyricsOffsetMs()"
                 [playing]="audio.isPlaying() && !window.resizing() && !morphing()"
                 [effectiveSemitones]="audio.effectiveSemitones()"
               />
             } @else {
               <p class="empty-lyrics">
-                {{ lyrics.isLoading() || audio.transitioning() ? 'Loading lyrics…' : 'No lyrics available' }}
+                {{ lyrics.isLoading() || isTransitioning() ? 'Loading lyrics…' : 'No lyrics available' }}
               </p>
             }
           </div>
 
-          @if (!audio.isPlaying() && !audio.transitioning() && canResume() && !window.resizing() && !morphing()) {
+          @if (!isPlaying() && !isTransitioning() && canTogglePlayback() && !window.resizing() && !morphing()) {
             <button
               type="button"
               class="paused-pill"
               aria-label="Resume playback"
-              (click)="resume()"
+              (click)="togglePlayback()"
             >
               <svg lucidePlay [size]="13"></svg>
               <span>Paused · Resume</span>
@@ -275,8 +281,13 @@
         </div>
       }
 
-      <!-- Lightweight GPU hairline progress rail (inset cleanly inside pill when minimized) -->
-      <span class="mini-progress-rail" [class.is-pill]="minimized()" aria-hidden="true">
+      <!-- Lightweight GPU hairline progress rail synced 1:1 with PlayerDock -->
+      <span
+        class="mini-progress-rail"
+        [class.is-pill]="minimized()"
+        [class.is-lead-in]="transport.leadInActive()"
+        aria-hidden="true"
+      >
         <span
           class="mini-progress-fill"
           [style.transform]="'scaleX(' + progressRatio() + ')'"

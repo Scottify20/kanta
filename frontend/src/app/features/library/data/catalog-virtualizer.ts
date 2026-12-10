@@ -1,4 +1,4 @@
-import { DestroyRef, Injectable, NgZone, computed, inject, signal, untracked } from '@angular/core';
+import { DestroyRef, Injectable, NgZone, computed, effect, inject, signal, untracked } from '@angular/core';
 
 export interface VirtualMetrics {
   columns: number;
@@ -73,6 +73,14 @@ export class CatalogVirtualizer {
   });
 
   constructor() {
+    // Re-measure whenever layout mode or item count changes (e.g., switching between Songs list and Albums grid).
+    effect(() => {
+      this.layout();
+      this.totalCount();
+      this.enabled();
+      untracked(() => this.scheduleMeasure());
+    });
+
     this.destroyRef.onDestroy(() => this.disconnect());
   }
 

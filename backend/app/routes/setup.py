@@ -9,10 +9,12 @@ from pydantic import BaseModel
 from app.services import assets
 from app.services.hardware import INFERENCE_DEVICES, device_capabilities, system_resources
 from app.services.settings import (
+    DEFAULT_MIDI_LIBRARY_DIR,
     OUTPUT_MODES,
     SEPARATION_QUALITIES,
     get_default_output_dir,
     get_inference_device,
+    get_midi_library_dir,
     get_output_mode,
     get_output_quality,
     get_separation_quality,
@@ -55,6 +57,8 @@ def _setup_payload(
         "output_configured": is_output_configured(),
         "output_dir": str(get_default_output_dir()),
         "suggested_output_dir": str(suggested_output_dir()),
+        "midi_library_dir": str(get_midi_library_dir()),
+        "default_midi_library_dir": str(DEFAULT_MIDI_LIBRARY_DIR.resolve()),
         "output_mode": active_mode,
         "output_quality": get_output_quality(),
         "separation_quality": active_quality,

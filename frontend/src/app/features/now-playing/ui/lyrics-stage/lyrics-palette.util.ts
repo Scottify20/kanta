@@ -6,21 +6,28 @@ type IdleWindow = Window & {
   cancelIdleCallback?: (id: number) => void;
 };
 
+function resetToDefaultPalette(isDuet: boolean, colors: LyricsColorService): void {
+  colors.automatic.set(['#f8f8f8', '#f8f8f8']);
+  colors.automaticAccents.set([]);
+  colors.automaticUsesCustom.set(isDuet);
+  colors.automaticInactiveColors.set(['#f8f8f8', '#f8f8f8']);
+  colors.automaticInactiveOpacities.set([0.4, 0.4, 0.4]);
+}
+
 /**
  * Extracts album artwork accents onto `LyricsColorService` during browser idle time.
- * Returns a cleanup callback suitable for Angular `effect(onCleanup)`.
+ * Keeps existing accents visible until the new cover finishes loading so mid-playback
+ * cover updates transition smoothly without flashing white.
  */
 export function scheduleAlbumPaletteExtraction(
   cover: string | null,
   isDuet: boolean,
   colors: LyricsColorService,
 ): () => void {
-  colors.automatic.set(['#f8f8f8', '#f8f8f8']);
-  colors.automaticUsesCustom.set(isDuet);
-  colors.automaticInactiveColors.set(['#f8f8f8', '#f8f8f8']);
-  colors.automaticInactiveOpacities.set([0.4, 0.4, 0.4]);
-
-  if (!cover) return () => undefined;
+  if (!cover) {
+    resetToDefaultPalette(isDuet, colors);
+    return () => undefined;
+  }
 
   let cancelled = false;
   let idleHandle: number | null = null;
@@ -45,6 +52,7 @@ export function scheduleAlbumPaletteExtraction(
         colors.extractFromCanvas(canvas, isDuet);
       } catch (error) {
         console.warn('Could not extract album lyric colors:', error);
+        resetToDefaultPalette(isDuet, colors);
       }
     };
 
@@ -55,7 +63,10 @@ export function scheduleAlbumPaletteExtraction(
     }
   };
   image.onerror = () => {
-    if (!cancelled) console.warn('Could not load album cover for lyric colors:', cover);
+    if (!cancelled) {
+      console.warn('Could not load album cover for lyric colors:', cover);
+      resetToDefaultPalette(isDuet, colors);
+    }
   };
 
   const sampleUrl = new URL(sizedImageUrl(cover, 128) ?? cover, document.baseURI);
@@ -63,6 +74,7 @@ export function scheduleAlbumPaletteExtraction(
     if (
       sampleUrl.pathname.includes('/media/') ||
       sampleUrl.pathname.includes('/media-roots/') ||
+      sampleUrl.pathname.includes('/media-midi/') ||
       sampleUrl.pathname.includes('/api/artists/photo/')
     ) {
       sampleUrl.searchParams.set('w', '128');

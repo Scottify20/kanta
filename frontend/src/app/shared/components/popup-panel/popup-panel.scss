@@ -24,14 +24,14 @@
   border: 0;
   border-radius: var(--radius-lg, 1.35rem);
   color: #fff;
-  background: var(--popup-bg, var(--liquid-glass-menu, rgba(26, 31, 39, 0.66)));
-  backdrop-filter: var(--popup-blur, blur(32px) saturate(180%));
-  -webkit-backdrop-filter: var(--popup-blur, blur(32px) saturate(180%));
+  background: var(--popup-bg, var(--liquid-glass-menu, rgba(26, 31, 39, 0.72)));
+  backdrop-filter: var(--glass-blur-override, var(--popup-blur, blur(20px) saturate(165%)));
+  -webkit-backdrop-filter: var(--glass-blur-override, var(--popup-blur, blur(20px) saturate(165%)));
   box-shadow:
     var(--liquid-glass-sheen, inset 0 1px 0 rgba(255, 255, 255, 0.26), inset 0 -1px 0 rgba(255, 255, 255, 0.06)),
     var(--liquid-glass-shadow, 0 22px 54px rgba(0, 0, 0, 0.46));
 
-  /* Invisible hover bridge across the 12px gap to the dock button */
+  /* Invisible hover bridge across the 12px gap to the dock/header trigger */
   &.is-hover-popup::before {
     content: '';
     position: absolute;

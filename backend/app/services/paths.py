@@ -1,4 +1,4 @@
-"""Cross-platform locations, external tool discovery and subprocess helpers."""
+"""Cross-platform locations, external tool discovery, CPU thread env caps, and low-priority subprocess helpers."""
 import os
 import shutil
 import subprocess
@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from app.services.hardware import is_wsl_windows_mount
+from app.services.power_guard import recommended_cpu_thread_limit
 
 APP_NAME = "Kanta"
 BACKEND_DIR = Path(__file__).resolve().parents[2]
@@ -158,6 +159,7 @@ def ffprobe_path() -> str:
 
 
 def configure_environment() -> None:
+    """Ensure FFmpeg is on PATH and cap BLAS/OpenMP pools so playback always has CPU headroom."""
     ffmpeg = ffmpeg_path()
     directory = str(Path(ffmpeg).parent) if Path(ffmpeg).is_absolute() else ""
     if directory:
@@ -166,16 +168,50 @@ def configure_environment() -> None:
             os.environ["PATH"] = directory + os.pathsep + current
     os.environ.setdefault("PYTHONUTF8", "1")
 
+    thread_cap = str(recommended_cpu_thread_limit())
+    for var in (
+        "OMP_NUM_THREADS",
+        "MKL_NUM_THREADS",
+        "OPENBLAS_NUM_THREADS",
+        "NUMEXPR_NUM_THREADS",
+        "VECLIB_MAXIMUM_THREADS",
+    ):
+        os.environ.setdefault(var, thread_cap)
 
-def subprocess_kwargs() -> dict[str, Any]:
+
+def subprocess_kwargs(*, low_priority: bool = False) -> dict[str, Any]:
     if sys.platform == "win32":
-        return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        if low_priority:
+            flags |= getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0x00004000)
+        return {"creationflags": flags}
     return {}
 
 
-def run_ffmpeg(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
+def _inject_ffmpeg_threads(args: list[str], threads: int) -> list[str]:
+    if threads <= 0 or "-threads" in args or "-i" not in args or len(args) < 3:
+        return args
+    t_str = str(threads)
+    idx = args.index("-i")
+    # Cap both input decoder and output encoder threads without disturbing existing flags.
+    return [*args[:idx], "-threads", t_str, *args[idx:-1], "-threads", t_str, args[-1]]
+
+
+def run_ffmpeg(
+    args: list[str],
+    *,
+    low_priority: bool = True,
+    threads: Optional[int] = None,
+    **kwargs: Any,
+) -> subprocess.CompletedProcess:
     kwargs.setdefault("check", True)
-    return subprocess.run([ffmpeg_path(), *args], **subprocess_kwargs(), **kwargs)
+    eff_threads = threads if threads is not None else max(1, min(3, recommended_cpu_thread_limit()))
+    final_args = _inject_ffmpeg_threads(list(args), eff_threads)
+    return subprocess.run(
+        [ffmpeg_path(), *final_args],
+        **subprocess_kwargs(low_priority=low_priority),
+        **kwargs,
+    )
 
 
 def seed_bundled_models(model_dir: Path) -> None:

@@ -8,6 +8,7 @@ from typing import Optional
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from app.services.paths import DATA_DIR
+from app.services.power_guard import background_worker_priority
 
 IMAGE_CACHE_DIR = DATA_DIR / "cache" / "images"
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp"}
@@ -31,7 +32,6 @@ def snap_width(requested: int) -> int:
 def _lock_for(key: str) -> threading.Lock:
     with _locks_guard:
         if len(_key_locks) > 512:
-            # Prune unlocked entries so memory stays bounded.
             stale = [k for k, lock in _key_locks.items() if not lock.locked()]
             for k in stale:
                 _key_locks.pop(k, None)
@@ -69,31 +69,54 @@ def get_optimized_image(
     with _lock_for(digest):
         if cached_path.is_file():
             return cached_path, mime
-        try:
-            subdir.mkdir(parents=True, exist_ok=True)
-            with Image.open(source) as raw_img:
-                img = ImageOps.exif_transpose(raw_img)
-                if img.width > target_w or img.height > target_w:
-                    img.thumbnail((target_w, target_w), Image.Resampling.LANCZOS)
+        with background_worker_priority():
+            try:
+                subdir.mkdir(parents=True, exist_ok=True)
+                with Image.open(source) as raw_img:
+                    if raw_img.format == "JPEG":
+                        try:
+                            exif = raw_img.getexif()
+                            orient = exif.get(274, 1) if exif else 1
+                        except Exception:
+                            orient = 1
+                        if orient == 1 and (
+                            raw_img.width > target_w * 2 or raw_img.height > target_w * 2
+                        ):
+                            raw_img.draft("RGB", (target_w * 2, target_w * 2))
 
-                if fmt == "jpeg" and img.mode not in ("RGB", "L"):
-                    img = img.convert("RGB")
-                elif fmt == "webp" and img.mode not in ("RGB", "RGBA"):
-                    img = img.convert("RGB")
+                    img = ImageOps.exif_transpose(raw_img)
+                    if img.width > target_w or img.height > target_w:
+                        resample = (
+                            Image.Resampling.BILINEAR
+                            if target_w <= 256
+                            else Image.Resampling.LANCZOS
+                        )
+                        img.thumbnail((target_w, target_w), resample)
 
-                tmp_path = subdir / f".{digest}.{os.getpid()}.{threading.get_ident()}.tmp"
-                try:
-                    if fmt == "webp":
-                        img.save(tmp_path, format="WEBP", quality=82, method=4)
-                    else:
-                        img.save(tmp_path, format="JPEG", quality=84, optimize=True, progressive=True)
-                    os.replace(tmp_path, cached_path)
-                except Exception:
-                    tmp_path.unlink(missing_ok=True)
-                    raise
-            return cached_path, mime
-        except (UnidentifiedImageError, OSError, ValueError):
-            return source, _mime_for_suffix(source.suffix.lower())
+                    if fmt == "jpeg" and img.mode not in ("RGB", "L"):
+                        img = img.convert("RGB")
+                    elif fmt == "webp" and img.mode not in ("RGB", "RGBA"):
+                        img = img.convert("RGB")
+
+                    tmp_path = subdir / f".{digest}.{os.getpid()}.{threading.get_ident()}.tmp"
+                    try:
+                        if fmt == "webp":
+                            img.save(tmp_path, format="WEBP", quality=82, method=2)
+                        else:
+                            img.save(
+                                tmp_path,
+                                format="JPEG",
+                                quality=84,
+                                optimize=True,
+                                progressive=True,
+                            )
+                        os.replace(tmp_path, cached_path)
+                    except Exception:
+                        tmp_path.unlink(missing_ok=True)
+                        raise
+                return cached_path, mime
+            except (UnidentifiedImageError, OSError, ValueError):
+                return source, _mime_for_suffix(source.suffix.lower())
 
 
 def _mime_for_suffix(suffix: str) -> str:

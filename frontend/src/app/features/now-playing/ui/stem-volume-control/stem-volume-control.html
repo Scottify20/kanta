@@ -55,29 +55,29 @@
   </button>
 
   <section popup-content class="volume-popover">
-    <div class="popover-section">
-      <header class="section-header">
-        <strong>{{ isMidiMode() ? 'MIDI Karaoke mix' : 'Audio mix' }}</strong>
-        @if (isMidiMode()) {
-          <span class="stem-mode-pill is-midi" appTooltip="Synthesized live via SoundFont">
-            MIDI
-          </span>
-        } @else if (hasBacking()) {
-          <span class="stem-mode-pill" appTooltip="Independent lead and backing vocal stems active">
+    <!-- Header with inline Hybrid Source Toggle -->
+    <header class="mix-header">
+      <div class="mix-title-group">
+        <strong>Audio mix</strong>
+        @if (hasBacking()) {
+          <span class="mode-badge" appTooltip="Independent lead and backing vocal stems active">
             3-Stem
           </span>
+        } @else if (isMidiMode() && !canSwitchSource()) {
+          <span class="mode-badge is-midi" appTooltip="Synthesized live via SoundFont">
+            MIDI
+          </span>
         }
-      </header>
+      </div>
 
-      <!-- Dual-Mode Source Toggle (shown when song has both Original Audio & Karaoke MIDI) -->
       @if (canSwitchSource()) {
         <div
-          class="source-segment"
+          class="source-pill-toggle"
           [style.--source-index]="isMidiMode() ? 1 : 0"
           role="group"
           aria-label="Playback audio source"
         >
-          <span class="source-indicator" aria-hidden="true"></span>
+          <span class="source-pill-indicator" aria-hidden="true"></span>
           <button
             type="button"
             [class.active]="!isMidiMode()"
@@ -85,7 +85,7 @@
             [disabled]="switchingSource()"
             (click)="selectSourceMode('audio')"
           >
-            {{ switchingToMode() === 'audio' ? 'Loading…' : 'Original' }}
+            {{ switchingToMode() === 'audio' ? '…' : 'Audio' }}
           </button>
           <button
             type="button"
@@ -94,278 +94,192 @@
             [disabled]="switchingSource()"
             (click)="selectSourceMode('midi')"
           >
-            {{ switchingToMode() === 'midi' ? 'Loading…' : 'Karaoke MIDI' }}
+            {{ switchingToMode() === 'midi' ? '…' : 'MIDI' }}
           </button>
         </div>
       }
+    </header>
 
-      @if (showPresets()) {
-        <div
-          class="preset-segment"
-          [class.has-active]="activePresetIndex() >= 0"
-          [style.--preset-index]="activePresetIndex() >= 0 ? activePresetIndex() : 0"
-          role="group"
-          aria-label="Quick mix presets"
+    <!-- Quick Mix Presets -->
+    @if (showPresets()) {
+      <div
+        class="preset-segment"
+        [class.has-active]="activePresetIndex() >= 0"
+        [style.--preset-index]="activePresetIndex() >= 0 ? activePresetIndex() : 0"
+        role="group"
+        aria-label="Quick mix presets"
+      >
+        <span class="preset-indicator" aria-hidden="true"></span>
+        <button
+          type="button"
+          [class.active]="activePreset() === 'karaoke'"
+          [attr.aria-pressed]="activePreset() === 'karaoke'"
+          [appTooltip]="isMidiMode() ? 'Mute guide melody · 100% backing' : '0% lead vocals · 100% music'"
+          (click)="applyPreset('karaoke')"
         >
-          <span class="preset-indicator" aria-hidden="true"></span>
-          <button
-            type="button"
-            [class.active]="activePreset() === 'karaoke'"
-            [attr.aria-pressed]="activePreset() === 'karaoke'"
-            (click)="applyPreset('karaoke')"
-          >
-            Karaoke
-          </button>
-          <button
-            type="button"
-            [class.active]="activePreset() === 'guide'"
-            [attr.aria-pressed]="activePreset() === 'guide'"
-            (click)="applyPreset('guide')"
-          >
-            Guide
-          </button>
-          <button
-            type="button"
-            [class.active]="activePreset() === 'original'"
-            [attr.aria-pressed]="activePreset() === 'original'"
-            (click)="applyPreset('original')"
-          >
-            {{ isMidiMode() ? 'Full' : 'Original' }}
-          </button>
-        </div>
-      }
-    </div>
-
-    <div class="sliders-stack">
-      <!-- Karaoke MIDI Mode: Native MIDI Guide Melody Channel -->
-      @if (isMidiMode() && hasMidiMelodyChannel()) {
-        <div
-          class="volume-slider"
-          [class.is-muted]="melodyMuted()"
-          [class.is-ducked]="melodyGuide.isDuckedBySinger()"
-          [class.is-dragging]="draggingChannel() === 'melody'"
+          Karaoke
+        </button>
+        <button
+          type="button"
+          [class.active]="activePreset() === 'guide'"
+          [attr.aria-pressed]="activePreset() === 'guide'"
+          [appTooltip]="isMidiMode() ? '35% guide melody · 100% backing' : '25% lead vocals · 100% music'"
+          (click)="applyPreset('guide')"
         >
-          <div class="slider-header">
-            <button
-              type="button"
-              class="mute-btn"
-              [class.is-muted]="melodyMuted()"
-              [attr.aria-label]="melodyMuted() ? 'Unmute guide melody' : 'Mute guide melody'"
-              (click)="toggleMelodyMute()"
-            >
-              <span class="mute-icon is-melody-icon" aria-hidden="true">
-                @if (melodyMuted()) {
-                  <svg lucideVolumeX [size]="14"></svg>
-                } @else {
-                  <svg lucideMusic [size]="14"></svg>
-                }
-              </span>
-              <span>Guide melody</span>
-            </button>
-            <output [class.is-zero]="melodyMuted()" [class.is-ducked-label]="melodyGuide.isDuckedBySinger()">
-              {{
-                melodyMode() === 'off'
-                  ? 'Off'
-                  : melodyGuide.isDuckedBySinger()
-                    ? 'Ducked'
-                    : melodyPercent() + '%'
-              }}
-            </output>
-          </div>
+          Soft guide
+        </button>
+        <button
+          type="button"
+          [class.active]="activePreset() === 'original'"
+          [attr.aria-pressed]="activePreset() === 'original'"
+          [appTooltip]="isMidiMode() ? '100% melody & backing' : '100% original vocals & music'"
+          (click)="applyPreset('original')"
+        >
+          {{ isMidiMode() ? 'Full' : 'Original' }}
+        </button>
+      </div>
+    }
 
-          <div class="melody-mode-row">
-            <div
-              class="mini-segment"
-              [style.--seg-index]="activeMelodyModeIndex()"
-              role="group"
-              aria-label="Guide melody mode"
-            >
-              <span class="mini-indicator" aria-hidden="true"></span>
-              @for (item of melodyModes; track item.id) {
-                <button
-                  type="button"
-                  [appTooltip]="item.tip"
-                  [class.active]="melodyMode() === item.id"
-                  [attr.aria-pressed]="melodyMode() === item.id"
-                  (click)="setMelodyMode(item.id)"
-                >
-                  {{ item.label }}
-                </button>
-              }
-            </div>
-
-            @if (melodyMode() === 'auto') {
-              <div
-                class="auto-hint-row"
-                [class.is-active]="micPitch.active()"
-                [class.is-ducked]="melodyGuide.isDuckedBySinger()"
-              >
-                <span class="auto-hint-dot" aria-hidden="true"></span>
-                <span class="auto-hint-text">{{ autoGuideHint() }}</span>
-                @if (!micPitch.active() && !micPitch.starting()) {
-                  <button type="button" class="auto-enable-btn" (click)="enableAutoMic()">
-                    Enable
-                  </button>
-                }
-              </div>
-            }
-          </div>
-
-          <div class="slider-control is-melody" [style.--fill]="melodySliderValue()">
-            <span class="slider-track" aria-hidden="true">
-              <span class="slider-fill"></span>
-            </span>
-            <input
-              type="range"
-              min="0"
-              max="1"
-              step="0.01"
-              [value]="melodySliderValue()"
-              (pointerdown)="startDrag('melody')"
-              (pointerup)="endDrag('melody')"
-              (pointercancel)="endDrag('melody')"
-              (blur)="endDrag('melody')"
-              (input)="setMelodyVolume($event)"
-              aria-label="Guide melody volume"
-            />
-          </div>
-
-          <!-- SoundFont Instrument Override Drawer (Karaoke MIDI mode) -->
-          <button
-            type="button"
-            class="melody-options-toggle"
-            [class.is-open]="midiOptionsOpen()"
-            [class.is-dimmed]="melodyMuted() && !midiOptionsOpen()"
-            [attr.aria-expanded]="midiOptionsOpen()"
-            aria-controls="midi-instrument-drawer"
-            (click)="toggleMidiOptions()"
-          >
-            <span class="toggle-summary">
-              <svg lucideSlidersHorizontal [size]="12" aria-hidden="true"></svg>
-              <span>{{ activeMidiInstrumentLabel() }} · SoundFont</span>
-            </span>
-            <svg
-              lucideChevronDown
-              class="chevron-icon"
-              [class.is-rotated]="midiOptionsOpen()"
-              [size]="13"
-              aria-hidden="true"
-            ></svg>
-          </button>
-
-          <div
-            id="midi-instrument-drawer"
-            class="melody-drawer"
-            [class.is-open]="midiOptionsOpen()"
-            [attr.aria-hidden]="!midiOptionsOpen()"
-          >
-            <div class="melody-drawer-inner">
-              <div class="melody-drawer-content">
-                <div class="instrument-grid" role="radiogroup" aria-label="MIDI melody instrument">
-                  @for (inst of midiProgramOptions; track inst.label) {
-                    <button
-                      type="button"
-                      [attr.tabindex]="midiOptionsOpen() ? 0 : -1"
-                      [class.active]="midiPlayer.melodyProgramOverride() === inst.program"
-                      [attr.aria-pressed]="midiPlayer.melodyProgramOverride() === inst.program"
-                      (click)="setMidiMelodyInstrument(inst.program)"
-                    >
-                      {{ inst.label }}
-                    </button>
-                  }
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      }
-
-      <!-- Studio Audio Mode: Lead / Full Vocals -->
+    <!-- Grouped Track Channels Card -->
+    <div class="mix-card">
       @if (!isMidiMode()) {
         <div
-          class="volume-slider"
+          class="channel-row"
           [class.is-muted]="vocalsPercent() === 0"
           [class.is-dragging]="draggingChannel() === 'vocals'"
         >
-          <div class="slider-header">
-            <button
-              type="button"
-              class="mute-btn"
-              [class.is-muted]="vocalsPercent() === 0"
-              [attr.aria-label]="
-                vocalsPercent() === 0
-                  ? hasBacking()
-                    ? 'Unmute lead vocals'
-                    : 'Unmute vocals'
-                  : hasBacking()
-                    ? 'Mute lead vocals'
-                    : 'Mute vocals'
-              "
-              (click)="toggleVocalsMute()"
-            >
-              <span class="mute-icon" aria-hidden="true">
-                @if (vocalsPercent() === 0) {
-                  <svg lucideVolumeX [size]="14"></svg>
-                } @else {
-                  <svg lucideMicVocal [size]="14"></svg>
-                }
-              </span>
-              <span>{{ hasBacking() ? 'Lead vocals' : 'Vocals' }}</span>
-            </button>
-            <output [class.is-zero]="vocalsPercent() === 0">{{ vocalsPercent() }}%</output>
-          </div>
+          <button
+            type="button"
+            class="channel-mute-btn"
+            [class.is-muted]="vocalsPercent() === 0"
+            [attr.aria-label]="
+              vocalsPercent() === 0
+                ? hasBacking()
+                  ? 'Unmute lead vocals'
+                  : 'Unmute vocals'
+                : hasBacking()
+                  ? 'Mute lead vocals'
+                  : 'Mute vocals'
+            "
+            [appTooltip]="vocalsPercent() === 0 ? 'Unmute' : 'Mute'"
+            (click)="toggleVocalsMute()"
+          >
+            @if (vocalsPercent() === 0) {
+              <svg lucideVolumeX [size]="15"></svg>
+            } @else {
+              <svg lucideMicVocal [size]="15"></svg>
+            }
+          </button>
 
-          <div class="slider-control" [style.--fill]="audioPlayer.vocalsVolume()">
-            <span class="slider-track" aria-hidden="true">
-              <span class="slider-fill"></span>
-            </span>
-            <input
-              type="range"
-              min="0"
-              max="1"
-              step="0.01"
-              [value]="audioPlayer.vocalsVolume()"
-              (pointerdown)="startDrag('vocals')"
-              (pointerup)="endDrag('vocals')"
-              (pointercancel)="endDrag('vocals')"
-              (blur)="endDrag('vocals')"
-              (input)="setVocalsVolume($event)"
-              [attr.aria-label]="hasBacking() ? 'Lead vocals volume' : 'Vocals volume'"
-            />
+          <div class="channel-body">
+            <div class="channel-meta">
+              <span class="channel-name">{{ hasBacking() ? 'Lead vocals' : 'Vocals' }}</span>
+              <output [class.is-zero]="vocalsPercent() === 0">{{ vocalsPercent() }}%</output>
+            </div>
+            <div class="slider-control" [style.--fill]="audioPlayer.vocalsVolume()">
+              <span class="slider-track" aria-hidden="true">
+                <span class="slider-fill"></span>
+              </span>
+              <input
+                type="range"
+                min="0"
+                max="1"
+                step="0.01"
+                [value]="audioPlayer.vocalsVolume()"
+                (pointerdown)="startDrag('vocals')"
+                (pointerup)="endDrag('vocals')"
+                (pointercancel)="endDrag('vocals')"
+                (blur)="endDrag('vocals')"
+                (input)="setVocalsVolume($event)"
+                [attr.aria-label]="hasBacking() ? 'Lead vocals volume' : 'Vocals volume'"
+              />
+            </div>
           </div>
         </div>
       }
 
-      <!-- Backing Vocals (3-stem Karaoke / Full audio tracks) -->
       @if (hasBacking()) {
         <div
-          class="volume-slider is-backing-row"
+          class="channel-row is-backing-row"
           [class.is-muted]="backingPercent() === 0"
           [class.is-dragging]="draggingChannel() === 'backing'"
         >
-          <div class="slider-header">
-            <button
-              type="button"
-              class="mute-btn"
-              [class.is-muted]="backingPercent() === 0"
-              [attr.aria-label]="
-                backingPercent() === 0 ? 'Unmute backing vocals' : 'Mute backing vocals'
-              "
-              (click)="toggleBackingMute()"
-            >
-              <span class="mute-icon is-accent-icon" aria-hidden="true">
-                @if (backingPercent() === 0) {
-                  <svg lucideVolumeX [size]="14"></svg>
-                } @else {
-                  <svg lucideUsers [size]="14"></svg>
-                }
-              </span>
-              <span>Backing vocals</span>
-            </button>
-            <output [class.is-zero]="backingPercent() === 0">{{ backingPercent() }}%</output>
-          </div>
+          <button
+            type="button"
+            class="channel-mute-btn is-accent"
+            [class.is-muted]="backingPercent() === 0"
+            [attr.aria-label]="backingPercent() === 0 ? 'Unmute backing vocals' : 'Mute backing vocals'"
+            [appTooltip]="backingPercent() === 0 ? 'Unmute' : 'Mute'"
+            (click)="toggleBackingMute()"
+          >
+            @if (backingPercent() === 0) {
+              <svg lucideVolumeX [size]="15"></svg>
+            } @else {
+              <svg lucideUsers [size]="15"></svg>
+            }
+          </button>
 
-          <div class="slider-control is-accent" [style.--fill]="audioPlayer.backingVocalsVolume()">
+          <div class="channel-body">
+            <div class="channel-meta">
+              <span class="channel-name">Backing vocals</span>
+              <output [class.is-zero]="backingPercent() === 0">{{ backingPercent() }}%</output>
+            </div>
+            <div class="slider-control is-accent" [style.--fill]="audioPlayer.backingVocalsVolume()">
+              <span class="slider-track" aria-hidden="true">
+                <span class="slider-fill"></span>
+              </span>
+              <input
+                type="range"
+                min="0"
+                max="1"
+                step="0.01"
+                [value]="audioPlayer.backingVocalsVolume()"
+                (pointerdown)="startDrag('backing')"
+                (pointerup)="endDrag('backing')"
+                (pointercancel)="endDrag('backing')"
+                (blur)="endDrag('backing')"
+                (input)="setBackingVocalsVolume($event)"
+                aria-label="Backing vocals volume"
+              />
+            </div>
+          </div>
+        </div>
+      }
+
+      <div
+        class="channel-row"
+        [class.is-muted]="instrumentalPercent() === 0"
+        [class.is-dragging]="draggingChannel() === 'instrumental'"
+      >
+        <button
+          type="button"
+          class="channel-mute-btn"
+          [class.is-muted]="instrumentalPercent() === 0"
+          [attr.aria-label]="
+            instrumentalPercent() === 0
+              ? isMidiMode()
+                ? 'Unmute backing track'
+                : 'Unmute instrumental'
+              : isMidiMode()
+                ? 'Mute backing track'
+                : 'Mute instrumental'
+          "
+          [appTooltip]="instrumentalPercent() === 0 ? 'Unmute' : 'Mute'"
+          (click)="toggleInstrumentalMute()"
+        >
+          @if (instrumentalPercent() === 0) {
+            <svg lucideVolumeX [size]="15"></svg>
+          } @else {
+            <svg lucideGuitar [size]="15"></svg>
+          }
+        </button>
+
+        <div class="channel-body">
+          <div class="channel-meta">
+            <span class="channel-name">{{ isMidiMode() ? 'Backing track' : 'Instrumental' }}</span>
+            <output [class.is-zero]="instrumentalPercent() === 0">{{ instrumentalPercent() }}%</output>
+          </div>
+          <div class="slider-control" [style.--fill]="audioPlayer.instrumentalVolume()">
             <span class="slider-track" aria-hidden="true">
               <span class="slider-fill"></span>
             </span>
@@ -374,211 +288,146 @@
               min="0"
               max="1"
               step="0.01"
-              [value]="audioPlayer.backingVocalsVolume()"
-              (pointerdown)="startDrag('backing')"
-              (pointerup)="endDrag('backing')"
-              (pointercancel)="endDrag('backing')"
-              (blur)="endDrag('backing')"
-              (input)="setBackingVocalsVolume($event)"
-              aria-label="Backing vocals volume"
+              [value]="audioPlayer.instrumentalVolume()"
+              (pointerdown)="startDrag('instrumental')"
+              (pointerup)="endDrag('instrumental')"
+              (pointercancel)="endDrag('instrumental')"
+              (blur)="endDrag('instrumental')"
+              (input)="setInstrumentalVolume($event)"
+              [attr.aria-label]="isMidiMode() ? 'Backing track volume' : 'Instrumental volume'"
             />
           </div>
-        </div>
-      }
-
-      <!-- Instrumental / MIDI Backing Track (synced across both modes) -->
-      <div
-        class="volume-slider"
-        [class.is-muted]="instrumentalPercent() === 0"
-        [class.is-dragging]="draggingChannel() === 'instrumental'"
-      >
-        <div class="slider-header">
-          <button
-            type="button"
-            class="mute-btn"
-            [class.is-muted]="instrumentalPercent() === 0"
-            [attr.aria-label]="
-              instrumentalPercent() === 0
-                ? isMidiMode()
-                  ? 'Unmute backing track'
-                  : 'Unmute instrumental'
-                : isMidiMode()
-                  ? 'Mute backing track'
-                  : 'Mute instrumental'
-            "
-            (click)="toggleInstrumentalMute()"
-          >
-            <span class="mute-icon" aria-hidden="true">
-              @if (instrumentalPercent() === 0) {
-                <svg lucideVolumeX [size]="14"></svg>
-              } @else {
-                <svg lucideGuitar [size]="14"></svg>
-              }
-            </span>
-            <span>{{ isMidiMode() ? 'Backing track' : 'Instrumental' }}</span>
-          </button>
-          <output [class.is-zero]="instrumentalPercent() === 0">{{ instrumentalPercent() }}%</output>
-        </div>
-
-        <div class="slider-control" [style.--fill]="audioPlayer.instrumentalVolume()">
-          <span class="slider-track" aria-hidden="true">
-            <span class="slider-fill"></span>
-          </span>
-          <input
-            type="range"
-            min="0"
-            max="1"
-            step="0.01"
-            [value]="audioPlayer.instrumentalVolume()"
-            (pointerdown)="startDrag('instrumental')"
-            (pointerup)="endDrag('instrumental')"
-            (pointercancel)="endDrag('instrumental')"
-            (blur)="endDrag('instrumental')"
-            (input)="setInstrumentalVolume($event)"
-            [attr.aria-label]="isMidiMode() ? 'Backing track volume' : 'Instrumental volume'"
-          />
         </div>
       </div>
     </div>
 
-    <!-- Symbolic MIDI/KAR SoundFont Guide Melody (Original Audio mode; synced with MIDI melody state) -->
-    @if (hasPlayableMelodyGuide()) {
+    <!-- Unified Guide Melody Card (Single Switch + Smooth Expandable Controls) -->
+    @if (hasGuideMelody()) {
       <div
-        class="volume-slider melody-section"
-        [class.is-muted]="melodyMuted()"
+        class="melody-card"
+        [class.is-enabled]="melodyEnabled()"
         [class.is-ducked]="melodyGuide.isDuckedBySinger()"
         [class.is-dragging]="draggingChannel() === 'melody'"
       >
-        <div class="slider-header">
-          <button
-            type="button"
-            class="mute-btn"
-            [class.is-muted]="melodyMuted()"
-            [attr.aria-label]="
-              melodyMuted() ? 'Unmute SoundFont guide melody' : 'Mute SoundFont guide melody'
-            "
-            (click)="toggleMelodyMute()"
-          >
-            <span class="mute-icon is-melody-icon" aria-hidden="true">
-              @if (melodyMuted()) {
-                <svg lucideVolumeX [size]="14"></svg>
-              } @else {
-                <svg lucideMusic [size]="14"></svg>
-              }
+        <div class="melody-card-head">
+          <label for="mix-guide-melody-switch" class="melody-title-wrap">
+            <span class="melody-badge-icon" [class.is-on]="melodyEnabled()" aria-hidden="true">
+              <svg lucideMusic [size]="14"></svg>
             </span>
-            <span>Guide melody</span>
-          </button>
-          <output [class.is-zero]="melodyMuted()" [class.is-ducked-label]="melodyGuide.isDuckedBySinger()">
-            {{
-              melodyMode() === 'off'
-                ? 'Off'
-                : melodyGuide.isDuckedBySinger()
-                  ? 'Ducked'
-                  : melodyPercent() + '%'
-            }}
-          </output>
-        </div>
+            <span class="melody-title">Guide melody</span>
+          </label>
 
-        <div class="melody-mode-row">
-          <div
-            class="mini-segment"
-            [style.--seg-index]="activeMelodyModeIndex()"
-            role="group"
-            aria-label="Guide melody mode"
-          >
-            <span class="mini-indicator" aria-hidden="true"></span>
-            @for (item of melodyModes; track item.id) {
-              <button
-                type="button"
-                [appTooltip]="item.tip"
-                [class.active]="melodyMode() === item.id"
-                [attr.aria-pressed]="melodyMode() === item.id"
-                (click)="setMelodyMode(item.id)"
-              >
-                {{ item.label }}
-              </button>
-            }
-          </div>
-
-          @if (melodyMode() === 'auto') {
-            <div
-              class="auto-hint-row"
-              [class.is-active]="micPitch.active()"
+          <div class="melody-head-right">
+            <output
+              class="melody-status"
+              [class.is-zero]="!melodyEnabled()"
               [class.is-ducked]="melodyGuide.isDuckedBySinger()"
             >
-              <span class="auto-hint-dot" aria-hidden="true"></span>
-              <span class="auto-hint-text">{{ autoGuideHint() }}</span>
-              @if (!micPitch.active() && !micPitch.starting()) {
-                <button type="button" class="auto-enable-btn" (click)="enableAutoMic()">
-                  Enable
-                </button>
-              }
-            </div>
-          }
+              {{ melodyStatusLabel() }}
+            </output>
+            <input
+              id="mix-guide-melody-switch"
+              class="switch is-compact"
+              type="checkbox"
+              role="switch"
+              [checked]="melodyEnabled()"
+              (change)="setMelodyEnabled($any($event.target).checked)"
+            />
+          </div>
         </div>
-
-        <div class="slider-control is-melody" [style.--fill]="melodySliderValue()">
-          <span class="slider-track" aria-hidden="true">
-            <span class="slider-fill"></span>
-          </span>
-          <input
-            type="range"
-            min="0"
-            max="1"
-            step="0.01"
-            [value]="melodySliderValue()"
-            (pointerdown)="startDrag('melody')"
-            (pointerup)="endDrag('melody')"
-            (pointercancel)="endDrag('melody')"
-            (blur)="endDrag('melody')"
-            (input)="setMelodyVolume($event)"
-            aria-label="Guide melody volume"
-          />
-        </div>
-
-        <!-- SoundFont Instrument Picker Drawer (Studio Audio mode) -->
-        <button
-          type="button"
-          class="melody-options-toggle"
-          [class.is-open]="melodyOptionsOpen()"
-          [class.is-dimmed]="melodyMuted() && !melodyOptionsOpen()"
-          [attr.aria-expanded]="melodyOptionsOpen()"
-          aria-controls="melody-guide-drawer"
-          (click)="toggleMelodyOptions()"
-        >
-          <span class="toggle-summary">
-            <svg lucideSlidersHorizontal [size]="12" aria-hidden="true"></svg>
-            <span>{{ melodyGuide.activeInstrumentLabel() }} · SoundFont</span>
-          </span>
-          <svg
-            lucideChevronDown
-            class="chevron-icon"
-            [class.is-rotated]="melodyOptionsOpen()"
-            [size]="13"
-            aria-hidden="true"
-          ></svg>
-        </button>
 
         <div
-          id="melody-guide-drawer"
-          class="melody-drawer"
-          [class.is-open]="melodyOptionsOpen()"
-          [attr.aria-hidden]="!melodyOptionsOpen()"
+          class="melody-collapse"
+          [class.is-open]="melodyEnabled()"
+          [attr.aria-hidden]="!melodyEnabled()"
+          [attr.inert]="!melodyEnabled() ? '' : null"
         >
-          <div class="melody-drawer-inner">
-            <div class="melody-drawer-content">
-              <div class="instrument-grid" role="radiogroup" aria-label="Guide melody instrument">
-                @for (inst of soundFontInstruments; track inst.program) {
-                  <button
-                    type="button"
-                    [attr.tabindex]="melodyOptionsOpen() ? 0 : -1"
-                    [class.active]="melodyGuide.program() === inst.program"
-                    [attr.aria-pressed]="melodyGuide.program() === inst.program"
-                    (click)="setStudioMelodyInstrument(inst.program)"
-                  >
-                    {{ inst.label }}
-                  </button>
-                }
+          <div class="melody-collapse-inner">
+            <div class="melody-controls-body">
+              <div class="slider-control is-melody" [style.--fill]="melodySliderValue()">
+                <span class="slider-track" aria-hidden="true">
+                  <span class="slider-fill"></span>
+                </span>
+                <input
+                  type="range"
+                  min="0"
+                  max="1"
+                  step="0.01"
+                  [value]="melodySliderValue()"
+                  (pointerdown)="startDrag('melody')"
+                  (pointerup)="endDrag('melody')"
+                  (pointercancel)="endDrag('melody')"
+                  (blur)="endDrag('melody')"
+                  (input)="setMelodyVolume($event)"
+                  aria-label="Guide melody volume"
+                />
+              </div>
+
+              <div class="melody-chip-row">
+                <button
+                  type="button"
+                  class="melody-chip"
+                  [class.is-active]="autoDuckEnabled()"
+                  [class.is-ducked]="melodyGuide.isDuckedBySinger()"
+                  [class.needs-mic]="needsMicStart()"
+                  [attr.aria-pressed]="autoDuckEnabled()"
+                  [appTooltip]="autoDuckTooltip()"
+                  (click)="toggleAutoDuck()"
+                >
+                  <svg lucideMic [size]="12" aria-hidden="true"></svg>
+                  <span>
+                    {{
+                      needsMicStart()
+                        ? 'Auto-duck · Start mic'
+                        : melodyGuide.isDuckedBySinger()
+                          ? 'Auto-duck · Singing'
+                          : 'Auto-duck'
+                    }}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  class="melody-chip is-instrument"
+                  [class.is-open]="instrumentDrawerOpen()"
+                  [attr.aria-expanded]="instrumentDrawerOpen()"
+                  aria-controls="mix-instrument-drawer"
+                  appTooltip="Choose SoundFont guide melody instrument"
+                  (click)="toggleInstrumentDrawer()"
+                >
+                  <svg lucideSlidersHorizontal [size]="12" aria-hidden="true"></svg>
+                  <span class="chip-ellipsis">{{ activeInstrumentLabel() }}</span>
+                  <svg
+                    lucideChevronDown
+                    class="chevron-icon"
+                    [class.is-rotated]="instrumentDrawerOpen()"
+                    [size]="12"
+                    aria-hidden="true"
+                  ></svg>
+                </button>
+              </div>
+
+              <div
+                id="mix-instrument-drawer"
+                class="instrument-collapse"
+                [class.is-open]="instrumentDrawerOpen()"
+                [attr.aria-hidden]="!instrumentDrawerOpen()"
+                [attr.inert]="!instrumentDrawerOpen() ? '' : null"
+              >
+                <div class="instrument-collapse-inner">
+                  <div class="instrument-grid" role="radiogroup" aria-label="Guide melody instrument">
+                    @for (inst of instrumentOptions(); track inst.label) {
+                      <button
+                        type="button"
+                        [class.active]="isInstrumentSelected(inst.program)"
+                        [attr.aria-pressed]="isInstrumentSelected(inst.program)"
+                        (click)="selectMelodyInstrument(inst.program)"
+                      >
+                        {{ inst.label }}
+                      </button>
+                    }
+                  </div>
+                </div>
               </div>
             </div>
           </div>
@@ -586,27 +435,33 @@
       </div>
     }
 
-    <!-- Output Boost -->
+    <!-- Compact Output Boost Footer -->
     <div
-      class="volume-slider boost-slider"
+      class="boost-strip"
       [class.is-boosted]="audioPlayer.volumeBoostDb() > 0"
       [class.is-dragging]="draggingChannel() === 'boost'"
     >
-      <div class="slider-header">
+      <div class="boost-head">
         <span class="boost-label">Output boost</span>
-        <button
-          type="button"
-          class="boost-output"
-          [class.is-active]="audioPlayer.volumeBoostDb() > 0"
-          [disabled]="audioPlayer.volumeBoostDb() === 0"
-          [appTooltip]="audioPlayer.volumeBoostDb() > 0 ? 'Reset output boost' : ''"
-          (click)="resetBoost()"
-        >
-          +{{ audioPlayer.volumeBoostDb() }} dB
-        </button>
+        <div class="boost-right">
+          <output class="boost-val" [class.is-active]="audioPlayer.volumeBoostDb() > 0">
+            +{{ audioPlayer.volumeBoostDb().toFixed(1) }} dB
+          </output>
+          @if (audioPlayer.volumeBoostDb() > 0) {
+            <button
+              type="button"
+              class="boost-reset-btn"
+              aria-label="Reset output boost"
+              appTooltip="Reset to 0 dB"
+              (click)="resetBoost()"
+            >
+              <svg lucideRotateCcw [size]="12" aria-hidden="true"></svg>
+            </button>
+          }
+        </div>
       </div>
 
-      <div class="slider-control" [style.--fill]="boostRatio()">
+      <div class="slider-control is-compact" [style.--fill]="boostRatio()">
         <span class="slider-track" aria-hidden="true">
           <span class="slider-fill"></span>
         </span>

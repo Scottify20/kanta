@@ -166,6 +166,12 @@
   font-weight: 600;
   letter-spacing: -0.014em;
   line-height: 1.26;
+
+  &.is-placeholder {
+    color: rgba(255, 255, 255, 0.48);
+    font-style: italic;
+    font-weight: 500;
+  }
 }
 
 .subtitle {
@@ -173,6 +179,12 @@
   font-size: 0.94rem;
   font-weight: 450;
   line-height: 1.3;
+
+  &.is-placeholder,
+  .is-placeholder {
+    color: rgba(255, 255, 255, 0.4);
+    font-style: italic;
+  }
 }
 
 .inline-album {
@@ -186,6 +198,11 @@
   white-space: nowrap;
   color: rgba(255, 255, 255, 0.58);
   font-size: 0.94rem;
+
+  &.is-placeholder {
+    color: rgba(255, 255, 255, 0.36);
+    font-style: italic;
+  }
 }
 
 .col-badges {
@@ -203,72 +220,6 @@
   font-variant-numeric: tabular-nums;
   text-align: right;
   white-space: nowrap;
-}
-
-.lyrics-chip {
-  flex-shrink: 0;
-  padding: 0.25rem 0.6rem;
-  border-radius: 99rem;
-  font-size: 0.72rem;
-  font-weight: 650;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-
-  &.midi-only {
-    background: rgba(245, 194, 107, 0.22);
-    color: #fde68a;
-  }
-
-  &.midi-hybrid {
-    background: rgba(45, 212, 191, 0.2);
-    color: #99f6e4;
-  }
-
-  &.level-word {
-    background: rgba(167, 139, 250, 0.2);
-    color: #d8ccff;
-  }
-
-  &.level-line {
-    background: rgba(96, 165, 250, 0.2);
-    color: #bfdbfe;
-  }
-
-  &.level-none {
-    background: rgba(255, 255, 255, 0.1);
-    color: rgba(255, 255, 255, 0.56);
-  }
-
-  &.duet {
-    background: rgba(244, 114, 182, 0.2);
-    color: #fbcfe8;
-  }
-}
-
-.fit-pill {
-  flex-shrink: 0;
-  padding: 0.25rem 0.66rem;
-  border-radius: 99rem;
-  color: rgba(255, 255, 255, 0.86);
-  background: rgba(255, 255, 255, 0.12);
-  font-size: 0.75rem;
-  font-weight: 650;
-  white-space: nowrap;
-
-  &.fit-natural {
-    color: #bbf7d0;
-    background: rgba(16, 185, 129, 0.22);
-  }
-
-  &.fit-adjusted {
-    color: #bae6fd;
-    background: rgba(14, 165, 233, 0.22);
-  }
-
-  &.fit-reach {
-    color: #fde68a;
-    background: rgba(245, 158, 11, 0.22);
-  }
 }
 
 .row-actions {
@@ -367,38 +318,32 @@
     right: 1.35rem;
   }
 
-  /* Subtle light frosted glass chip keeps icon crisp even over bright/white covers */
+  /* High-contrast dark translucent chip (zero per-card backdrop-filter GPU layers) */
   .more-btn {
     color: rgba(255, 255, 255, 0.96);
     background:
-      linear-gradient(180deg, rgba(255, 255, 255, 0.22), rgba(255, 255, 255, 0.12)),
-      rgba(18, 22, 28, 0.24);
-    backdrop-filter: blur(12px) saturate(145%);
-    -webkit-backdrop-filter: blur(12px) saturate(145%);
+      linear-gradient(180deg, rgba(255, 255, 255, 0.18), rgba(255, 255, 255, 0.06)),
+      rgba(14, 18, 24, 0.58);
     box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.36),
+      inset 0 1px 0 rgba(255, 255, 255, 0.34),
       inset 0 -1px 0 rgba(255, 255, 255, 0.08),
-      0 4px 14px rgba(0, 0, 0, 0.26);
-
-    svg {
-      filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.45));
-    }
+      0 4px 14px rgba(0, 0, 0, 0.34);
 
     &:hover,
     &:focus-visible {
       color: #fff;
       background:
-        linear-gradient(180deg, rgba(255, 255, 255, 0.32), rgba(255, 255, 255, 0.2)),
-        rgba(18, 22, 28, 0.3);
+        linear-gradient(180deg, rgba(255, 255, 255, 0.26), rgba(255, 255, 255, 0.12)),
+        rgba(14, 18, 24, 0.72);
       box-shadow:
-        inset 0 1px 0 rgba(255, 255, 255, 0.46),
+        inset 0 1px 0 rgba(255, 255, 255, 0.44),
         inset 0 -1px 0 rgba(255, 255, 255, 0.12),
-        0 6px 18px rgba(0, 0, 0, 0.34);
+        0 6px 18px rgba(0, 0, 0, 0.42);
     }
   }
 }
 
-/* Rebalanced list tracks: accommodates MIDI/MIDI+ badge alongside Lyrics, Duet, and Fit chips */
+/* Rebalanced list tracks: accommodates MIDI/Hybrid badge alongside Lyrics, Duet, and Fit chips */
 :host(.list) {
   .item {
     grid-template-columns: 3.9rem minmax(0, 1fr) auto;

@@ -40,6 +40,8 @@ export type PlaybackSourceMode = 'audio' | 'midi';
 export const RG_ENABLED_KEY = 'kanta.replayGain.enabled';
 export const RG_MODE_KEY = 'kanta.replayGain.mode';
 export const VOLUME_BOOST_KEY = 'kanta.volumeBoostDb';
+export const VOCAL_POCKET_DEPTH_KEY = 'kanta.vocalPocket.depth';
+export const VOCAL_POCKET_DYNAMIC_KEY = 'kanta.vocalPocket.dynamic';
 export const VOCALS_VOLUME_KEY = 'kanta.volume.vocals';
 export const BACKING_VOCALS_VOLUME_KEY = 'kanta.volume.backingVocals';
 export const INSTRUMENTAL_VOLUME_KEY = 'kanta.volume.instrumental';
@@ -55,6 +57,10 @@ export function clampSemitoneShift(value: number): number {
 
 export function clampVolumeBoostDb(value: number): number {
   return Number.isFinite(value) ? Math.max(0, Math.min(MAX_VOLUME_BOOST_DB, value)) : 0;
+}
+
+export function clampVocalPocketDepth(value: number): number {
+  return Number.isFinite(value) ? Math.round(Math.max(0, Math.min(1, value)) * 100) / 100 : 0;
 }
 
 export function clampTempo(value: number): number {

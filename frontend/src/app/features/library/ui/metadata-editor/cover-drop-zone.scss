@@ -1,10 +1,20 @@
 :host {
-  display: grid;
-  gap: 1.4rem;
+  display: block;
+  min-width: 0;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .group {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.6rem;
 }
 
@@ -15,7 +25,7 @@
   padding-inline: 0.25rem;
 
   > svg {
-    color: var(--cat-accent, rgba(255, 255, 255, 0.88));
+    color: rgba(255, 255, 255, 0.78);
     flex: none;
   }
 
@@ -44,31 +54,37 @@
 
 .group-card {
   display: grid;
-  gap: 0.95rem;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.88rem;
   padding: 1.05rem 1.15rem;
   border-radius: 1.15rem;
   background: rgba(255, 255, 255, 0.07);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.15);
 }
 
-.cover-layout {
-  display: grid;
-  grid-template-columns: 10.5rem minmax(0, 1fr);
-  align-items: stretch;
-  gap: 1.1rem;
+.media-preview-row {
+  display: flex;
+  align-items: center;
+  gap: 1.05rem;
+  min-width: 0;
 }
 
-.cover-preview {
+.media-drop-preview {
   position: relative;
   display: grid;
   place-items: center;
-  aspect-ratio: 1;
+  flex: none;
+  width: 6.2rem;
+  height: 6.2rem;
+  border-radius: 0.92rem;
   overflow: hidden;
-  border-radius: 0.95rem;
-  background: rgba(255, 255, 255, 0.09);
+  color: rgba(255, 255, 255, 0.5);
+  background: rgba(255, 255, 255, 0.1);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.24),
-    0 10px 26px rgba(0, 0, 0, 0.28);
+    inset 0 1px 0 rgba(255, 255, 255, 0.26),
+    0 8px 20px rgba(0, 0, 0, 0.28);
+  cursor: pointer;
+  transition: transform 160ms var(--ease-spring-soft), box-shadow 160ms ease;
 
   img {
     display: block;
@@ -77,93 +93,63 @@
     object-fit: cover;
   }
 
-  &.is-empty {
-    align-content: center;
-    gap: 0.45rem;
-    color: rgba(255, 255, 255, 0.48);
-
-    span {
-      font-size: 0.76rem;
-    }
+  &:hover,
+  &.is-over {
+    transform: scale(1.03);
+    box-shadow:
+      0 0 0 2px rgba(255, 255, 255, 0.56),
+      0 10px 24px rgba(0, 0, 0, 0.34);
   }
 }
 
-.cover-loading {
+.media-loading {
   position: absolute;
   inset: 0;
   display: grid;
   place-items: center;
   color: #fff;
-  background: rgba(18, 18, 18, 0.64);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
-  font-size: 0.8rem;
-  font-weight: 600;
+  background: rgba(14, 17, 22, 0.62);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
 }
 
-.cover-controls {
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: 0.75rem;
-  min-width: 0;
-}
-
-.drop-zone {
-  flex: 1;
+.media-meta {
   display: grid;
-  place-content: center;
-  justify-items: center;
-  gap: 0.32rem;
-  padding: 1rem 0.85rem;
-  border: 1.5px dashed rgba(255, 255, 255, 0.22);
-  border-radius: 0.95rem;
-  color: rgba(255, 255, 255, 0.76);
-  background: rgba(255, 255, 255, 0.055);
-  text-align: center;
-  cursor: pointer;
-  transition:
-    border-color 160ms ease,
-    background-color 160ms ease,
-    transform 150ms var(--ease-spring-soft);
+  gap: 0.25rem;
+  min-width: 0;
+  flex: 1;
 
   strong {
-    color: rgba(255, 255, 255, 0.95);
-    font-size: 0.84rem;
-    font-weight: 600;
+    color: #fff;
+    font-size: 0.94rem;
+    font-weight: 650;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
-  span {
-    color: rgba(255, 255, 255, 0.56);
-    font-size: 0.73rem;
-  }
-
-  &:hover {
-    border-color: rgba(255, 255, 255, 0.38);
-    background: rgba(255, 255, 255, 0.095);
-  }
-
-  &.is-over {
-    transform: scale(1.015);
-    border-color: rgba(255, 255, 255, 0.56);
-    background: rgba(255, 255, 255, 0.15);
+  small {
+    color: rgba(255, 255, 255, 0.58);
+    font-size: 0.76rem;
+    line-height: 1.42;
   }
 }
 
-.file-picker {
-  display: none;
-}
-
-.action-row {
+.media-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.5rem;
+  gap: 0.44rem;
+  margin-top: 0.28rem;
 }
 
-/* Online Cover Search Form */
-.search-form {
+.hairline {
+  height: 1px;
+  background: rgba(255, 255, 255, 0.09);
+}
+
+.search-controls {
   display: grid;
-  gap: 0.75rem;
+  gap: 0.65rem;
 }
 
 .search-inputs {
@@ -174,23 +160,23 @@
 
 .mini-field {
   display: grid;
-  gap: 0.34rem;
+  gap: 0.32rem;
   min-width: 0;
 
   span {
-    color: rgba(255, 255, 255, 0.7);
-    font-size: 0.74rem;
+    color: rgba(255, 255, 255, 0.68);
+    font-size: 0.72rem;
     font-weight: 550;
   }
 
   input {
     width: 100%;
     min-width: 0;
-    height: 2.35rem;
+    height: 2.25rem;
     box-sizing: border-box;
-    padding: 0 0.8rem;
+    padding: 0 0.78rem;
     border: 0;
-    border-radius: 0.8rem;
+    border-radius: 0.78rem;
     outline: none;
     color: #fff;
     background: rgba(255, 255, 255, 0.09);
@@ -225,38 +211,35 @@
 
 .provider-note {
   color: rgba(255, 255, 255, 0.52);
-  font-size: 0.75rem;
+  font-size: 0.74rem;
 }
 
-/* Results Grid — larger, sharper artwork previews */
 .results-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(11.5rem, 1fr));
-  gap: 0.8rem;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.58rem;
 }
 
 .result-card {
   display: grid;
-  gap: 0.46rem;
-  padding: 0.48rem;
+  gap: 0.38rem;
+  padding: 0.38rem;
   border: 0;
-  border-radius: 0.95rem;
+  border-radius: 0.9rem;
   color: inherit;
-  background: rgba(255, 255, 255, 0.075);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.065);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.13);
   font: inherit;
   text-align: left;
   cursor: pointer;
   transition:
-    background-color 160ms var(--ease-out),
-    box-shadow 160ms var(--ease-out),
-    transform 150ms var(--ease-spring-soft);
+    background-color 150ms ease,
+    box-shadow 150ms ease,
+    transform 140ms var(--ease-spring-soft);
 
   &:hover:not(:disabled) {
     background: rgba(255, 255, 255, 0.13);
-    box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.28),
-      0 8px 20px rgba(0, 0, 0, 0.22);
+    transform: translateY(-2px);
 
     .apply-overlay {
       opacity: 1;
@@ -264,7 +247,7 @@
   }
 
   &:active:not(:disabled) {
-    transform: scale(0.975);
+    transform: scale(0.97);
   }
 
   &.is-applying .apply-overlay {
@@ -280,7 +263,7 @@
 .result-art {
   position: relative;
   aspect-ratio: 1;
-  border-radius: 0.68rem;
+  border-radius: 0.65rem;
   overflow: hidden;
   background: rgba(255, 255, 255, 0.08);
 
@@ -294,29 +277,29 @@
 
 .source-pill {
   position: absolute;
-  top: 0.38rem;
-  left: 0.38rem;
-  padding: 0.14rem 0.46rem;
+  top: 0.34rem;
+  left: 0.34rem;
+  padding: 0.12rem 0.42rem;
   border-radius: 99rem;
-  background: rgba(18, 18, 18, 0.72);
+  background: rgba(18, 18, 18, 0.74);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
   color: rgba(255, 255, 255, 0.92);
-  font-size: 0.63rem;
+  font-size: 0.61rem;
   font-weight: 650;
 }
 
 .res-pill {
   position: absolute;
-  right: 0.38rem;
-  bottom: 0.38rem;
-  padding: 0.14rem 0.46rem;
+  right: 0.34rem;
+  bottom: 0.34rem;
+  padding: 0.12rem 0.42rem;
   border-radius: 99rem;
   background: rgba(14, 17, 22, 0.78);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
   color: rgba(255, 255, 255, 0.9);
-  font-size: 0.64rem;
+  font-size: 0.61rem;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
@@ -327,64 +310,65 @@
   display: grid;
   place-content: center;
   justify-items: center;
-  gap: 0.25rem;
-  background: rgba(18, 18, 18, 0.62);
+  gap: 0.2rem;
+  background: rgba(14, 17, 22, 0.62);
   backdrop-filter: blur(4px);
   -webkit-backdrop-filter: blur(4px);
   color: #fff;
-  font-size: 0.75rem;
+  font-size: 0.72rem;
   font-weight: 650;
   opacity: 0;
-  transition: opacity 150ms ease;
+  transition: opacity 140ms ease;
 }
 
 .result-meta {
   display: grid;
-  gap: 0.08rem;
+  gap: 0.05rem;
   min-width: 0;
-  padding: 0 0.18rem 0.12rem;
+  padding: 0 0.12rem 0.08rem;
 
   strong {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    color: rgba(255, 255, 255, 0.95);
-    font-size: 0.78rem;
-    font-weight: 600;
+    color: rgba(255, 255, 255, 0.94);
+    font-size: 0.73rem;
+    font-weight: 620;
   }
 
   small {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    color: rgba(255, 255, 255, 0.58);
-    font-size: 0.71rem;
+    color: rgba(255, 255, 255, 0.56);
+    font-size: 0.67rem;
   }
 }
 
-.empty-results {
+.empty-note {
   margin: 0;
-  color: rgba(255, 255, 255, 0.58);
+  color: rgba(255, 255, 255, 0.6);
   font-size: 0.8rem;
+  line-height: 1.45;
 }
 
 .pill-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 0.38rem;
-  height: 2.25rem;
-  padding: 0 0.98rem;
+  gap: 0.36rem;
+  height: 2.08rem;
+  padding: 0 0.86rem;
   border: 0;
   border-radius: 99rem;
   color: rgba(255, 255, 255, 0.92);
   background: rgba(255, 255, 255, 0.11);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
   font: inherit;
-  font-size: 0.8rem;
+  font-size: 0.76rem;
   font-weight: 600;
   cursor: pointer;
-  transition: background-color 150ms ease, transform 140ms var(--ease-spring-soft);
+  transition: background-color 150ms ease, transform 130ms var(--ease-spring-soft);
 
   &:hover:not(:disabled) {
     color: #fff;
@@ -396,7 +380,7 @@
   }
 
   &:disabled {
-    opacity: 0.38;
+    opacity: 0.4;
     cursor: not-allowed;
   }
 
@@ -410,7 +394,7 @@
     }
   }
 
-  &.danger {
+  &.danger-soft {
     color: #ffc2ba;
     background: rgba(255, 92, 92, 0.18);
 
@@ -423,11 +407,11 @@
 
 .panel-error {
   margin: 0;
-  padding: 0.52rem 0.78rem;
-  border-radius: 0.78rem;
+  padding: 0.5rem 0.75rem;
+  border-radius: 0.75rem;
   color: #ffd4cc;
   background: rgba(220, 88, 88, 0.22);
-  font-size: 0.78rem;
+  font-size: 0.77rem;
 }
 
 .spin {
@@ -440,16 +424,7 @@
   }
 }
 
-@media (max-width: 580px) {
-  .cover-layout {
-    grid-template-columns: 1fr;
-  }
-
-  .cover-preview {
-    width: min(12rem, 100%);
-    justify-self: center;
-  }
-
+@media (max-width: 560px) {
   .search-inputs {
     grid-template-columns: 1fr;
   }

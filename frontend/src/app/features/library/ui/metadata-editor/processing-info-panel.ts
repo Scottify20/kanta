@@ -3,6 +3,7 @@ import {
   LucideCheck,
   LucideCopy,
   LucideCpu,
+  LucideExternalLink,
   LucideFileAudio,
   LucideFolderOpen,
   LucideLayers,
@@ -10,6 +11,7 @@ import {
 } from '@lucide/angular';
 
 import { Tooltip } from '../../../../shared/directives/tooltip';
+import { SettingsService } from '../../../../shared/services/settings.service';
 import {
   SongManifest,
   hasKaraokeStems,
@@ -31,6 +33,7 @@ interface StemRow {
     LucideCheck,
     LucideCopy,
     LucideCpu,
+    LucideExternalLink,
     LucideFileAudio,
     LucideFolderOpen,
     LucideLayers,
@@ -83,6 +86,23 @@ interface StemRow {
             <span>Duration</span>
             <strong>{{ durationLabel() }}</strong>
           </div>
+          @if (song().karaoke_code; as code) {
+            <div class="kv-row">
+              <span>Karaoke code</span>
+              <strong>
+                #{{ code }}
+                @if (song().karaoke_source) {
+                  · {{ song().karaoke_source }}
+                }
+              </strong>
+            </div>
+          }
+          @if (song().language; as lang) {
+            <div class="kv-row">
+              <span>Language</span>
+              <strong>{{ lang }}</strong>
+            </div>
+          }
           @if (sourceSpecs(); as specs) {
             <div class="kv-row">
               <span>Source audio</span>
@@ -199,21 +219,34 @@ interface StemRow {
         <div class="group-card">
           <div class="path-row">
             <code [attr.title]="folderPath">{{ folderPath }}</code>
-            <button
-              type="button"
-              class="copy-btn"
-              appTooltip="Copy folder path"
-              aria-label="Copy folder path"
-              (click)="copyPath(folderPath)"
-            >
-              @if (copied()) {
-                <svg lucideCheck [size]="14" aria-hidden="true"></svg>
-                <span>Copied</span>
-              } @else {
-                <svg lucideCopy [size]="14" aria-hidden="true"></svg>
-                <span>Copy</span>
-              }
-            </button>
+            <div class="path-actions">
+              <button
+                type="button"
+                class="path-btn"
+                appTooltip="Open song folder in file manager"
+                aria-label="Open song folder"
+                [disabled]="opening()"
+                (click)="openFolder(folderPath)"
+              >
+                <svg lucideExternalLink [size]="14" aria-hidden="true"></svg>
+                <span>{{ opening() ? 'Opening…' : 'Open folder' }}</span>
+              </button>
+              <button
+                type="button"
+                class="path-btn"
+                appTooltip="Copy folder path"
+                aria-label="Copy folder path"
+                (click)="copyPath(folderPath)"
+              >
+                @if (copied()) {
+                  <svg lucideCheck [size]="14" aria-hidden="true"></svg>
+                  <span>Copied</span>
+                } @else {
+                  <svg lucideCopy [size]="14" aria-hidden="true"></svg>
+                  <span>Copy</span>
+                }
+              </button>
+            </div>
           </div>
         </div>
       </section>
@@ -237,7 +270,7 @@ interface StemRow {
       padding-inline: 0.25rem;
 
       > svg {
-        color: var(--cat-accent, rgba(255, 255, 255, 0.88));
+        color: rgba(255, 255, 255, 0.78);
         flex: none;
       }
 
@@ -325,7 +358,7 @@ interface StemRow {
       border-radius: 99rem;
       background: rgba(255, 255, 255, 0.1);
       box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
-      color: color-mix(in srgb, var(--cat-accent, #9ae2c3) 76%, #ffffff);
+      color: rgba(255, 255, 255, 0.9);
       font-size: 0.73rem;
       font-weight: 600;
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -387,7 +420,7 @@ interface StemRow {
 
       svg {
         flex: none;
-        color: var(--cat-accent, rgba(255, 255, 255, 0.8));
+        color: rgba(255, 255, 255, 0.76);
       }
     }
 
@@ -440,13 +473,20 @@ interface StemRow {
       }
     }
 
-    .copy-btn {
+    .path-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.42rem;
+      flex: none;
+    }
+
+    .path-btn {
       display: inline-flex;
       align-items: center;
       gap: 0.36rem;
       flex: none;
       height: 2.08rem;
-      padding: 0 0.85rem;
+      padding: 0 0.82rem;
       border: 0;
       border-radius: 99rem;
       color: rgba(255, 255, 255, 0.92);
@@ -458,13 +498,18 @@ interface StemRow {
       cursor: pointer;
       transition: background-color 140ms ease, transform 140ms var(--ease-spring-soft);
 
-      &:hover {
+      &:hover:not(:disabled) {
         color: #fff;
         background: rgba(255, 255, 255, 0.19);
       }
 
-      &:active {
+      &:active:not(:disabled) {
         transform: scale(0.95);
+      }
+
+      &:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
       }
     }
 
@@ -489,8 +534,10 @@ interface StemRow {
 export class ProcessingInfoPanel {
   readonly song = input.required<SongManifest>();
 
+  private readonly settingsService = inject(SettingsService);
   private readonly toast = inject(ToastService);
   readonly copied = signal(false);
+  readonly opening = signal(false);
 
   readonly provenance = computed(() => this.song().processing ?? null);
   readonly isMidiOnly = computed(() => this.song().is_midi_only === true);
@@ -614,6 +661,18 @@ export class ProcessingInfoPanel {
     const sum = Object.values(sizes).reduce((acc, n) => acc + (Number.isFinite(n) ? n : 0), 0);
     return sum > 0 ? this.formatBytes(sum) : null;
   });
+
+  async openFolder(path: string): Promise<void> {
+    if (this.opening()) return;
+    this.opening.set(true);
+    try {
+      await this.settingsService.openFolder(path);
+    } catch {
+      this.toast.error('Could not open the song folder.');
+    } finally {
+      this.opening.set(false);
+    }
+  }
 
   async copyPath(path: string): Promise<void> {
     try {

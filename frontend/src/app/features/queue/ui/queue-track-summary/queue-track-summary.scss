@@ -34,7 +34,7 @@
 
 .track-info {
   display: grid;
-  gap: 0.14rem;
+  gap: 0.16rem;
   min-width: 0;
   overflow: hidden;
 }
@@ -42,7 +42,7 @@
 .track-title-row {
   display: flex;
   align-items: center;
-  gap: 0.38rem;
+  gap: 0.36rem;
   min-width: 0;
 }
 
@@ -59,7 +59,17 @@
   white-space: nowrap;
 }
 
-.track-info small {
+.subtitle-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.subtitle-text {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   color: rgba(255, 255, 255, 0.58);
   font-size: 0.8rem;
@@ -68,10 +78,42 @@
   white-space: nowrap;
 }
 
-.track-info small.telemetry-line {
-  color: rgba(255, 255, 255, 0.48);
-  font-size: 0.72rem;
+.status-metric {
+  flex: none;
+  color: rgba(255, 255, 255, 0.82);
+  font-size: 0.74rem;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.telemetry-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+  min-width: 0;
+  margin-top: 0.06rem;
+}
+
+.telemetry-msg {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: rgba(255, 255, 255, 0.52);
+  font-size: 0.72rem;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.telemetry-metrics {
+  flex: none;
+  color: rgba(255, 255, 255, 0.66);
+  font-size: 0.7rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .stage-chip {
@@ -140,7 +182,7 @@
 .row-progress-track {
   position: relative;
   height: 0.22rem;
-  margin-top: 0.2rem;
+  margin-top: 0.14rem;
   border-radius: 99rem;
   overflow: hidden;
   background: rgba(255, 255, 255, 0.12);
@@ -176,47 +218,6 @@
   }
   100% {
     transform: translateX(280%);
-  }
-}
-
-.lyrics-chip {
-  display: inline-block;
-  flex-shrink: 0;
-  padding: 0.14rem 0.46rem;
-  border-radius: 99rem;
-  font-size: 0.65rem;
-  font-weight: 650;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-
-  &.midi-only {
-    background: rgba(245, 194, 107, 0.22);
-    color: #fde68a;
-  }
-
-  &.midi-hybrid {
-    background: rgba(45, 212, 191, 0.2);
-    color: #99f6e4;
-  }
-
-  &.level-word {
-    background: rgba(167, 139, 250, 0.2);
-    color: #d8ccff;
-  }
-
-  &.level-line {
-    background: rgba(96, 165, 250, 0.2);
-    color: #bfdbfe;
-  }
-
-  &.level-none {
-    background: rgba(255, 255, 255, 0.1);
-    color: rgba(255, 255, 255, 0.56);
-  }
-
-  &.duet {
-    background: rgba(244, 114, 182, 0.2);
-    color: #fbcfe8;
   }
 }
 

@@ -30,12 +30,14 @@ import {
 import { Tooltip } from '../../../../shared/directives/tooltip';
 import { AudioPlayerService } from '../../../../shared/services/audio-player.service';
 import { PlaylistsService } from '../../../../shared/services/playlists.service';
+import { songAlbum, songArtist, songTitle } from '../../../../shared/services/songs.service';
 import { NowPlayingControllerService } from '../../data-access/now-playing-controller.service';
 import { KeyAdjustmentControl } from '../key-adjustment-control/key-adjustment-control';
 import { LyricsSizeControl } from '../lyrics-size-control/lyrics-size-control';
 import { LyricsTimingControl } from '../lyrics-timing-control/lyrics-timing-control';
 import { MicVoiceFxControl } from '../mic-voice-fx-control/mic-voice-fx-control';
 import { StemVolumeControl } from '../stem-volume-control/stem-volume-control';
+import { TempoAdjustmentControl } from '../tempo-adjustment-control/tempo-adjustment-control';
 
 @Component({
   selector: 'app-player-dock',
@@ -48,6 +50,7 @@ import { StemVolumeControl } from '../stem-volume-control/stem-volume-control';
     LyricsTimingControl,
     MicVoiceFxControl,
     StemVolumeControl,
+    TempoAdjustmentControl,
     KeyAdjustmentControl,
     LucideSkipBack,
     LucideSkipForward,
@@ -118,21 +121,24 @@ export class PlayerDock {
   });
 
   readonly trackTitle = computed(() => {
+    const manifest = this.controller.currentSong();
+    if (manifest) return songTitle(manifest);
     const track = this.controller.selectedTrack();
-    const manifest = this.controller.selectedManifest();
-    return track?.raw_title ?? manifest?.display_title ?? manifest?.title ?? '';
+    return track?.raw_title || track?.title || '';
   });
 
   readonly trackArtist = computed(() => {
+    const manifest = this.controller.currentSong();
+    if (manifest) return songArtist(manifest);
     const track = this.controller.selectedTrack();
-    const manifest = this.controller.selectedManifest();
-    return track?.raw_artist ?? manifest?.display_artist ?? manifest?.artist ?? '';
+    return track?.raw_artist || track?.artist || '';
   });
 
   readonly trackAlbum = computed(() => {
+    const manifest = this.controller.currentSong();
+    if (manifest) return songAlbum(manifest);
     const track = this.controller.selectedTrack();
-    const manifest = this.controller.selectedManifest();
-    return track?.raw_album ?? manifest?.display_album ?? manifest?.album ?? '';
+    return track?.raw_album || track?.album || '';
   });
 
   readonly processingProgress = computed(() => {
