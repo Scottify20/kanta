@@ -1,23 +1,34 @@
 # Kanta
 
-Kanta is a desktop karaoke companion with a FastAPI backend and an Angular/Tauri
-frontend. It queues audio separation jobs, serves generated stems and lyrics,
-and provides synchronized playback and a processed-song library.
+Kanta is a local-first desktop karaoke and vocal practice app built with FastAPI, Angular, and Tauri. It runs stem separation locally, manages a SQLite-indexed song catalog, plays synchronized multi-stem audio and MIDI karaoke tracks, and handles real-time pitch, formant, and microphone monitoring.
 
-## Project layout
+## What it does
 
-- [`backend/`](./backend/) — FastAPI service
-- [`frontend/`](./frontend/) — Angular and Tauri application
-- [`docs/`](./docs/README.md) — API and application documentation
+- **Local stem separation:** 2-stem (Instrumental + Vocals), 3-stem Karaoke (Lead + Backing + Instrumental), and Full multi-instrument Demucs pipelines via `audio-separator` (ONNX, Mel-Band/BS-RoFormer, Demucs) with CUDA, Metal, DirectML, Vulkan, and CPU support.
+- **Synchronized playback & pitch/tempo DSP:** Multi-stem Web Audio engine with real-time key shifting, tempo adjustment, ReplayGain leveling, dynamic vocal pocket carving, and acoustic F1–F3 vocal formant matching.
+- **MIDI / KAR karaoke:** Native SoundFont playback, archive ingestion (`.zip`, `.rar`, `.7z`, `.tar.*`), multi-layer melody/mute controls, and automatic alignment against studio audio and TTML/LRC lyrics.
+- **Lyrics & metadata:** Word-synced TTML and line-synced LRC rendering, audio-aligned lyrics auto-sync, Romanization/transliteration, multi-provider lyrics/metadata/cover search, and single or batch tag editing.
+- **Singers, voice fit & live mic:** Calibrated singer profiles with a vocal range studio, unison key recommendations, round-robin party queueing, low-latency native WASAPI mic monitoring on Windows (Rust/Tauri) with Web Audio fallback, feedback protection, and live Voice FX.
+- **Large-library catalog:** SQLite FTS5 search and automatic server-side windowed paging for libraries over 2,000 tracks.
+
+## Repository layout
+
+- [`backend/`](./backend/) — Python FastAPI server, SQLite index, stem separation, audio/MIDI analysis, and PyInstaller sidecar spec.
+- [`frontend/`](./frontend/) — Angular standalone/signals UI, Web Audio DSP, and the Tauri v2 desktop wrapper (`frontend/src-tauri/`, including the Rust WASAPI audio monitor).
+- [`docs/`](./docs/) — Build notes and architecture reference.
+
+## Requirements
+
+- **Python 3.11+** (3.12 recommended) and `uv` or `pip`
+- **Node.js 20+** and `npm`
+- **FFmpeg / FFprobe** on `PATH` (or set via `KANTA_FFMPEG`)
+- **Rust toolchain** (only required when running or building the Tauri desktop app)
 
 ## Development
 
-Start the backend on `http://127.0.0.1:8004`, then run the frontend development
-server from `frontend/` with `npm install` and `npm start`. The API reference is
-available at `http://127.0.0.1:8004/docs`.
+### Backend
 
-The frontend API address is configured by `API_URL` in
-[`frontend/src/app/app.config.ts`](./frontend/src/app/app.config.ts); set it to
-match the backend's address and port.
-
-See the [documentation](./docs/README.md) for API details and workflows.
+```bash
+cd backend
+pip install -r requirements.txt
+python run_server.py --reload

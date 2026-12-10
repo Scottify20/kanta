@@ -1,105 +1,145 @@
-# Building Kanta for Windows (and macOS/Linux)
+# Building Kanta (Windows, macOS & Linux)
 
-Kanta is a Tauri shell around the Angular frontend, with the FastAPI backend shipped as a **sidecar**
-executable that Tauri starts and stops (release builds only; in dev you run the backend yourself).
+Kanta packages an Angular frontend inside a Tauri v2 desktop shell alongside a PyInstaller-frozen FastAPI backend (`kanta-backend`) and, on Windows, a native Rust WASAPI low-latency vocal monitor (`frontend/src-tauri/src/audio_monitor/`). In release builds, Tauri launches and terminates the backend sidecar automatically; in dev, you can run the backend separately or alongside Tauri.
 
-## What changed in the repo for this
+Cross-compiling the Python sidecar is not supported—build on the target OS.
 
-- `frontend/src-tauri/src/lib.rs` starts the `kanta-backend` sidecar in release builds, passes
-  `KANTA_PARENT_PID`, and kills it on exit. The backend also exits if the parent disappears.
-- `frontend/src-tauri/tauri.bundle.conf.json` adds `bundle.externalBin`. It is a separate file so
-  `tauri dev` works without a built sidecar.
-- `frontend/src-tauri/capabilities/default.json` allows spawning the sidecar and window fullscreen.
-- Fullscreen uses the Tauri window API when running in Tauri (the DOM Fullscreen API is unreliable in
-  WebView2/WKWebView) and falls back to the DOM API in a browser.
-- Backend: `run_server.py` (entrypoint), `kanta-backend.spec` (PyInstaller), `requirements.txt` with
-  per-OS onnxruntime markers, `app/services/paths.py` (data dir, ffmpeg lookup), Windows-safe
-  filenames, path-traversal-safe media serving, drive listing in `/api/fs/*`.
+## Desktop & Packaging Architecture
 
-## Prerequisites (on a Windows machine; cross-compiling the backend is not supported)
+- **`frontend/src-tauri/src/lib.rs`** — Spawns the `kanta-backend` sidecar in release builds, passes `KANTA_PARENT_PID` and `KANTA_DESKTOP_PORT_DISCOVERY=1`, discovers the bound loopback port, and terminates the sidecar on exit.
+- **`frontend/src-tauri/tauri.bundle*.conf.json`** — Platform bundle configs (`tauri.bundle.conf.json`, `tauri.bundle.linux.conf.json`, `tauri.bundle.macos.conf.json`) keep `bundle.externalBin` and installer settings separate so `tauri dev` works without a prebuilt sidecar.
+- **`frontend/src-tauri/capabilities/default.json`** — Grants sidecar execution, native file/folder dialogs, and window fullscreen permissions. Desktop fullscreen uses the Tauri window API (WebView2/WKWebView DOM fullscreen is unreliable) with a DOM fallback in browsers.
+- **`backend/run_server.py` & `backend/kanta-backend.spec`** — Frozen backend entrypoint and PyInstaller spec. On Windows frozen builds, `run_server.py` registers `torch/lib`, `onnxruntime/capi`, and PEP 420 `nvidia/*` DLL directories before importing PyTorch, pre-imports PyTorch on the main thread, watches `KANTA_PARENT_PID`, and redirects missing stdout/stderr streams to `<data dir>/logs/backend.log`.
+- **`frontend/src/main.ts`** — In Tauri mode, polls `backend_port` and `GET /health` before bootstrapping Angular.
+- **`backend/app/services/paths.py` & `backend/requirements.txt`** — Cross-platform data directory resolution, FFmpeg lookup, Windows-safe filenames, and per-OS ONNX Runtime markers.
 
-1. Node 22+, Rust (MSVC toolchain) and the Visual Studio C++ Build Tools. WebView2 ships with Windows 11
-   (the installer bootstraps it on Windows 10).
-2. Python 3.11/3.12 with a venv, then:
-   ```powershell
-   cd backend
-   python -m venv venv; .\venv\Scripts\activate
-   pip install -r requirements.txt pyinstaller
-   pip install torch --index-url https://download.pytorch.org/whl/cu121   # NVIDIA; plain `pip install torch` for CPU
-   ```
-3. ffmpeg: `npm run assets:ffmpeg`, `KANTA_FFMPEG`, or PATH (not bundled by default).
+## Prerequisites
 
-## Build
+### Windows
+1. **Node.js 22+** and **npm**
+2. **Rust (MSVC toolchain)** and **Visual Studio C++ Build Tools** (WebView2 ships with Windows 11 and is bootstrapped by the installer on Windows 10)
+3. **Python 3.11 or 3.12**
+4. **7-Zip** (optional, on `PATH`) for splitting portable CUDA builds into `<1.9 GB` volumes for GitHub Releases
 
-Models and ffmpeg are **not** bundled; the installer only contains the app and the Python sidecar.
+### Linux (Ubuntu / Debian)
+~~~bash
+sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev patchelf
+~~~
+Build Linux packages on the oldest Ubuntu release you intend to support.
 
-```powershell
+### macOS
+- Xcode Command Line Tools (`xcode-select --install`), Node.js 22+, Rust, and Python 3.11/3.12.
+
+## Environment Setup
+
+All orchestration commands live in `frontend/scripts/kanta.mjs` and are run from `frontend/`:
+
+~~~powershell
 cd frontend
 npm ci
-npm run app:build        # PyInstaller sidecar -> src-tauri/binaries, then tauri build
-```
+npm run setup            # Creates backend/venv, installs deps, and selects CUDA or CPU PyTorch
+~~~
 
-Individual steps: `npm run backend:build` (sidecar only), `npm run tauri:dev`.
+Force a specific PyTorch backend if needed:
 
-Fetch the large assets into the user data dir (also useful on a dev machine):
+~~~powershell
+npm run setup:cuda       # NVIDIA CUDA PyTorch + GPU ONNX Runtime
+npm run setup:cpu        # CPU-only PyTorch
+~~~
 
-```powershell
-npm run assets:fetch     # models + ffmpeg;  assets:models / assets:ffmpeg for one of them
-```
+Manual venv setup (alternative):
 
-On first launch the app shows a setup dialog (`/api/setup/status`, `/api/setup/install`) offering to download missing models and ffmpeg. The installer target is pinned to NSIS in `tauri.bundle.conf.json`.
+~~~powershell
+cd backend
+python -m venv venv
+.\venv\Scripts\activate
+pip install -r requirements.txt pyinstaller
+pip install torch --index-url https://download.pytorch.org/whl/cu121   # Or plain `pip install torch` for CPU
+~~~
 
-Models are also downloaded automatically on first use, and ffmpeg is picked up from
-`<data dir>/bin`, `KANTA_FFMPEG`, or PATH. To bundle ffmpeg anyway, put it in `backend\vendor\` and
-set `KANTA_BUNDLE_FFMPEG=1` before building.
+## Development
 
-Installers land in `frontend/src-tauri/target/release/bundle/`. Use `rustc -vV` to read the host triple
-for other platforms (`aarch64-apple-darwin`, `x86_64-unknown-linux-gnu`).
+~~~powershell
+cd frontend
+npm run dev              # Tauri desktop dev workflow
+npm run dev:all          # FastAPI backend + `tauri dev` together
+npm run dev:backend      # FastAPI backend only on http://127.0.0.1:8004
+~~~
 
-## Things to know
+- **Desktop ports:** Packaged builds prefer `http://127.0.0.1:8004`. If busy, `run_server.py` binds exclusively to an available ephemeral loopback port and prints `KANTA_BACKEND_PORT=<port>`.
+- **Browser dev ports:** Standalone dev servers use `--port` or `KANTA_PORT` (default `8004`), matching `API_URL` in `frontend/src/app/app.config.ts`.
 
-- **Size and start-up:** torch/onnx make the sidecar large and a one-file build unpacks on each launch.
-  If start-up is too slow, use the one-folder build and ship it through `bundle.resources`.
-- **Models** are downloaded into the user data dir on first use (`%APPDATA%\Kanta` on Windows,
-  `~/Library/Application Support/Kanta` on macOS, `~/.local/share/kanta` on Linux); override with `KANTA_DATA_DIR`.
-- **GPU:** CUDA (NVIDIA), DirectML (any DX12 GPU on Windows), MPS (Apple Silicon), CPU fallback. Vulkan is Linux only.
-- **Code signing:** unsigned installers trigger SmartScreen; configure `bundle.windows.signCommand`/certificate for releases.
-- **Identifier** is now `com.scottify20.kanta`; change it before shipping if you prefer another reverse-DNS name.
-- **Ports:** packaged desktop builds prefer `http://127.0.0.1:8004`. If that port is in
-  use, the backend reserves another available local port and tells the app which one
-  to use. Standalone development servers still use the configured `KANTA_PORT` or
-  `--port` (default 8004); the browser frontend must be configured to match.
-- **Backslashes/drives:** the API always exchanges `/`-separated relative URLs; absolute paths only appear in
-  settings and the folder picker, which lists drive letters on Windows.
-- **Developer mode:** Settings → Developer Mode adds an "Open log window" button that shows live backend logs
-  (Python logging, stdout/stderr, job errors) in a separate window. Logs are also written to
-  `%APPDATA%\Kanta\logs\kanta.log`. Useful for diagnosing failed songs on other machines.
-- **Auto-updates** are not configured (`tauri-plugin-updater` would be the next step).
+## Production Builds
 
-## Linux (Ubuntu) package
+AI models and FFmpeg are **not** bundled by default so installers stay compact.
 
-```bash
-sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev patchelf
-cd backend && python3 -m venv venv && . venv/bin/activate && pip install -r requirements.txt   # plus torch
-cd ../frontend && npm ci && npm run app:build
-```
+### Windows — Standard Installer (CPU / DirectML)
 
-Output: `frontend/src-tauri/target/release/bundle/{deb,appimage}/`. Build on the oldest Ubuntu you want to support.
+~~~powershell
+cd frontend
+npm run app:build
+~~~
 
-## Quick commands (Windows, Linux, macOS)
+Builds the PyInstaller sidecar into `frontend/src-tauri/binaries/` and creates an NSIS installer under `frontend/src-tauri/target/release/bundle/nsis/`.
 
-Run from `frontend/`:
+### Windows — Portable CUDA Build (NVIDIA GPU)
+
+CUDA PyTorch + cuDNN DLLs make the backend ~4 GB, which exceeds NSIS's 2 GB archive limit. Windows CUDA releases therefore use a portable one-folder build:
+
+~~~powershell
+cd frontend
+npm run setup:cuda
+npm run app:build:cuda:zip
+~~~
+
+Outputs `kanta.exe` + `backend/` into `dist/portable/`. If `7z` is on `PATH`, the archive is split into `<1.9 GB` volumes for GitHub Releases; otherwise `tar` produces a single `.zip`. Users extract and run `kanta.exe`.
+
+### macOS & Linux
+
+~~~bash
+cd frontend
+npm run app:build        # Produces .dmg on macOS or .deb / .AppImage on Linux
+~~~
+
+On Linux/macOS with CUDA, `npm run app:build:cuda` builds the CUDA sidecar and native bundle directly. Use `rustc -vV` to check the host target triple (`x86_64-pc-windows-msvc`, `aarch64-apple-darwin`, `x86_64-unknown-linux-gnu`).
+
+## Models, SoundFonts & FFmpeg
+
+- **First-run setup:** On first launch, Kanta opens a setup modal (`/api/setup/status`, `/api/setup/install`) offering to download missing separation models, the default SoundFont (`models/soundfonts/MuseScore_General.sf3`), and FFmpeg into the user data directory. Models also download on demand on first use.
+- **Pre-fetching assets:** Run `npm run assets:fetch` (or `assets:models` / `assets:ffmpeg`) from `frontend/` to populate the data directory ahead of time.
+- **Data directory locations:**
+  - Windows: `%APPDATA%\Kanta`
+  - macOS: `~/Library/Application Support/Kanta`
+  - Linux: `~/.local/share/kanta`
+  - Override on any OS with `KANTA_DATA_DIR`.
+- **Bundling FFmpeg (optional):** Place `ffmpeg` / `ffprobe` binaries in `backend/vendor/` and set `KANTA_BUNDLE_FFMPEG=1` before building. Otherwise Kanta checks `<data dir>/bin`, `KANTA_FFMPEG`, and `PATH`.
+
+## Runtime & Release Notes
+
+- **Sidecar startup size:** One-file PyInstaller builds unpack into a temp folder on every launch. One-folder builds (`app:build:cuda:zip` or `bundle.resources`) avoid unpack overhead for large GPU runtimes.
+- **GPU backends:** CUDA (NVIDIA), DirectML (DX12 GPUs on Windows), MPS (Apple Silicon), Vulkan (Linux), and CPU fallback. On Windows desktop builds, **Settings → Backup & System** also lets you pin the WebView2 UI renderer to Integrated or Dedicated GPU to keep dedicated VRAM free for stem separation.
+- **Code signing & identifier:** Bundle identifier is `com.scottify20.kanta` (`frontend/src-tauri/tauri.conf.json`). Unsigned Windows installers trigger SmartScreen; configure `bundle.windows.signCommand` or a signing certificate for public releases.
+- **Paths & drives:** The API exchanges `/`-separated relative URLs; absolute paths appear only in settings and the folder picker (which enumerates Windows drive letters via `/api/fs/devices` and `/api/fs/browse`).
+- **Developer mode & logs:** Enabling **Settings → Backup & System → Developer Mode** adds an **Open log window** action for live backend/client logs. Rotating file logs are written to `<data dir>/logs/kanta.log`.
+- **Auto-updates:** Not currently configured (`tauri-plugin-updater` can be added once signed release manifests are hosted).
+
+## Quick Commands (`frontend/`)
+
+In VS Code, these actions are also exposed under **Terminal → Run Task**.
 
 | Command | What it does |
 | --- | --- |
-| `npm run setup` | Creates `backend/venv` and installs deps (CUDA torch if an NVIDIA GPU is found, else CPU). Use `setup:cpu` / `setup:cuda` to force. |
-| `npm run dev:all` | Backend + `tauri dev` together |
-| `npm run dev:backend` | Backend only |
-| `npm run setup:cuda` | Same, but forces CUDA PyTorch (and ONNX Runtime GPU on Windows) |
-| `npm run app:build:cuda` | Like `app:build`, but refuses to build unless the venv has CUDA PyTorch (run `setup:cuda` first). Not available on Windows: the CUDA backend (~4 GB) is too big for an NSIS installer, so use the zip command below. `backend:build:cuda` builds only the backend |
-| `npm run app:build:cuda:zip` | Windows only. Builds the one-folder CUDA backend and the app exe, then zips `kanta.exe` + `backend/` into `dist/portable/`. Uses 7-Zip (if on PATH) to split into <1.9 GB volumes for GitHub releases, otherwise `tar` for a single zip. Users unzip and run `kanta.exe` |
-| `npm run clean` / `clean:all` | Removes build outputs (`backend/build`, `backend/dist`, `frontend/dist`, `src-tauri/binaries/*`, bundle output). `clean:all` also removes `src-tauri/target` and `.angular` (full rebuild afterwards). Never touches `backend/venv` or user data |
-| `npm run app:build` | Builds the sidecar and the installer for the current OS (nsis / deb / dmg) |
-| `npm run assets:fetch` | Downloads models + ffmpeg into the data dir |
-
-In VS Code, the same actions are available under Terminal > Run Task.
+| `npm run setup` | Creates `backend/venv` and installs dependencies (CUDA PyTorch if an NVIDIA GPU is detected, else CPU) |
+| `npm run setup:cuda` | Forces CUDA PyTorch and GPU ONNX Runtime |
+| `npm run setup:cpu` | Forces CPU-only PyTorch |
+| `npm run dev` | Starts Tauri desktop dev build |
+| `npm run dev:all` | Runs FastAPI backend and `tauri dev` together |
+| `npm run dev:backend` | Runs FastAPI backend only on `127.0.0.1:8004` |
+| `npm run backend:build` | Builds PyInstaller sidecar into `src-tauri/binaries/` |
+| `npm run backend:build:cuda` | Builds CUDA PyInstaller sidecar (fails if venv lacks CUDA) |
+| `npm run app:build` | Builds sidecar and OS installer (`nsis`, `dmg`, `deb`, `appimage`) |
+| `npm run app:build:cuda` | Builds CUDA sidecar and native bundle (non-Windows) |
+| `npm run app:build:cuda:zip` | Windows only: builds portable one-folder CUDA release in `dist/portable/` |
+| `npm run assets:fetch` | Downloads models and FFmpeg (`assets:models` / `assets:ffmpeg` individually) |
+| `npm run clean` | Removes build outputs (`backend/build`, `backend/dist`, `frontend/dist`, `src-tauri/binaries/*`, bundles) |
+| `npm run clean:all` | Same as `clean`, plus `src-tauri/target` and `.angular` (keeps `backend/venv` and user data) |
