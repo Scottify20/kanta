@@ -156,6 +156,9 @@ describe('catalog processing status & search ranking', () => {
             artistDelimiters: signal(['feat.', '&']),
             genreDelimiters: signal([',', '/']),
             protectedNames: signal([]),
+            getBootstrapSettings: vi.fn(() =>
+              of({ artist_delimiters: ['feat.', '&'], genre_delimiters: [',', '/'] }),
+            ),
             getSettings: vi.fn(() =>
               of({ artist_delimiters: ['feat.', '&'], genre_delimiters: [',', '/'] }),
             ),

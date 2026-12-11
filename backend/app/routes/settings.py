@@ -167,6 +167,18 @@ def get_separation_qualities(device: Optional[str] = Query(default=None)) -> lis
     return list_separation_qualities(device)
 
 
+@router.get("/bootstrap")
+def get_bootstrap_settings() -> dict[str, Any]:
+    return {
+        "ui": get_ui_settings(),
+        "ui_defaults": get_ui_defaults(),
+        "developer_mode": get_developer_mode(),
+        "artist_delimiters": get_artist_delimiters(),
+        "genre_delimiters": get_genre_delimiters(),
+        "protected_names": get_protected_names(),
+    }
+
+
 @router.get("/ui")
 def get_ui() -> dict[str, Any]:
     return get_ui_settings()

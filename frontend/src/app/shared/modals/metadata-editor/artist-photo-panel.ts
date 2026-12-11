@@ -406,6 +406,10 @@ export function requestArtistPhotoTarget(artistName: string | null): void {
       -webkit-backdrop-filter: var(--glass-blur-override, blur(4px));
     }
 
+    :host-context([data-reduced-glass='true']) .media-loading {
+      background: rgba(16, 20, 28, 0.88);
+    }
+
     .media-meta {
       display: grid;
       gap: 0.25rem;
@@ -570,6 +574,16 @@ export function requestArtistPhotoTarget(artistName: string | null): void {
       font-weight: 650;
       opacity: 0;
       transition: opacity 140ms ease;
+    }
+
+    :host-context([data-reduced-glass='true']) {
+      .source-pill {
+        background: rgba(16, 20, 28, 0.92);
+      }
+
+      .apply-overlay {
+        background: rgba(16, 20, 28, 0.86);
+      }
     }
 
     .result-meta {

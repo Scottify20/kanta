@@ -1,24 +1,14 @@
-<!-- Hero App Identity Card (Placeholder Icon & Description) -->
+<!-- Hero App Identity Card -->
 <section class="glass-card hero-card">
   <div class="hero-top">
-    <!-- Placeholder App Icon (swap with final logo SVG/PNG when ready) -->
-    <div class="app-icon-tile" appTooltip="Placeholder app icon — replace with final Kanta logo">
-      <svg width="42" height="42" viewBox="0 0 48 48" fill="none" aria-hidden="true">
-        <defs>
-          <linearGradient id="kanta-about-grad" x1="6" y1="6" x2="42" y2="42" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stop-color="#6fd3e3" />
-            <stop offset="52%" stop-color="#b6a8e6" />
-            <stop offset="100%" stop-color="#e59dc0" />
-          </linearGradient>
-        </defs>
-        <g fill="url(#kanta-about-grad)">
-          <rect x="8" y="19" width="4.2" height="10" rx="2.1" />
-          <rect x="15" y="13" width="4.2" height="22" rx="2.1" />
-          <rect x="21.9" y="8" width="4.2" height="32" rx="2.1" />
-          <rect x="28.8" y="14" width="4.2" height="20" rx="2.1" />
-          <rect x="35.8" y="19" width="4.2" height="10" rx="2.1" />
-        </g>
-      </svg>
+    <div class="app-icon-tile">
+      <img
+        class="app-icon-img"
+        src="assets/kanta-icon.svg"
+        alt="Kanta app icon"
+        width="72"
+        height="72"
+      />
     </div>
 
     <div class="hero-copy">
@@ -110,7 +100,7 @@
   </div>
 </section>
 
-<!-- Build, Runtime & Placeholder Metadata Grid -->
+<!-- Build & Runtime Metadata Grid -->
 <section class="glass-card is-flush">
   <div class="spec-grid">
     <div class="spec-cell">
@@ -130,18 +120,29 @@
       <code>{{ runtimeInfo().identifier }}</code>
     </div>
     <div class="spec-cell">
-      <span>License</span>
-      <strong>MIT <em class="placeholder-tag">Placeholder</em></strong>
-    </div>
-    <div class="spec-cell">
       <span>Audio Engine</span>
       <strong>WASAPI + Web Audio</strong>
+    </div>
+    <div class="spec-cell">
+      <span>AI Inference</span>
+      <strong>{{ acceleratorDisplay() }}</strong>
     </div>
   </div>
 </section>
 
-<!-- Links, Support Placeholders & Open-Source Acknowledgments -->
+<!-- Setup Walkthrough, Links & Open-Source Acknowledgments -->
 <section class="glass-card is-flush">
+  <button type="button" class="link-row" (click)="rerunSetup()">
+    <span class="link-row-copy">
+      <svg lucideRotateCcw [size]="15" class="row-icon" aria-hidden="true"></svg>
+      <span>
+        <strong>Rerun setup wizard &amp; quick guide</strong>
+        <small>Reconfigure library folders, AI models, singer profile, and player navigation hints</small>
+      </span>
+    </span>
+    <span class="action-pill">Start</span>
+  </button>
+
   <button type="button" class="link-row" (click)="openExternal(links.releases)">
     <span class="link-row-copy">
       <svg lucideInfo [size]="15" class="row-icon" aria-hidden="true"></svg>
@@ -164,17 +165,6 @@
     <svg lucideExternalLink [size]="14" class="trailing-icon" aria-hidden="true"></svg>
   </button>
 
-  <div class="link-row is-placeholder">
-    <span class="link-row-copy">
-      <svg lucideMail [size]="15" class="row-icon" aria-hidden="true"></svg>
-      <span>
-        <strong>Website &amp; contact</strong>
-        <small>Placeholder — add project website, Discord, or support email later</small>
-      </span>
-    </span>
-    <span class="placeholder-pill">Placeholder</span>
-  </div>
-
   <div class="stack-block">
     <div class="stack-head">
       <svg lucideShield [size]="14" aria-hidden="true"></svg>
@@ -186,7 +176,7 @@
       }
     </div>
     <small class="copyright-note">
-      Copyright © 2026 Scottify20 · Local-first software — no telemetry, no accounts required.
+      Copyright © 2026 Scottify20 · MIT License · Local-first software — no telemetry, no accounts required.
     </small>
   </div>
 </section>

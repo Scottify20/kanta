@@ -169,38 +169,112 @@
         (toggleFullscreen)="toggleFullScreen()"
       />
     } @else {
-      <section class="empty-stage" aria-label="No song playing">
-        <span class="empty-emblem" aria-hidden="true">
-          <svg lucideMicVocal [size]="32"></svg>
-        </span>
-        @if (catalogEmpty()) {
-          <h1>Add your first song</h1>
-          <p>
-            Drop audio or MIDI/KAR files onto the right edge to start processing, or import a folder from Settings.
-          </p>
-          <div class="empty-actions">
-            <button type="button" class="cta-primary" (click)="layout.openQueue(true)">
-              <svg lucideListMusic [size]="17" aria-hidden="true"></svg>
-              <span>Add songs</span>
+      <section
+        class="empty-stage"
+        [class.is-guide]="!navGuide.dismissed()"
+        aria-label="No song playing"
+      >
+        @if (!navGuide.dismissed()) {
+          <header class="guide-header">
+            <span class="guide-eyebrow">Quick guide</span>
+            <h1>Get around Kanta</h1>
+            <p>Panels stay tucked neatly at the edges until you need them.</p>
+          </header>
+
+          <div class="nav-guide-grid">
+            <button type="button" class="guide-card" (click)="layout.toggleSidebar()">
+              <span class="guide-card-top">
+                <span class="guide-icon" aria-hidden="true">
+                  <svg lucidePanelLeft [size]="16"></svg>
+                </span>
+                <kbd class="guide-key">B</kbd>
+              </span>
+              <strong>Sidebar &amp; library</strong>
+              <small>Hover the left edge or press <kbd>B</kbd> to switch between Player, Catalog, and Settings.</small>
             </button>
-            <a class="cta-secondary" routerLink="/settings">
-              <svg lucideLayoutGrid [size]="17" aria-hidden="true"></svg>
-              <span>Open settings</span>
-            </a>
+
+            <button type="button" class="guide-card" (click)="layout.openQueue(true)">
+              <span class="guide-card-top">
+                <span class="guide-icon" aria-hidden="true">
+                  <svg lucideListMusic [size]="16"></svg>
+                </span>
+                <kbd class="guide-key">Q</kbd>
+              </span>
+              <strong>Queue &amp; drop zone</strong>
+              <small>Hover the right edge or press <kbd>Q</kbd> to open the queue or drop audio and MIDI files.</small>
+            </button>
+
+            <div class="guide-card is-static">
+              <span class="guide-card-top">
+                <span class="guide-icon" aria-hidden="true">
+                  <svg lucideUsers [size]="16"></svg>
+                </span>
+                <span class="guide-badge">Top right</span>
+              </span>
+              <strong>Singers &amp; party turns</strong>
+              <small>Switch active singers, set up duets, and manage round-robin turns from the top-right bar.</small>
+            </div>
+
+            <button type="button" class="guide-card" (click)="partyRemote.openModal()">
+              <span class="guide-card-top">
+                <span class="guide-icon" aria-hidden="true">
+                  <svg lucideQrCode [size]="16"></svg>
+                </span>
+                <span class="guide-badge">Top right</span>
+              </span>
+              <strong>QR Party Remote</strong>
+              <small>Tap the QR icon in the top-right bar so guests can scan and add songs from their phones.</small>
+            </button>
+          </div>
+
+          <div class="guide-footer">
+            <span class="guide-shortcuts">
+              <kbd>Space</kbd> play/pause · <kbd>F</kbd> immersive fullscreen
+            </span>
+            <button type="button" class="cta-primary" (click)="navGuide.dismiss()">
+              <svg lucideCheck [size]="17" aria-hidden="true"></svg>
+              <span>Got it</span>
+            </button>
           </div>
         } @else {
-          <h1>Ready to sing</h1>
-          <p>Choose a song from your catalog, or drag audio files to the right edge to queue them.</p>
-          <div class="empty-actions">
-            <a class="cta-primary" routerLink="/catalog">
-              <svg lucideLayoutGrid [size]="17" aria-hidden="true"></svg>
-              <span>Browse catalog</span>
-            </a>
-            <button type="button" class="cta-secondary" (click)="layout.openQueue(false)">
-              <svg lucideListMusic [size]="17" aria-hidden="true"></svg>
-              <span>Open queue</span>
-            </button>
-          </div>
+          <span class="empty-emblem" aria-hidden="true">
+            <img
+              class="empty-emblem-icon"
+              src="assets/kanta-icon.svg"
+              alt=""
+              width="120"
+              height="120"
+            />
+          </span>
+          @if (catalogEmpty()) {
+            <h1>Add your first song</h1>
+            <p>
+              Drop audio or MIDI/KAR files onto the right edge to start processing, or import a folder from Settings.
+            </p>
+            <div class="empty-actions">
+              <button type="button" class="cta-primary" (click)="layout.openQueue(true)">
+                <svg lucideListMusic [size]="17" aria-hidden="true"></svg>
+                <span>Add songs</span>
+              </button>
+              <a class="cta-secondary" routerLink="/settings">
+                <svg lucideLayoutGrid [size]="17" aria-hidden="true"></svg>
+                <span>Open settings</span>
+              </a>
+            </div>
+          } @else {
+            <h1>Ready to sing</h1>
+            <p>Choose a song from your catalog, or drag audio files to the right edge to queue them.</p>
+            <div class="empty-actions">
+              <a class="cta-primary" routerLink="/catalog">
+                <svg lucideLayoutGrid [size]="17" aria-hidden="true"></svg>
+                <span>Browse catalog</span>
+              </a>
+              <button type="button" class="cta-secondary" (click)="layout.openQueue(false)">
+                <svg lucideListMusic [size]="17" aria-hidden="true"></svg>
+                <span>Open queue</span>
+              </button>
+            </div>
+          }
         }
       </section>
     }

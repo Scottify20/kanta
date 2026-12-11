@@ -89,6 +89,16 @@
   }
 }
 
+:host-context([data-reduced-glass='true']) .island {
+  background:
+    radial-gradient(
+      14rem 6rem at 8% 50%,
+      color-mix(in srgb, var(--island-accent, #7cc4ff) 14%, transparent),
+      transparent 74%
+    ),
+    rgba(18, 22, 30, 0.95);
+}
+
 .island-main {
   display: flex;
   align-items: center;

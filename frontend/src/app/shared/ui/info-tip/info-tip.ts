@@ -101,8 +101,8 @@ const POSITIONS: ConnectedPosition[] = [
       border-radius: 0.8rem;
       color: rgba(255, 255, 255, 0.92);
       background: rgba(22, 27, 35, 0.88);
-      backdrop-filter: blur(26px) saturate(180%);
-      -webkit-backdrop-filter: blur(26px) saturate(180%);
+      backdrop-filter: var(--glass-blur-override, blur(26px) saturate(180%));
+      -webkit-backdrop-filter: var(--glass-blur-override, blur(26px) saturate(180%));
       box-shadow:
         inset 0 1px 0 rgba(255, 255, 255, 0.24),
         inset 0 -1px 0 rgba(255, 255, 255, 0.05),
@@ -114,6 +114,10 @@ const POSITIONS: ConnectedPosition[] = [
       letter-spacing: 0;
       text-transform: none;
       animation: kanta-info-in 170ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    }
+
+    [data-reduced-glass='true'] .kanta-info-popover {
+      background: rgba(20, 25, 34, 0.96);
     }
 
     @keyframes kanta-info-in {

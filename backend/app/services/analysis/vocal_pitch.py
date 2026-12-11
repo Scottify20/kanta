@@ -58,6 +58,9 @@ def _get_swift_f0() -> tuple[Any, Any]:
         first_probe = _swift_available is None
 
     try:
+        from app.services.core.hardware import import_torch_safe
+
+        import_torch_safe()
         mod = importlib.import_module("swift_f0")
         cls = getattr(mod, "SwiftF0")
         seg_fn = getattr(mod, "segment_notes", None)

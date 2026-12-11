@@ -33,6 +33,7 @@ import {
   LucideMusic,
   LucideSlidersHorizontal,
   LucideSparkles,
+  LucideUser,
   LucideX,
 } from '@lucide/angular';
 import { firstValueFrom } from 'rxjs';
@@ -150,6 +151,7 @@ function rangeFromPreset(voice: ProfileVoiceType): SingerRangeDraft | null {
     LucideMusic,
     LucideSlidersHorizontal,
     LucideSparkles,
+    LucideUser,
     LucideX,
   ],
   templateUrl: './setup-modal.html',

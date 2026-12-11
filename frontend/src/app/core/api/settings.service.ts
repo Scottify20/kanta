@@ -1,6 +1,6 @@
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { Injectable, inject, signal } from '@angular/core';
-import { Observable, firstValueFrom, tap } from 'rxjs';
+import { Observable, finalize, firstValueFrom, shareReplay, tap } from 'rxjs';
 import { API_URL } from './api-config';
 import type { UserProfile } from '../party/party-session.models';
 import {
@@ -14,6 +14,7 @@ import type {
   BackupEnvelope,
   BackupImportResult,
   BackupInspectResult,
+  BootstrapSettings,
   BrowseFoldersResponse,
   DeviceId,
   InferenceDevice,
@@ -61,6 +62,8 @@ export class SettingsService {
   readonly developerMode = signal(false);
   readonly uiSettings = signal<UiDefaults | null>(null);
   private uiDefaultsSeeded = false;
+  private inflightBootstrap$: Observable<BootstrapSettings> | null = null;
+  private inflightSettings$: Observable<AppSettings> | null = null;
 
   setProtectedNamesLocal(names: readonly string[]): void {
     const cleaned = [...names];
@@ -133,7 +136,7 @@ export class SettingsService {
     }
   }
 
-  private syncLocalSignals(settings: AppSettings): void {
+  private syncLocalSignals(settings: Partial<AppSettings>): void {
     if (settings.artist_delimiters?.length) {
       this.artistDelimiters.set(settings.artist_delimiters);
     }
@@ -179,10 +182,34 @@ export class SettingsService {
     });
   }
 
+  getBootstrapSettings(): Observable<BootstrapSettings> {
+    if (!this.inflightBootstrap$) {
+      this.inflightBootstrap$ = this.http
+        .get<BootstrapSettings>(`${API_URL}/api/settings/bootstrap`)
+        .pipe(
+          tap((settings) => this.syncLocalSignals(settings)),
+          shareReplay({ bufferSize: 1, refCount: false }),
+          finalize(() => {
+            this.inflightBootstrap$ = null;
+          }),
+        );
+    }
+    return this.inflightBootstrap$;
+  }
+
   getSettings(): Observable<AppSettings> {
-    return this.http
-      .get<AppSettings>(`${API_URL}/api/settings`)
-      .pipe(tap((settings) => this.syncLocalSignals(settings)));
+    if (!this.inflightSettings$) {
+      this.inflightSettings$ = this.http
+        .get<AppSettings>(`${API_URL}/api/settings`)
+        .pipe(
+          tap((settings) => this.syncLocalSignals(settings)),
+          shareReplay({ bufferSize: 1, refCount: false }),
+          finalize(() => {
+            this.inflightSettings$ = null;
+          }),
+        );
+    }
+    return this.inflightSettings$;
   }
 
   getDefaults(): Observable<Record<string, unknown>> {

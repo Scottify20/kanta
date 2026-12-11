@@ -240,19 +240,43 @@
             <app-key-adjustment-control [song]="controller.currentSong()" />
           </div>
 
-          <button
-            class="dock-btn"
-            type="button"
-            aria-label="Toggle full screen"
-            [appTooltip]="fullscreen() ? 'Exit full screen (F)' : 'Full screen (F)'"
-            (click)="toggleFullscreen.emit()"
-          >
-            @if (fullscreen()) {
-              <svg lucideMinimize2 [size]="17"></svg>
-            } @else {
-              <svg lucideMaximize2 [size]="17"></svg>
+          <div class="fullscreen-btn-wrap">
+            @if (showFullscreenHint()) {
+              <div class="fullscreen-hint" role="status">
+                <button
+                  type="button"
+                  class="fullscreen-hint-action"
+                  (click)="enterFullscreenFromHint()"
+                >
+                  <span>Immersive stage</span>
+                  <kbd>F</kbd>
+                </button>
+                <button
+                  type="button"
+                  class="fullscreen-hint-close"
+                  aria-label="Dismiss fullscreen tip"
+                  (click)="dismissFullscreenHint($event)"
+                >
+                  <svg lucideX [size]="11" aria-hidden="true"></svg>
+                </button>
+              </div>
             }
-          </button>
+            <button
+              class="dock-btn"
+              type="button"
+              aria-label="Toggle full screen"
+              [appTooltip]="
+                fullscreen() ? 'Exit full screen (F)' : 'Full screen (F) — immersive karaoke stage'
+              "
+              (click)="toggleFullscreen.emit()"
+            >
+              @if (fullscreen()) {
+                <svg lucideMinimize2 [size]="17"></svg>
+              } @else {
+                <svg lucideMaximize2 [size]="17"></svg>
+              }
+            </button>
+          </div>
         </div>
       </div>
     </div>

@@ -90,8 +90,8 @@ const CLOSE_ANIMATION_MS = 145;
       border-radius: 1.5rem;
       color: #fff;
       background: var(--liquid-glass-menu, rgba(26, 31, 39, 0.78));
-      backdrop-filter: var(--glass-blur, blur(32px) saturate(180%));
-      -webkit-backdrop-filter: var(--glass-blur, blur(32px) saturate(180%));
+      backdrop-filter: var(--glass-blur-override, var(--glass-blur, blur(32px) saturate(180%)));
+      -webkit-backdrop-filter: var(--glass-blur-override, var(--glass-blur, blur(32px) saturate(180%)));
       box-shadow:
         var(--liquid-glass-sheen, inset 0 1px 0 rgba(255, 255, 255, 0.26), inset 0 -1px 0 rgba(255, 255, 255, 0.06)),
         var(--liquid-glass-shadow, 0 24px 60px rgba(0, 0, 0, 0.52));
@@ -112,8 +112,9 @@ const CLOSE_ANIMATION_MS = 145;
       }
     }
 
+    [data-reduced-glass='true'] .kanta-modal-surface,
     [data-reduced-glass='true'] .kanta-modal-surface.is-queue-glass {
-      background: rgba(20, 24, 31, 0.96);
+      background: rgba(20, 25, 34, 0.96);
     }
 
     @keyframes kanta-modal-fade-in {

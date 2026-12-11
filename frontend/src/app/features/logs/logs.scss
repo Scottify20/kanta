@@ -752,7 +752,8 @@
   border: 1px solid rgba(147, 197, 253, 0.35);
   border-radius: 99rem;
   background: rgba(20, 26, 38, 0.92);
-  backdrop-filter: blur(12px);
+  backdrop-filter: var(--glass-blur-override, blur(12px));
+  -webkit-backdrop-filter: var(--glass-blur-override, blur(12px));
   color: #dbeafe;
   font: 600 0.76rem/1 Inter, system-ui, sans-serif;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);

@@ -54,24 +54,37 @@
             <div class="header-top">
               <div class="header-copy">
                 @if (step() === 'welcome') {
-                  <span class="welcome-eyebrow">Welcome to <em class="brand-accent">Kanta</em></span>
+                  <div class="welcome-head-row">
+                    <img
+                      class="welcome-icon"
+                      src="assets/kanta-icon.svg"
+                      alt=""
+                      width="48"
+                      height="48"
+                    />
+                    <div class="welcome-title-wrap">
+                      <h2 id="setup-title" class="is-welcome-title">Set up Kanta</h2>
+                      <p class="header-sub">
+                        Choose your folders, local AI separation tools, and an optional singer profile.
+                      </p>
+                    </div>
+                  </div>
+                } @else {
+                  <h2 id="setup-title">
+                    @switch (step()) {
+                      @case ('folder') { Choose your library folders }
+                      @case ('models') { Configure audio &amp; AI tools }
+                      @case ('profile') { Set up your singer profile }
+                    }
+                  </h2>
+                  <p class="header-sub">
+                    @switch (step()) {
+                      @case ('folder') { Pick where separated songs and standalone MIDI tracks are stored. }
+                      @case ('models') { Downloaded once and kept locally for offline karaoke separation. }
+                      @case ('profile') { Optional — lets Kanta auto-match song keys to your voice. }
+                    }
+                  </p>
                 }
-                <h2 id="setup-title" [class.is-welcome-title]="step() === 'welcome'">
-                  @switch (step()) {
-                    @case ('welcome') { Every song is a stage }
-                    @case ('folder') { Choose your library folders }
-                    @case ('models') { Configure audio &amp; AI tools }
-                    @case ('profile') { Set up your singer profile }
-                  }
-                </h2>
-                <p class="header-sub">
-                  @switch (step()) {
-                    @case ('welcome') { Your music, your voice, and your friends — all in one offline karaoke studio. }
-                    @case ('folder') { Pick where separated songs and standalone MIDI tracks are stored. }
-                    @case ('models') { Downloaded once and kept locally for offline karaoke separation. }
-                    @case ('profile') { Optional — lets Kanta auto-match song keys to your voice. }
-                  }
-                </p>
               </div>
 
               <button
@@ -146,202 +159,44 @@
             <!-- STEP 0: WELCOME -->
             @if (step() === 'welcome') {
               <div class="step-pane welcome-pane">
-                <!-- Custom Animated Karaoke Stage Scene (pure SVG + GPU transform/opacity) -->
-                <div class="welcome-hero" aria-hidden="true">
-                  <svg class="karaoke-scene" viewBox="0 0 680 220" fill="none" xmlns="http://www.w3.org/2000/svg">
-                    <defs>
-                      <radialGradient id="kantaStageGlowL" cx="0.28" cy="0.22" r="0.65">
-                        <stop offset="0%" stop-color="#7be3d0" stop-opacity="0.34" />
-                        <stop offset="100%" stop-color="#7be3d0" stop-opacity="0" />
-                      </radialGradient>
-                      <radialGradient id="kantaStageGlowR" cx="0.72" cy="0.22" r="0.65">
-                        <stop offset="0%" stop-color="#bba3ff" stop-opacity="0.3" />
-                        <stop offset="100%" stop-color="#bba3ff" stop-opacity="0" />
-                      </radialGradient>
-                      <radialGradient id="kantaWarmCenter" cx="0.5" cy="0.78" r="0.52">
-                        <stop offset="0%" stop-color="#f0b26a" stop-opacity="0.22" />
-                        <stop offset="100%" stop-color="#f0b26a" stop-opacity="0" />
-                      </radialGradient>
-                      <linearGradient id="kantaBeamL" x1="0" y1="0" x2="0.6" y2="1">
-                        <stop offset="0%" stop-color="#7be3d0" stop-opacity="0.24" />
-                        <stop offset="100%" stop-color="#7be3d0" stop-opacity="0" />
-                      </linearGradient>
-                      <linearGradient id="kantaBeamR" x1="1" y1="0" x2="0.4" y2="1">
-                        <stop offset="0%" stop-color="#bba3ff" stop-opacity="0.22" />
-                        <stop offset="100%" stop-color="#bba3ff" stop-opacity="0" />
-                      </linearGradient>
-                      <linearGradient id="kantaSingerA" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stop-color="#d8fff7" stop-opacity="0.92" />
-                        <stop offset="100%" stop-color="#7be3d0" stop-opacity="0.38" />
-                      </linearGradient>
-                      <linearGradient id="kantaSingerB" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stop-color="#ede7ff" stop-opacity="0.92" />
-                        <stop offset="100%" stop-color="#bba3ff" stop-opacity="0.38" />
-                      </linearGradient>
-                      <linearGradient id="kantaCrowd" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stop-color="#ffffff" stop-opacity="0.24" />
-                        <stop offset="100%" stop-color="#ffffff" stop-opacity="0.04" />
-                      </linearGradient>
-                      <linearGradient id="kantaFloorLine" x1="0" y1="0" x2="1" y2="0">
-                        <stop offset="0%" stop-color="#7be3d0" stop-opacity="0" />
-                        <stop offset="30%" stop-color="#7be3d0" stop-opacity="0.55" />
-                        <stop offset="50%" stop-color="#ffffff" stop-opacity="0.7" />
-                        <stop offset="70%" stop-color="#bba3ff" stop-opacity="0.55" />
-                        <stop offset="100%" stop-color="#bba3ff" stop-opacity="0" />
-                      </linearGradient>
-                    </defs>
-
-                    <!-- Ambient Stage Gradients -->
-                    <rect width="680" height="220" fill="url(#kantaStageGlowL)" />
-                    <rect width="680" height="220" fill="url(#kantaStageGlowR)" />
-                    <rect width="680" height="220" fill="url(#kantaWarmCenter)" />
-
-                    <!-- Gently Sweeping Spotlights -->
-                    <g class="scene-beam-l">
-                      <polygon points="110,-10 210,-10 355,220 175,220" fill="url(#kantaBeamL)" />
-                    </g>
-                    <g class="scene-beam-r">
-                      <polygon points="470,-10 570,-10 505,220 325,220" fill="url(#kantaBeamR)" />
-                    </g>
-
-                    <!-- Background Floating Lyric Screen Card (subtle frosted glass) -->
-                    <g class="scene-lyrics-card" opacity="0.88">
-                      <rect x="224" y="24" width="232" height="60" rx="16" fill="rgba(255,255,255,0.08)" stroke="rgba(255,255,255,0.2)" stroke-width="1" />
-                      <rect x="246" y="41" width="96" height="7" rx="3.5" fill="rgba(255,255,255,0.22)" />
-                      <rect class="lyric-sweep-1" x="246" y="41" width="96" height="7" rx="3.5" fill="#7be3d0" />
-                      <rect x="350" y="41" width="54" height="7" rx="3.5" fill="rgba(255,255,255,0.18)" />
-                      <rect x="262" y="57" width="136" height="6" rx="3" fill="rgba(255,255,255,0.14)" />
-                      <rect class="lyric-sweep-2" x="262" y="57" width="84" height="6" rx="3" fill="#bba3ff" />
-                    </g>
-
-                    <!-- Subtle Equalizer Horizon Bars -->
-                    <g class="scene-eq" opacity="0.42">
-                      <rect class="eq-bar eq1" x="62" y="138" width="4" height="36" rx="2" fill="#7be3d0" />
-                      <rect class="eq-bar eq2" x="74" y="124" width="4" height="50" rx="2" fill="#7be3d0" />
-                      <rect class="eq-bar eq3" x="86" y="144" width="4" height="30" rx="2" fill="#9eeadd" />
-                      <rect class="eq-bar eq4" x="588" y="140" width="4" height="34" rx="2" fill="#bba3ff" />
-                      <rect class="eq-bar eq5" x="600" y="122" width="4" height="52" rx="2" fill="#bba3ff" />
-                      <rect class="eq-bar eq6" x="612" y="146" width="4" height="28" rx="2" fill="#d3c4ff" />
-                    </g>
-
-                    <!-- Cheering Friends (Soft Translucent Silhouettes) -->
-                    <g class="scene-friend-l">
-                      <circle cx="152" cy="128" r="14" fill="url(#kantaCrowd)" />
-                      <path d="M126 196 C128 162, 140 148, 152 148 C164 148, 176 162, 178 196 Z" fill="url(#kantaCrowd)" />
-                      <!-- Raised cheering arm -->
-                      <path d="M134 166 C122 152, 118 136, 124 120" stroke="rgba(255,255,255,0.28)" stroke-width="6.5" stroke-linecap="round" />
-                    </g>
-
-                    <g class="scene-friend-r">
-                      <circle cx="528" cy="130" r="14" fill="url(#kantaCrowd)" />
-                      <path d="M502 196 C504 164, 516 150, 528 150 C540 150, 552 164, 554 196 Z" fill="url(#kantaCrowd)" />
-                      <!-- Raised cheering arm -->
-                      <path d="M546 168 C558 152, 562 136, 556 122" stroke="rgba(255,255,255,0.28)" stroke-width="6.5" stroke-linecap="round" />
-                    </g>
-
-                    <!-- Singer 1 (Left — Duet Lead singing into handheld mic, arm raised) -->
-                    <g class="scene-singer-a">
-                      <!-- Head -->
-                      <circle cx="268" cy="112" r="17.5" fill="url(#kantaSingerA)" />
-                      <!-- Torso -->
-                      <path d="M236 198 C238 154, 250 136, 268 136 C286 136, 298 154, 300 198 Z" fill="url(#kantaSingerA)" />
-                      <!-- Raised expressive arm -->
-                      <path d="M244 156 C224 144, 214 126, 218 106" stroke="url(#kantaSingerA)" stroke-width="9" stroke-linecap="round" />
-                      <!-- Arm holding mic up to sing -->
-                      <path d="M292 158 C306 148, 310 134, 302 122" stroke="url(#kantaSingerA)" stroke-width="8.5" stroke-linecap="round" />
-                      <!-- Handheld Microphone -->
-                      <g transform="translate(296, 114) rotate(-32)">
-                        <rect x="-2.2" y="2" width="4.4" height="15" rx="2.2" fill="#ffffff" fill-opacity="0.92" />
-                        <circle cx="0" cy="-1.5" r="5" fill="#7be3d0" stroke="#ffffff" stroke-width="1.4" />
-                      </g>
-                    </g>
-
-                    <!-- Singer 2 (Right — Harmony Partner singing along) -->
-                    <g class="scene-singer-b">
-                      <!-- Head -->
-                      <circle cx="412" cy="114" r="17" fill="url(#kantaSingerB)" />
-                      <!-- Torso -->
-                      <path d="M380 198 C382 156, 394 138, 412 138 C430 138, 442 156, 444 198 Z" fill="url(#kantaSingerB)" />
-                      <!-- Arm holding mic -->
-                      <path d="M388 158 C374 148, 370 134, 378 122" stroke="url(#kantaSingerB)" stroke-width="8.5" stroke-linecap="round" />
-                      <!-- Outer arm vibing -->
-                      <path d="M436 156 C454 144, 464 130, 462 112" stroke="url(#kantaSingerB)" stroke-width="8.5" stroke-linecap="round" />
-                      <!-- Handheld Microphone -->
-                      <g transform="translate(384, 115) rotate(32)">
-                        <rect x="-2.2" y="2" width="4.4" height="15" rx="2.2" fill="#ffffff" fill-opacity="0.92" />
-                        <circle cx="0" cy="-1.5" r="5" fill="#bba3ff" stroke="#ffffff" stroke-width="1.4" />
-                      </g>
-                    </g>
-
-                    <!-- Radiant Sound Waves Between Singers -->
-                    <g class="scene-waves" stroke-linecap="round">
-                      <path d="M324 106 C332 100, 348 100, 356 106" stroke="#7be3d0" stroke-width="2" stroke-opacity="0.7" />
-                      <path d="M318 96 C330 87, 350 87, 362 96" stroke="#ffffff" stroke-width="1.6" stroke-opacity="0.45" />
-                    </g>
-
-                    <!-- Floating Musical Notes & Sparkles -->
-                    <g class="scene-note n1" fill="#7be3d0">
-                      <path d="M332 98v-14l11-3v14" stroke="#7be3d0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" />
-                      <circle cx="329.5" cy="98.5" r="3" />
-                      <circle cx="340.5" cy="95.5" r="3" />
-                    </g>
-                    <g class="scene-note n2" fill="#f0b26a">
-                      <path d="M210 86v-12l7-2" stroke="#f0b26a" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" />
-                      <circle cx="207.5" cy="86.5" r="2.8" />
-                    </g>
-                    <g class="scene-note n3" fill="#bba3ff">
-                      <path d="M472 88v-12l8-2.5" stroke="#bba3ff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" />
-                      <circle cx="469.5" cy="88.5" r="2.8" />
-                    </g>
-                    <path class="scene-spark s1" d="M182 54l2.5 5.5 5.5 2.5-5.5 2.5-2.5 5.5-2.5-5.5-5.5-2.5 5.5-2.5z" fill="#d8fff7" />
-                    <path class="scene-spark s2" d="M502 48l2 4.5 4.5 2-4.5 2-2 4.5-2-4.5-4.5-2 4.5-2z" fill="#fde68a" />
-
-                    <!-- Curved Stage Rim -->
-                    <path d="M44 198 Q340 184 636 198" stroke="url(#kantaFloorLine)" stroke-width="2" stroke-linecap="round" />
-                  </svg>
-                </div>
-
-                <!-- Simplified, Broad Feature Highlights with Custom Animated SVGs -->
-                <div class="welcome-features">
-                  <div class="feature-card">
-                    <span class="feature-icon" aria-hidden="true">
-                      <svg class="custom-feat-svg" viewBox="0 0 32 32" fill="none">
-                        <circle class="feat-disc" cx="16" cy="16" r="10.5" stroke="#7be3d0" stroke-width="1.8" stroke-dasharray="14 6" />
-                        <circle cx="16" cy="16" r="4" fill="#d8fff7" fill-opacity="0.22" stroke="#d8fff7" stroke-width="1.5" />
-                        <circle cx="16" cy="16" r="1.4" fill="#7be3d0" />
-                      </svg>
+                <ol class="setup-checklist" aria-label="Setup steps overview">
+                  <li class="checklist-item">
+                    <span class="checklist-icon" aria-hidden="true">
+                      <svg lucideFolderOpen [size]="18"></svg>
                     </span>
-                    <strong>Sing any song</strong>
-                    <small>Turn your own music, synced lyrics, and MIDI tracks into a full karaoke library — offline.</small>
-                  </div>
+                    <div class="checklist-copy">
+                      <strong>Library folders</strong>
+                      <small>Pick where separated stems and standalone MIDI/KAR tracks are stored.</small>
+                    </div>
+                    <span class="checklist-step">Step 1</span>
+                  </li>
 
-                  <div class="feature-card">
-                    <span class="feature-icon is-lavender" aria-hidden="true">
-                      <svg class="custom-feat-svg" viewBox="0 0 32 32" fill="none">
-                        <rect class="feat-wave w1" x="7" y="13" width="3" height="6" rx="1.5" fill="#bba3ff" />
-                        <rect class="feat-wave w2" x="12.5" y="8" width="3" height="16" rx="1.5" fill="#ede7ff" />
-                        <rect class="feat-wave w3" x="18" y="11" width="3" height="10" rx="1.5" fill="#7be3d0" />
-                        <rect class="feat-wave w4" x="23.5" y="14" width="3" height="4" rx="1.5" fill="#bba3ff" />
-                      </svg>
+                  <li class="checklist-item">
+                    <span class="checklist-icon" aria-hidden="true">
+                      <svg lucideCpu [size]="18"></svg>
                     </span>
-                    <strong>Tuned to your voice</strong>
-                    <small>Smart key matching, live mic effects, and melody guides that adapt to how you sing.</small>
-                  </div>
+                    <div class="checklist-copy">
+                      <strong>Audio &amp; AI separation</strong>
+                      <small>Choose output quality, format, and local hardware acceleration.</small>
+                    </div>
+                    <span class="checklist-step">Step 2</span>
+                  </li>
 
-                  <div class="feature-card">
-                    <span class="feature-icon is-warm" aria-hidden="true">
-                      <svg class="custom-feat-svg" viewBox="0 0 32 32" fill="none">
-                        <circle cx="12.5" cy="12" r="3.4" stroke="#f0b26a" stroke-width="1.7" />
-                        <path d="M6.8 22.2c.6-3.2 2.8-5 5.7-5s5.1 1.8 5.7 5" stroke="#f0b26a" stroke-width="1.7" stroke-linecap="round" />
-                        <circle cx="21" cy="13.2" r="2.7" stroke="#fde68a" stroke-width="1.5" stroke-opacity="0.85" />
-                        <path d="M18.4 18.2c.8-.5 1.7-.7 2.6-.7 2.3 0 4 1.4 4.5 4.2" stroke="#fde68a" stroke-width="1.5" stroke-linecap="round" stroke-opacity="0.85" />
-                        <path class="feat-twinkle" d="M24 6l1 2.2 2.2 1-2.2 1-1 2.2-1-2.2-2.2-1 2.2-1z" fill="#fde68a" />
-                      </svg>
+                  <li class="checklist-item">
+                    <span class="checklist-icon" aria-hidden="true">
+                      <svg lucideUser [size]="18"></svg>
                     </span>
-                    <strong>Made for every night</strong>
-                    <small>Solo practice or group sessions with singer profiles, duets, and fair turn queues.</small>
-                  </div>
-                </div>
+                    <div class="checklist-copy">
+                      <strong>Singer profile <em class="optional-tag">Optional</em></strong>
+                      <small>Save your vocal range so Kanta can automatically match song keys.</small>
+                    </div>
+                    <span class="checklist-step">Step 3</span>
+                  </li>
+                </ol>
+
+                <p class="welcome-footnote">
+                  Takes about a minute · Runs 100% locally on this device
+                </p>
               </div>
             }
 

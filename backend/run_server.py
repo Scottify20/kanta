@@ -257,7 +257,8 @@ def main() -> None:
     if parent_pid.isdigit():
         _watch_parent(int(parent_pid))
 
-    _preimport_frozen_torch()
+    if os.environ.get("KANTA_PREIMPORT_TORCH") == "1":
+        _preimport_frozen_torch()
 
     import uvicorn
 

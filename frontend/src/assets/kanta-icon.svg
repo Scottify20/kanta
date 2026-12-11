@@ -1,0 +1,196 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+  <defs>
+    <!-- Royal purple glossy microphone ball grille -->
+    <radialGradient id="kanta-head-grad" cx="0.32" cy="0.28" r="0.78">
+      <stop offset="0%" stop-color="#7c36ad" />
+      <stop offset="52%" stop-color="#5d2389" />
+      <stop offset="100%" stop-color="#391463" />
+    </radialGradient>
+
+    <!-- Soft dome gloss highlight on upper cap of ball head -->
+    <radialGradient id="kanta-dome-gloss" cx="0.45" cy="0.35" r="0.65">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.44" />
+      <stop offset="60%" stop-color="#e9d5ff" stop-opacity="0.16" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Soft feathered cast shadows beneath cyan collar and equatorial band -->
+    <linearGradient id="kanta-collar-shadow" x1="0" y1="-64" x2="0" y2="24" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0a0624" stop-opacity="0.62" />
+      <stop offset="55%" stop-color="#0d082b" stop-opacity="0.28" />
+      <stop offset="100%" stop-color="#0d082b" stop-opacity="0" />
+    </linearGradient>
+    <linearGradient id="kanta-band-shadow" x1="0" y1="-215" x2="0" y2="-130" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1e073d" stop-opacity="0.56" />
+      <stop offset="55%" stop-color="#220944" stop-opacity="0.24" />
+      <stop offset="100%" stop-color="#220944" stop-opacity="0" />
+    </linearGradient>
+
+    <!-- Left lower-hemisphere subtle specular glow -->
+    <radialGradient id="kanta-lower-sheen" cx="0.35" cy="0.45" r="0.6">
+      <stop offset="0%" stop-color="#c084fc" stop-opacity="0.38" />
+      <stop offset="65%" stop-color="#9333ea" stop-opacity="0.12" />
+      <stop offset="100%" stop-color="#7c3aed" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Periwinkle-violet 3D equatorial ring band -->
+    <linearGradient id="kanta-eq-band" x1="-184" y1="-230" x2="184" y2="-230" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#8b7ad6" />
+      <stop offset="18%" stop-color="#cbc4f5" />
+      <stop offset="48%" stop-color="#8b74c9" />
+      <stop offset="100%" stop-color="#4e388d" />
+    </linearGradient>
+    <linearGradient id="kanta-eq-rim" x1="-180" y1="-270" x2="160" y2="-210" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#e0e7ff" stop-opacity="0.88" />
+      <stop offset="55%" stop-color="#c4b5fd" stop-opacity="0.35" />
+      <stop offset="100%" stop-color="#8b5cf6" stop-opacity="0.1" />
+    </linearGradient>
+
+    <!-- Vivid cyan -> electric sky-blue 3D collar ring -->
+    <linearGradient id="kanta-collar-grad" x1="-116" y1="-60" x2="116" y2="-60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0ea5e9" />
+      <stop offset="22%" stop-color="#bae6fd" />
+      <stop offset="36%" stop-color="#67e8f9" />
+      <stop offset="66%" stop-color="#0ea5e9" />
+      <stop offset="100%" stop-color="#1d4ed8" />
+    </linearGradient>
+
+    <!-- Deep navy-indigo tapered handle -->
+    <linearGradient id="kanta-handle-grad" x1="-102" y1="0" x2="102" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4b429f" />
+      <stop offset="18%" stop-color="#31297a" />
+      <stop offset="68%" stop-color="#241d61" />
+      <stop offset="100%" stop-color="#161144" />
+    </linearGradient>
+
+    <!-- Handle toggle switch glossy cyan upper / ocean-blue lower -->
+    <linearGradient id="kanta-switch-top" x1="-32" y1="100" x2="32" y2="176" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#67e8f9" />
+      <stop offset="55%" stop-color="#38bdf8" />
+      <stop offset="100%" stop-color="#0ea5e9" />
+    </linearGradient>
+    <linearGradient id="kanta-switch-bot" x1="-32" y1="158" x2="32" y2="230" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0284c7" />
+      <stop offset="100%" stop-color="#0369a1" />
+    </linearGradient>
+
+    <!-- Warm golden radial aura behind sparkles -->
+    <radialGradient id="kanta-spark-glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0%" stop-color="#fde047" stop-opacity="0.48" />
+      <stop offset="52%" stop-color="#facc15" stop-opacity="0.16" />
+      <stop offset="100%" stop-color="#facc15" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Rich golden-yellow rim & bright cream core for 4-point sparkles -->
+    <linearGradient id="kanta-spark-rim" x1="0" y1="-80" x2="0" y2="80" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fde047" />
+      <stop offset="100%" stop-color="#f59e0b" />
+    </linearGradient>
+    <linearGradient id="kanta-spark-core" x1="-40" y1="-55" x2="40" y2="55" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fefce8" />
+      <stop offset="55%" stop-color="#fef08a" />
+      <stop offset="100%" stop-color="#fde047" />
+    </linearGradient>
+
+    <!-- Reusable smooth-cusped 4-point sparkle symbol -->
+    <g id="kanta-sparkle">
+      <circle cx="0" cy="0" r="108" fill="url(#kanta-spark-glow)" />
+      <path
+        d="M 0 -76 C 9 -76 14 -24 22 -22 C 24 -14 76 -9 76 0 C 76 9 24 14 22 22 C 14 24 9 76 0 76 C -9 76 -14 24 -22 22 C -24 14 -76 9 -76 0 C -76 -9 -24 -14 -22 -22 C -14 -24 -9 -76 0 -76 Z"
+        fill="url(#kanta-spark-core)"
+        stroke="url(#kanta-spark-rim)"
+        stroke-width="10"
+        stroke-linejoin="round"
+      />
+    </g>
+
+    <clipPath id="kanta-ball-clip">
+      <circle cx="0" cy="-232" r="174" />
+    </clipPath>
+    <clipPath id="kanta-handle-clip">
+      <path d="M -98 -68 L -74 342 Q -70 398 0 398 Q 70 398 74 342 L 98 -68 Z" />
+    </clipPath>
+  </defs>
+
+  <!-- Handheld Karaoke Microphone (tilted 43deg: purple head top-right, indigo grip bottom-left) -->
+  <g transform="translate(498, 502) rotate(43)">
+    <!-- Tapered Deep Indigo Handle -->
+    <path
+      d="M -98 -68 L -74 342 Q -70 398 0 398 Q 70 398 74 342 L 98 -68 Z"
+      fill="url(#kanta-handle-grad)"
+    />
+
+    <!-- Soft feathered cast shadow beneath cyan collar onto handle neck -->
+    <g clip-path="url(#kanta-handle-clip)">
+      <path
+        d="M -116 -64 Q 0 -4 116 -64 L 116 24 Q 0 84 -116 24 Z"
+        fill="url(#kanta-collar-shadow)"
+      />
+    </g>
+
+    <!-- Recessed Dark Navy Toggle Switch Bezel -->
+    <rect x="-42" y="88" width="84" height="148" rx="42" fill="#15103d" />
+
+    <!-- Glossy Two-Tone Sky-Cyan Toggle Pill -->
+    <rect x="-32" y="98" width="64" height="128" rx="32" fill="url(#kanta-switch-bot)" />
+    <path
+      d="M -32 130 A 32 32 0 0 1 32 130 V 156 Q 0 172 -32 156 Z"
+      fill="url(#kanta-switch-top)"
+    />
+    <!-- Crisp inner sheen along top of cyan toggle switch -->
+    <path
+      d="M -18 118 C -10 107 10 107 18 118"
+      stroke="#ffffff"
+      stroke-opacity="0.65"
+      stroke-width="6"
+      stroke-linecap="round"
+    />
+
+    <!-- Royal Purple Ball Head -->
+    <circle cx="0" cy="-232" r="174" fill="url(#kanta-head-grad)" />
+
+    <!-- Glossy Highlights & Feathered Equatorial Cast Shadow Inside Ball Clip -->
+    <g clip-path="url(#kanta-ball-clip)">
+      <!-- Soft curved dome sheen centered gracefully along upper cap -->
+      <ellipse cx="-8" cy="-350" rx="112" ry="50" fill="url(#kanta-dome-gloss)" />
+      <!-- Subtle soft bounce highlight on lower-left quadrant -->
+      <ellipse cx="-106" cy="-168" rx="48" ry="38" transform="rotate(-18 -106 -168)" fill="url(#kanta-lower-sheen)" />
+      <!-- Soft feathered underside shadow cast by the equatorial band -->
+      <path
+        d="M -184 -248 Q 0 -174 184 -248 L 184 -172 Q 0 -98 -184 -172 Z"
+        fill="url(#kanta-band-shadow)"
+      />
+    </g>
+
+    <!-- 3D Curved Periwinkle-Violet Equatorial Ring Band -->
+    <path
+      d="M -178 -270 Q 0 -194 178 -270 C 190 -262 190 -240 178 -232 Q 0 -156 -178 -232 C -190 -240 -190 -262 -178 -270 Z"
+      fill="url(#kanta-eq-band)"
+    />
+    <path
+      d="M -176 -269 Q 0 -193 176 -269"
+      stroke="url(#kanta-eq-rim)"
+      stroke-width="4.5"
+      stroke-linecap="round"
+    />
+
+    <!-- 3D Curved Electric Sky-Blue Collar Ring Joining Head to Handle -->
+    <path
+      d="M -108 -102 Q 0 -42 108 -102 C 122 -94 122 -64 108 -56 Q 0 4 -108 -56 C -122 -64 -122 -94 -108 -102 Z"
+      fill="url(#kanta-collar-grad)"
+    />
+    <path
+      d="M -104 -100 Q 0 -41 104 -100"
+      stroke="#e0f2fe"
+      stroke-opacity="0.72"
+      stroke-width="4"
+      stroke-linecap="round"
+    />
+  </g>
+
+  <!-- Four Glowing Golden 4-Point Sparkles (upright in screen space) -->
+  <use href="#kanta-sparkle" transform="translate(316, 360) scale(0.96)" />
+  <use href="#kanta-sparkle" transform="translate(410, 246) scale(0.6)" />
+  <use href="#kanta-sparkle" transform="translate(632, 682) scale(0.96)" />
+  <use href="#kanta-sparkle" transform="translate(744, 578) scale(0.6)" />
+</svg>

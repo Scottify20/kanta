@@ -155,6 +155,15 @@ export interface OutputDirectoryStatus {
   free_bytes: number | null;
 }
 
+export interface BootstrapSettings {
+  ui?: UiDefaults;
+  ui_defaults?: UiDefaults;
+  developer_mode?: boolean;
+  artist_delimiters?: string[];
+  genre_delimiters?: string[];
+  protected_names?: string[];
+}
+
 export interface AppSettings {
   output_dir: string;
   output_dirs: string[];

@@ -1,31 +1,19 @@
 import { DOCUMENT, DestroyRef, Injectable, NgZone, inject, signal } from '@angular/core';
 
-const MIN_BOOT_VISIBLE_MS = 480;
+const MIN_BOOT_VISIBLE_MS = 300;
 const MAX_BOOT_WAIT_MS = 2800;
 const FADE_DURATION_MS = 380;
 
 const SPLASH_EMBLEM_MARKUP = `
   <div class="kanta-splash-inner">
     <div class="kanta-splash-emblem" aria-hidden="true">
-      <span class="kanta-splash-ring"></span>
-      <div class="kanta-splash-tile">
-        <svg width="48" height="48" viewBox="0 0 48 48" fill="none">
-          <defs>
-            <linearGradient id="kanta-preview-grad" x1="6" y1="6" x2="42" y2="42" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stop-color="#6fd3e3" />
-              <stop offset="52%" stop-color="#b6a8e6" />
-              <stop offset="100%" stop-color="#e59dc0" />
-            </linearGradient>
-          </defs>
-          <g class="kanta-splash-wave" fill="url(#kanta-preview-grad)">
-            <rect x="8" y="19" width="4.2" height="10" rx="2.1" />
-            <rect x="15" y="13" width="4.2" height="22" rx="2.1" />
-            <rect x="21.9" y="8" width="4.2" height="32" rx="2.1" />
-            <rect x="28.8" y="14" width="4.2" height="20" rx="2.1" />
-            <rect x="35.8" y="19" width="4.2" height="10" rx="2.1" />
-          </g>
-        </svg>
-      </div>
+      <img
+        class="kanta-splash-icon"
+        src="assets/kanta-icon.svg"
+        width="120"
+        height="120"
+        alt=""
+      />
     </div>
     <h1 class="kanta-splash-wordmark">Kanta</h1>
     <p class="kanta-splash-tagline">Your personal karaoke stage</p>

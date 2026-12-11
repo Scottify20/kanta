@@ -319,6 +319,10 @@ em {
   font-family: Inter, sans-serif;
 }
 
+:host-context([data-reduced-glass='true']) ::ng-deep .kanta-provider-drag.cdk-drag-preview {
+  background: rgba(20, 25, 34, 0.96);
+}
+
 .cdk-drag-placeholder {
   opacity: 0.26;
 }

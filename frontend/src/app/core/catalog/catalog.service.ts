@@ -169,7 +169,7 @@ export class CatalogService {
 
   constructor() {
     this.cacheHydration = this.hydrateFromCache();
-    this.settingsService.getSettings().subscribe({
+    this.settingsService.getBootstrapSettings().subscribe({
       next: (settings) => {
         this.settingsService.artistDelimiters.set(
           settings.artist_delimiters ?? DEFAULT_ARTIST_DELIMITER_LIST,

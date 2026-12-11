@@ -41,6 +41,10 @@
   }
 }
 
+:host-context([data-reduced-glass='true']) .frosted-card:not(.header-mode) {
+  background: rgba(20, 25, 34, 0.96);
+}
+
 .dialog-header {
   display: grid;
   gap: 0.55rem;

@@ -167,6 +167,17 @@
   }
 }
 
+:host-context([data-reduced-glass='true']) {
+  .key-shift-badge,
+  .lyrics-sync-pill {
+    background: rgba(20, 25, 34, 0.92);
+  }
+
+  .no-lyrics-status {
+    background: rgba(20, 25, 34, 0.9);
+  }
+}
+
 .syncing-title {
   display: inline-flex;
   align-items: center;

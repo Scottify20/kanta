@@ -692,12 +692,12 @@
             <div class="list-row">
               <div class="row-label-stack">
                 <span class="row-label">
-                  <label for="settings-reduced-glass">Reduced glass</label>
+                  <label for="settings-reduced-glass">Reduce blur</label>
                   <app-info-tip
-                    text="Disables backdrop blur effects and freezes the idle aurora animation to cut integrated GPU usage on older laptops or party setups."
+                    text="Disables live backdrop blur across panels, menus, and toolbars and raises surface opacity so text stays crisp on integrated or lower-end GPUs."
                   />
                 </span>
-                <small class="row-hint">Low-power graphics mode for smoother playback on integrated GPUs.</small>
+                <small class="row-hint">Replaces live glass blur with clean opaque-tinted surfaces for smoother performance.</small>
               </div>
               <input
                 id="settings-reduced-glass"
@@ -719,17 +719,7 @@
                         text="Choose whether WebView2 renders Kanta's interface on your integrated GPU (keeps dedicated VRAM free for AI stem separation) or your dedicated GPU (smoothest glass blur on 4K/high-refresh monitors). Takes effect after restarting Kanta."
                       />
                     </span>
-                    <small class="row-hint">
-                      {{
-                        uiGpuRestartRequired()
-                          ? 'Restart Kanta to apply your new UI graphics processor.'
-                          : uiGpuMode() === 'igpu'
-                            ? 'Using low-power integrated GPU to preserve dedicated VRAM.'
-                            : uiGpuMode() === 'dgpu'
-                              ? 'Using dedicated GPU for high-frame-rate blur & animations.'
-                              : 'Following Windows system graphics preference.'
-                      }}
-                    </small>
+                    <small class="row-hint">{{ uiGpuHint() }}</small>
                   </div>
 
                   <div class="row-controls">
@@ -737,8 +727,8 @@
                       @for (opt of uiGpuOptions; track opt.value) {
                         <button
                           type="button"
-                          [appTooltip]="opt.tip"
-                          [disabled]="savingUiGpu()"
+                          [appTooltip]="uiGpuOptionTooltip(opt)"
+                          [disabled]="savingUiGpu() || isUiGpuOptionDisabled(opt.value)"
                           [class.selected]="uiGpuMode() === opt.value"
                           (click)="setUiGpuMode(opt.value)"
                         >

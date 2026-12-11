@@ -62,12 +62,237 @@ struct UiGpuPrefFile {
   mode: String,
 }
 
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UiGpuHardwareInfo {
+  has_integrated_gpu: bool,
+  has_dedicated_gpu: bool,
+  can_switch_gpu: bool,
+  igpu_name: Option<String>,
+  dgpu_name: Option<String>,
+}
+
+static UI_GPU_HARDWARE: OnceLock<UiGpuHardwareInfo> = OnceLock::new();
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct UiGpuModeState {
   configured: String,
   active: String,
   restart_required: bool,
+  has_integrated_gpu: bool,
+  has_dedicated_gpu: bool,
+  can_switch_gpu: bool,
+  igpu_name: Option<String>,
+  dgpu_name: Option<String>,
+}
+
+#[cfg(windows)]
+fn adapter_description_string(desc: &windows::Win32::Graphics::Dxgi::DXGI_ADAPTER_DESC1) -> String {
+  let end = desc
+    .Description
+    .iter()
+    .position(|&c| c == 0)
+    .unwrap_or(desc.Description.len());
+  String::from_utf16_lossy(&desc.Description[..end]).trim().to_string()
+}
+
+#[cfg(windows)]
+fn looks_integrated_adapter(name: &str, dedicated_vram: usize) -> bool {
+  let low = name.to_ascii_lowercase();
+  const DISCRETE_KEYWORDS: [&str; 8] = [
+    "nvidia",
+    "geforce",
+    "rtx",
+    "gtx",
+    "quadro",
+    "radeon rx",
+    "radeon pro",
+    "arc b",
+  ];
+  if DISCRETE_KEYWORDS.iter().any(|kw| low.contains(kw)) || low.contains("arc a") {
+    return false;
+  }
+  const INTEGRATED_KEYWORDS: [&str; 17] = [
+    "intel(r) uhd",
+    "intel(r) iris",
+    "intel(r) hd",
+    "intel(r) graphics",
+    "intel(r) arc(tm) graphics",
+    "amd radeon(tm) graphics",
+    "radeon(tm) vega",
+    "radeon vega",
+    "radeon 610m",
+    "radeon 660m",
+    "radeon 680m",
+    "radeon 740m",
+    "radeon 760m",
+    "radeon 780m",
+    "radeon 880m",
+    "radeon 890m",
+    "adreno",
+  ];
+  if INTEGRATED_KEYWORDS.iter().any(|kw| low.contains(kw)) || low.contains("snapdragon") {
+    return dedicated_vram < 1024 * 1024 * 1024;
+  }
+  dedicated_vram < 1024 * 1024 * 1024
+}
+
+#[cfg(windows)]
+fn detect_ui_gpu_hardware() -> UiGpuHardwareInfo {
+  use windows::core::Interface;
+  use windows::Win32::Graphics::Dxgi::{
+    CreateDXGIFactory1, IDXGIFactory1, IDXGIFactory6, DXGI_ADAPTER_DESC1,
+    DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_ERROR_NOT_FOUND, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+    DXGI_GPU_PREFERENCE_MINIMUM_POWER,
+  };
+
+  let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {
+    return UiGpuHardwareInfo {
+      has_integrated_gpu: true,
+      has_dedicated_gpu: false,
+      can_switch_gpu: false,
+      igpu_name: None,
+      dgpu_name: None,
+    };
+  };
+
+  let mut adapters: Vec<((i32, u32), String, usize)> = Vec::new();
+  let mut idx = 0u32;
+  loop {
+    let adapter = match unsafe { factory.EnumAdapters1(idx) } {
+      Ok(a) => a,
+      Err(err) if err.code() == DXGI_ERROR_NOT_FOUND => break,
+      Err(_) => break,
+    };
+    idx += 1;
+
+    let Ok(desc) = (unsafe { adapter.GetDesc1() }) else {
+      continue;
+    };
+    let is_software = (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0 || desc.VendorId == 0x1414;
+    if is_software {
+      continue;
+    }
+
+    let luid = (desc.AdapterLuid.HighPart, desc.AdapterLuid.LowPart);
+    if adapters.iter().any(|(existing, _, _)| *existing == luid) {
+      continue;
+    }
+
+    let name = adapter_description_string(&desc);
+    adapters.push((luid, name, desc.DedicatedVideoMemory));
+  }
+
+  if adapters.len() >= 2 {
+    if let Ok(factory6) = factory.cast::<IDXGIFactory6>() {
+      let min_adapter = unsafe {
+        factory6.EnumAdapterByGpuPreference::<windows::Win32::Graphics::Dxgi::IDXGIAdapter1>(
+          0,
+          DXGI_GPU_PREFERENCE_MINIMUM_POWER,
+        )
+      };
+      let high_adapter = unsafe {
+        factory6.EnumAdapterByGpuPreference::<windows::Win32::Graphics::Dxgi::IDXGIAdapter1>(
+          0,
+          DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+        )
+      };
+      if let (Ok(min_a), Ok(high_a)) = (min_adapter, high_adapter) {
+        if let (Ok(min_desc), Ok(high_desc)) = (unsafe { min_a.GetDesc1() }, unsafe { high_a.GetDesc1() }) {
+          let min_sw = (min_desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0 || min_desc.VendorId == 0x1414;
+          let high_sw = (high_desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0 || high_desc.VendorId == 0x1414;
+          let min_luid = (min_desc.AdapterLuid.HighPart, min_desc.AdapterLuid.LowPart);
+          let high_luid = (high_desc.AdapterLuid.HighPart, high_desc.AdapterLuid.LowPart);
+          if !min_sw && !high_sw && min_luid != high_luid {
+            return UiGpuHardwareInfo {
+              has_integrated_gpu: true,
+              has_dedicated_gpu: true,
+              can_switch_gpu: true,
+              igpu_name: Some(adapter_description_string(&min_desc)),
+              dgpu_name: Some(adapter_description_string(&high_desc)),
+            };
+          }
+        }
+      }
+    }
+
+    let mut igpu_name = None;
+    let mut dgpu_name = None;
+    for (_, name, vram) in &adapters {
+      if looks_integrated_adapter(name, *vram) {
+        if igpu_name.is_none() {
+          igpu_name = Some(name.clone());
+        }
+      } else if dgpu_name.is_none() {
+        dgpu_name = Some(name.clone());
+      }
+    }
+    let has_igpu = igpu_name.is_some();
+    let has_dgpu = dgpu_name.is_some();
+    return UiGpuHardwareInfo {
+      has_integrated_gpu: has_igpu,
+      has_dedicated_gpu: has_dgpu,
+      can_switch_gpu: has_igpu && has_dgpu,
+      igpu_name,
+      dgpu_name,
+    };
+  }
+
+  if let Some((_, name, vram)) = adapters.into_iter().next() {
+    if looks_integrated_adapter(&name, vram) {
+      return UiGpuHardwareInfo {
+        has_integrated_gpu: true,
+        has_dedicated_gpu: false,
+        can_switch_gpu: false,
+        igpu_name: Some(name),
+        dgpu_name: None,
+      };
+    }
+    return UiGpuHardwareInfo {
+      has_integrated_gpu: false,
+      has_dedicated_gpu: true,
+      can_switch_gpu: false,
+      igpu_name: None,
+      dgpu_name: Some(name),
+    };
+  }
+
+  let _ = std::mem::size_of::<DXGI_ADAPTER_DESC1>();
+  UiGpuHardwareInfo {
+    has_integrated_gpu: true,
+    has_dedicated_gpu: false,
+    can_switch_gpu: false,
+    igpu_name: None,
+    dgpu_name: None,
+  }
+}
+
+#[cfg(not(windows))]
+fn detect_ui_gpu_hardware() -> UiGpuHardwareInfo {
+  UiGpuHardwareInfo {
+    has_integrated_gpu: true,
+    has_dedicated_gpu: false,
+    can_switch_gpu: false,
+    igpu_name: None,
+    dgpu_name: None,
+  }
+}
+
+fn ui_gpu_hardware_info() -> &'static UiGpuHardwareInfo {
+  UI_GPU_HARDWARE.get_or_init(detect_ui_gpu_hardware)
+}
+
+fn clamp_gpu_mode_to_hardware(mode: &str, hw: &UiGpuHardwareInfo) -> String {
+  match normalize_gpu_mode(mode) {
+    "dgpu" if !hw.has_dedicated_gpu => {
+      if hw.has_integrated_gpu { "igpu".into() } else { "auto".into() }
+    }
+    "igpu" if !hw.has_integrated_gpu => {
+      if hw.has_dedicated_gpu { "dgpu".into() } else { "auto".into() }
+    }
+    other => other.into(),
+  }
 }
 
 fn normalize_gpu_mode(raw: &str) -> &'static str {
@@ -96,16 +321,18 @@ fn ui_gpu_pref_path(app: &tauri::AppHandle) -> Option<PathBuf> {
 }
 
 fn read_configured_gpu_mode(app: &tauri::AppHandle) -> String {
+  let hw = ui_gpu_hardware_info();
+  let default_mode = if hw.has_integrated_gpu { "igpu" } else { "auto" };
   let Some(path) = ui_gpu_pref_path(app) else {
-    return "igpu".into();
+    return clamp_gpu_mode_to_hardware(default_mode, hw);
   };
   let Ok(raw) = std::fs::read_to_string(path) else {
-    return "igpu".into();
+    return clamp_gpu_mode_to_hardware(default_mode, hw);
   };
   let Ok(parsed) = serde_json::from_str::<UiGpuPrefFile>(&raw) else {
-    return "igpu".into();
+    return clamp_gpu_mode_to_hardware(default_mode, hw);
   };
-  normalize_gpu_mode(&parsed.mode).into()
+  clamp_gpu_mode_to_hardware(&parsed.mode, hw)
 }
 
 fn write_configured_gpu_mode(app: &tauri::AppHandle, mode: &str) -> Result<String, String> {
@@ -323,23 +550,42 @@ fn app_runtime_info(app: tauri::AppHandle) -> AppRuntimeInfo {
 
 #[tauri::command]
 fn get_ui_gpu_mode(app: tauri::AppHandle) -> UiGpuModeState {
+  let hw = ui_gpu_hardware_info();
   let configured = read_configured_gpu_mode(&app);
   let active = app.state::<ActiveUiGpuMode>().0.clone();
   UiGpuModeState {
     restart_required: configured != active,
     configured,
     active,
+    has_integrated_gpu: hw.has_integrated_gpu,
+    has_dedicated_gpu: hw.has_dedicated_gpu,
+    can_switch_gpu: hw.can_switch_gpu,
+    igpu_name: hw.igpu_name.clone(),
+    dgpu_name: hw.dgpu_name.clone(),
   }
 }
 
 #[tauri::command]
 fn set_ui_gpu_mode(app: tauri::AppHandle, mode: String) -> Result<UiGpuModeState, String> {
-  let configured = write_configured_gpu_mode(&app, &mode)?;
+  let hw = ui_gpu_hardware_info();
+  let normalized = normalize_gpu_mode(&mode);
+  if normalized == "dgpu" && !hw.has_dedicated_gpu {
+    return Err("No dedicated GPU detected on this device.".into());
+  }
+  if normalized == "igpu" && !hw.has_integrated_gpu {
+    return Err("No integrated GPU detected on this device.".into());
+  }
+  let configured = write_configured_gpu_mode(&app, normalized)?;
   let active = app.state::<ActiveUiGpuMode>().0.clone();
   Ok(UiGpuModeState {
     restart_required: configured != active,
     configured,
     active,
+    has_integrated_gpu: hw.has_integrated_gpu,
+    has_dedicated_gpu: hw.has_dedicated_gpu,
+    can_switch_gpu: hw.can_switch_gpu,
+    igpu_name: hw.igpu_name.clone(),
+    dgpu_name: hw.dgpu_name.clone(),
   })
 }
 
@@ -723,6 +969,16 @@ pub fn run() {
       mic_monitor_status,
     ])
     .setup(|app| {
+      if cfg!(debug_assertions) {
+        app.handle().plugin(
+          tauri_plugin_log::Builder::default()
+            .level(log::LevelFilter::Info)
+            .build(),
+        )?;
+      } else {
+        start_backend(app.handle());
+      }
+
       let active_gpu_mode = read_configured_gpu_mode(app.handle());
       app.manage(ActiveUiGpuMode(active_gpu_mode.clone()));
 
@@ -749,15 +1005,6 @@ pub fn run() {
         configure_webview_permissions(&main_win);
       }
 
-      if cfg!(debug_assertions) {
-        app.handle().plugin(
-          tauri_plugin_log::Builder::default()
-            .level(log::LevelFilter::Info)
-            .build(),
-        )?;
-      } else {
-        start_backend(app.handle());
-      }
       Ok(())
     })
     .build(tauri::generate_context!())

@@ -17,6 +17,10 @@
   }
 }
 
+[data-reduced-glass='true'] .kanta-tooltip-pane .kanta-tooltip {
+  background: rgba(20, 25, 34, 0.95);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .kanta-tooltip-pane .kanta-tooltip {
     animation: none !important;

@@ -118,6 +118,10 @@ import { InfoTip } from '../../../../shared/ui/info-tip/info-tip';
       }
     }
 
+    :host-context([data-reduced-glass='true']) .group-surface:not(.is-plain) {
+      background: rgba(20, 25, 34, 0.9);
+    }
+
     @media (max-width: 640px) {
       .group-surface:not(.is-flush):not(.is-plain) {
         padding: 1rem;

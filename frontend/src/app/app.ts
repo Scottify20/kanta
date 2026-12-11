@@ -271,7 +271,7 @@ export class App implements OnDestroy {
     // Hydrate backend preferences once Python finishes booting (skipped in the standalone /logs popup).
     if (!this.logsWindow) {
       this.settings
-        .getSettings()
+        .getBootstrapSettings()
         .pipe(
           retry({ count: 15, delay: 1500 }),
           catchError(() => {

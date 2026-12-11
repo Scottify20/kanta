@@ -4,19 +4,44 @@
   z-index: 0;
   overflow: hidden;
   contain: strict;
-  background: #12161d;
+  background: #090c17;
   pointer-events: none;
 }
 
 .ambient-layer {
   position: absolute;
   inset: 0;
-  display: block;
-  width: 100%;
-  height: 100%;
+  background:
+    radial-gradient(
+      64% 68% at 18% 18%,
+      rgba(56, 168, 255, 0.28) 0%,
+      rgba(68, 126, 240, 0.16) 28%,
+      rgba(58, 88, 198, 0.06) 56%,
+      rgba(30, 46, 116, 0.015) 78%,
+      transparent 100%
+    ),
+    radial-gradient(
+      62% 66% at 82% 80%,
+      rgba(236, 72, 153, 0.25) 0%,
+      rgba(190, 58, 182, 0.14) 28%,
+      rgba(128, 44, 162, 0.05) 56%,
+      rgba(68, 28, 108, 0.012) 78%,
+      transparent 100%
+    ),
+    radial-gradient(
+      56% 58% at 52% 36%,
+      rgba(116, 92, 236, 0.14) 0%,
+      rgba(78, 62, 180, 0.055) 42%,
+      transparent 80%
+    ),
+    radial-gradient(
+      48% 52% at 20% 86%,
+      rgba(36, 158, 204, 0.11) 0%,
+      rgba(24, 92, 142, 0.04) 44%,
+      transparent 82%
+    );
   opacity: 1;
-  transform: translateZ(0);
-  transition: opacity 640ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: opacity 540ms cubic-bezier(0.22, 1, 0.36, 1);
 
   &.is-hidden {
     opacity: 0;
@@ -43,8 +68,8 @@
   position: absolute;
   inset: 0;
   background:
-    radial-gradient(ellipse 85% 75% at 50% 42%, rgba(16, 20, 25, 0.24) 0%, rgba(12, 15, 19, 0.62) 100%),
-    linear-gradient(to bottom, rgba(12, 15, 19, 0.3) 0%, transparent 24%, transparent 68%, rgba(10, 13, 17, 0.56) 100%);
+    radial-gradient(ellipse 85% 75% at 50% 42%, rgba(9, 12, 22, 0.12) 0%, rgba(7, 10, 18, 0.5) 100%),
+    linear-gradient(to bottom, rgba(7, 10, 18, 0.22) 0%, transparent 24%, transparent 68%, rgba(6, 9, 16, 0.46) 100%);
 }
 
 /* Noise tile sizing, opacity, and blend mode are controlled by BACKDROP_NOISE_CONFIG in backdrop.ts */

@@ -31,5 +31,41 @@ Kanta is a local-first desktop karaoke and vocal practice app built with FastAPI
 
 ```bash
 cd backend
+python -m venv venv
+.\venv\Scripts\activate      # macOS/Linux: source venv/bin/activate
 pip install -r requirements.txt
 python run_server.py --reload
+```
+
+### Frontend & Tauri Desktop
+
+```bash
+cd frontend
+npm ci
+npm start                    # Browser dev UI (http://localhost:4200 -> http://127.0.0.1:8004)
+npm run dev:all              # Backend + Tauri desktop window together
+```
+
+## Production Builds
+
+```bash
+cd frontend
+npm run setup                # Auto-installs CUDA or CPU PyTorch in backend/venv
+npm run release              # Builds CPU NSIS .exe + CUDA portable .zip into /builds/ and cleans temp artifacts
+```
+
+Or build an individual target (`npm run release:cpu` / `npm run release:cuda`, or `npm run app:build` on macOS/Linux). See [docs/windows-build.md](./docs/windows-build.md) for prerequisites, sidecar bundling, and troubleshooting.
+
+## Checks & Tests
+
+```bash
+cd backend && python -m compileall app run_server.py scripts && python -m unittest discover -s tests
+cd frontend && npm run build && npm test
+cd frontend/src-tauri && cargo check
+```
+
+## Further Reading
+
+- [Documentation Index](./docs/README.md)
+- [Architecture Notes](./docs/architecture.md)
+- [Build & Packaging Guide](./docs/windows-build.md)

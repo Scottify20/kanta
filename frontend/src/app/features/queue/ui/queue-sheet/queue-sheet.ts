@@ -134,8 +134,8 @@ export class QueueSheet implements OnInit, AfterViewInit {
       this.hasBlockingInteraction() ||
       this.hasActiveModal(),
     getTabElement: () => this.edgeTabEl()?.nativeElement ?? null,
-    onApproachChange: (near) => this.approaching.set(near),
-    onTrigger: () => this.openFromEdge(),
+    onApproachChange: (near) => this.ngZone.run(() => this.approaching.set(near)),
+    onTrigger: () => this.ngZone.run(() => this.openFromEdge()),
   });
 
   readonly effectiveTab = computed<'karaoke' | 'processing'>(() => {
@@ -179,7 +179,7 @@ export class QueueSheet implements OnInit, AfterViewInit {
   readonly trackSelected = output<QueueItem>();
 
   constructor() {
-    this.edgeSensor.attach();
+    this.ngZone.runOutsideAngular(() => this.edgeSensor.attach());
 
     effect(() => {
       const kind = this.dragKind();

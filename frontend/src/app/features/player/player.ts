@@ -16,17 +16,22 @@ import {
 } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import {
+  LucideCheck,
   LucideLayoutGrid,
   LucideListMusic,
-  LucideMicVocal,
   LucideMusic,
+  LucidePanelLeft,
+  LucideQrCode,
+  LucideUsers,
   LucideX,
 } from '@lucide/angular';
 
 import { SearchBar } from '../../shared/ui/search-bar/search-bar';
 import { FullscreenService } from '../../core/shell/fullscreen.service';
 import { LayoutService } from '../../core/shell/layout.service';
+import { NavigationGuideService } from '../../core/shell/navigation-guide.service';
 import { CatalogService } from '../../core/catalog/catalog.service';
+import { PartyRemoteService } from '../../core/party/party-remote.service';
 import { PopupStateService } from '../../core/shell/popup-state.service';
 import { ShortcutsService } from '../../core/shell/shortcuts.service';
 import { isImageReady, markImageReady } from '../../shared/util/image-preload';
@@ -49,10 +54,13 @@ const EXIT_MORPH_MS = 460;
     LyricsStage,
     PlayerDock,
     PartyHeaderStrip,
+    LucideCheck,
     LucideLayoutGrid,
     LucideListMusic,
-    LucideMicVocal,
     LucideMusic,
+    LucidePanelLeft,
+    LucideQrCode,
+    LucideUsers,
     LucideX,
   ],
   templateUrl: './player.html',
@@ -66,6 +74,8 @@ export class Player implements OnDestroy {
 
   readonly controller = inject(PlayerControllerService);
   readonly layout = inject(LayoutService);
+  readonly navGuide = inject(NavigationGuideService);
+  readonly partyRemote = inject(PartyRemoteService);
   private readonly fullscreen = inject(FullscreenService);
   private readonly popupState = inject(PopupStateService);
   private readonly shortcuts = inject(ShortcutsService);

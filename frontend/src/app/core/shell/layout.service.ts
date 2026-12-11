@@ -64,7 +64,7 @@ export class LayoutService {
 
   /** Global UI zoom scale (0.80 – 2.00) applied to root html font-size (rem-based scaling). */
   readonly uiScale = signal<number>(readStoredUiScale());
-  /** Low-power graphics mode: disables backdrop-filter blurs and freezes the idle aurora animation. */
+  /** Reduce blur mode: disables backdrop-filter blurs and raises surface opacity for lower-end GPUs. */
   readonly reducedGlass = signal<boolean>(readStoredReducedGlass());
 
   readonly dropCompleted$ = new Subject<void>();

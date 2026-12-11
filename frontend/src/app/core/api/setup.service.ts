@@ -14,6 +14,7 @@ import {
   UiDefaults,
 } from './settings.service';
 import { ToastService } from '../shell/toast.service';
+import { NavigationGuideService } from '../shell/navigation-guide.service';
 
 const SETUP_DISMISSED_KEY = 'kanta.setup.dismissed';
 
@@ -108,6 +109,7 @@ export class SetupService {
   private readonly http = inject(HttpClient);
   private readonly settings = inject(SettingsService);
   private readonly toast = inject(ToastService);
+  private readonly navigationGuide = inject(NavigationGuideService);
 
   private timer: ReturnType<typeof setTimeout> | null = null;
   private installing = false;
@@ -209,6 +211,7 @@ export class SetupService {
     this.dismissed.set(false);
     this.minimized.set(false);
     this.stayOpen.set(true);
+    this.navigationGuide.reset();
     void this.refresh();
   }
 

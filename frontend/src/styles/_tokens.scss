@@ -70,6 +70,17 @@
   --shadow-popup: 0 22px 54px rgba(0, 0, 0, 0.46);
 }
 
+:root[data-reduced-glass='true'] {
+  --glass-blur: none;
+  --glass-blur-override: none;
+  --surface-glass: rgba(20, 25, 34, 0.9);
+  --surface-glass-strong: rgba(18, 22, 30, 0.95);
+  --liquid-glass-surface: rgba(24, 30, 40, 0.88);
+  --liquid-glass-surface-hover: rgba(34, 42, 56, 0.94);
+  --liquid-glass-menu: rgba(20, 25, 34, 0.95);
+  --liquid-glass-active: rgba(255, 255, 255, 0.19);
+}
+
 @media (max-width: 720px) {
   :root {
     --page-edge-x: 1.1rem;
@@ -95,8 +106,8 @@
 
 @mixin glass-surface($bg: var(--liquid-glass-menu)) {
   background: $bg;
-  backdrop-filter: var(--glass-blur);
-  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur-override, var(--glass-blur));
+  -webkit-backdrop-filter: var(--glass-blur-override, var(--glass-blur));
 }
 
 @mixin popup-enter {

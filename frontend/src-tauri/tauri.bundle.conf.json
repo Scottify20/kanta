@@ -3,8 +3,8 @@
     "targets": [
       "nsis"
     ],
-    "externalBin": [
-      "binaries/kanta-backend"
-    ]
+    "resources": {
+      "binaries/backend/": "backend/"
+    }
   }
 }

@@ -48,6 +48,13 @@ def import_torch_safe() -> Any:
 
             _torch_module = torch
             _torch_import_error = None
+            if getattr(sys, "frozen", False):
+                logger.info(
+                    "PyTorch ready: %s (CUDA build: %s, CUDA available: %s)",
+                    getattr(torch, "__version__", "unknown"),
+                    getattr(getattr(torch, "version", None), "cuda", None) or "none",
+                    bool(torch.cuda.is_available()),
+                )
         except Exception as exc:
             _torch_module = None
             _torch_import_error = f"{type(exc).__name__}: {exc}"

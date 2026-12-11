@@ -1,14 +1,17 @@
 import { DOCUMENT } from '@angular/common';
-import { Injectable, inject, signal } from '@angular/core';
+import { DestroyRef, Injectable, NgZone, inject, signal } from '@angular/core';
 
 const MIN_THUMB = 30;
 const TRACK_INSET = 8;
 const GUTTER_PROXIMITY_PX = 26;
 const IDLE_HIDE_MS = 680;
+const POINTER_THROTTLE_MS = 32;
 
 @Injectable({ providedIn: 'root' })
 export class OverlayScrollbarService {
   private readonly doc = inject(DOCUMENT);
+  private readonly ngZone = inject(NgZone, { optional: true });
+  private readonly destroyRef = inject(DestroyRef, { optional: true });
 
   readonly dragging = signal(false);
 
@@ -17,11 +20,13 @@ export class OverlayScrollbarService {
   private thumb: HTMLElement | null = null;
   private target: HTMLElement | null = null;
   private hideTimer: ReturnType<typeof setTimeout> | null = null;
-  private frame = 0;
+  private resizeFrame = 0;
   private dragPointerId: number | null = null;
   private dragStartY = 0;
   private dragStartScroll = 0;
   private thumbHovered = false;
+  private lastPointerCheckAt = 0;
+  private lastPointerNode: Node | null = null;
 
   constructor() {
     const win = this.doc.defaultView;
@@ -40,12 +45,30 @@ export class OverlayScrollbarService {
     this.layer.appendChild(this.thumb);
     this.doc.body.appendChild(this.layer);
 
-    this.doc.addEventListener('pointermove', (event) => this.onPointerMove(event), {
-      capture: true,
-      passive: true,
-    });
-    this.doc.addEventListener('scroll', (event) => this.onScroll(event), true);
-    win.addEventListener('resize', () => this.update());
+    const onDocPointerMove = (event: PointerEvent) => this.onPointerMove(event);
+    const onDocScroll = (event: Event) => this.onScroll(event);
+    const onWinResize = () => {
+      if (this.resizeFrame || !this.thumb?.classList.contains('visible')) return;
+      this.resizeFrame = win.requestAnimationFrame(() => {
+        this.resizeFrame = 0;
+        if (this.thumb?.classList.contains('visible')) this.update();
+      });
+    };
+
+    const bindListeners = () => {
+      this.doc.addEventListener('pointermove', onDocPointerMove, {
+        capture: true,
+        passive: true,
+      });
+      this.doc.addEventListener('scroll', onDocScroll, { capture: true, passive: true });
+      win.addEventListener('resize', onWinResize, { passive: true });
+    };
+
+    if (this.ngZone) {
+      this.ngZone.runOutsideAngular(bindListeners);
+    } else {
+      bindListeners();
+    }
 
     this.thumb.addEventListener('pointerdown', (event) => this.startDrag(event));
     this.thumb.addEventListener('pointermove', (event) => this.moveDrag(event));
@@ -64,6 +87,18 @@ export class OverlayScrollbarService {
         this.scheduleHide();
       }
     });
+
+    this.destroyRef?.onDestroy(() => {
+      this.cancelHide();
+      if (this.resizeFrame) {
+        win.cancelAnimationFrame(this.resizeFrame);
+        this.resizeFrame = 0;
+      }
+      this.doc.removeEventListener('pointermove', onDocPointerMove, true);
+      this.doc.removeEventListener('scroll', onDocScroll, true);
+      win.removeEventListener('resize', onWinResize);
+      this.layer?.remove();
+    });
   }
 
   isScrollbarInside(node: Element, selector: string): boolean {
@@ -74,6 +109,13 @@ export class OverlayScrollbarService {
     if (this.dragPointerId !== null || this.thumbHovered) return;
     const node = event.target as Node | null;
     if (!node || (this.layer && this.layer.contains(node))) return;
+
+    const now = performance.now();
+    if (node === this.lastPointerNode && now - this.lastPointerCheckAt < POINTER_THROTTLE_MS) {
+      return;
+    }
+    this.lastPointerNode = node;
+    this.lastPointerCheckAt = now;
 
     const scroller = this.findScrollable(node instanceof HTMLElement ? node : node.parentElement);
     if (!scroller) return;
@@ -170,16 +212,6 @@ export class OverlayScrollbarService {
     if (this.thumbHovered || this.dragPointerId !== null) {
       trackEl.classList.add('active');
     }
-
-    this.track();
-  }
-
-  private track(): void {
-    if (this.frame) return;
-    this.frame = requestAnimationFrame(() => {
-      this.frame = 0;
-      if (this.thumb?.classList.contains('visible')) this.update();
-    });
   }
 
   private hide(): void {
@@ -187,10 +219,6 @@ export class OverlayScrollbarService {
     if (this.dragPointerId === null) {
       this.thumb?.classList.remove('visible');
       this.trackEl?.classList.remove('active');
-    }
-    if (this.frame) {
-      cancelAnimationFrame(this.frame);
-      this.frame = 0;
     }
   }
 
@@ -213,10 +241,15 @@ export class OverlayScrollbarService {
     this.dragPointerId = event.pointerId;
     this.dragStartY = event.clientY;
     this.dragStartScroll = this.target.scrollTop;
-    this.dragging.set(true);
+    this.setDraggingState(true);
     this.thumb.classList.add('dragging');
     this.trackEl?.classList.add('active');
     this.thumb.setPointerCapture(event.pointerId);
+  }
+
+  private setDraggingState(next: boolean): void {
+    if (this.ngZone) this.ngZone.run(() => this.dragging.set(next));
+    else this.dragging.set(next);
   }
 
   private moveDrag(event: PointerEvent): void {
@@ -241,7 +274,7 @@ export class OverlayScrollbarService {
     const pointerId = this.dragPointerId;
     if (pointerId === null) return;
     this.dragPointerId = null;
-    this.dragging.set(false);
+    this.setDraggingState(false);
     this.thumb?.classList.remove('dragging');
     if (!this.thumbHovered) {
       this.trackEl?.classList.remove('active');

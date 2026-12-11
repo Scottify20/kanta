@@ -18,8 +18,8 @@
   padding: 1.5rem;
   box-sizing: border-box;
   background: rgba(10, 14, 20, 0.34);
-  backdrop-filter: blur(18px) saturate(140%);
-  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  backdrop-filter: var(--glass-blur-override, blur(18px) saturate(140%));
+  -webkit-backdrop-filter: var(--glass-blur-override, blur(18px) saturate(140%));
   animation: modal-fade-in 180ms ease-out both;
 }
 
@@ -88,16 +88,16 @@
       rgba(28, 34, 44, 0.28) 52%,
       transparent 100%
     );
-    backdrop-filter: blur(8px) saturate(145%);
-    -webkit-backdrop-filter: blur(8px) saturate(145%);
+    backdrop-filter: var(--glass-blur-override, blur(8px) saturate(145%));
+    -webkit-backdrop-filter: var(--glass-blur-override, blur(8px) saturate(145%));
     mask-image: linear-gradient(to bottom, #000 0%, #000 48%, transparent 100%);
     -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 48%, transparent 100%);
   }
 
   &::after {
     bottom: -0.45rem;
-    backdrop-filter: blur(22px) saturate(170%);
-    -webkit-backdrop-filter: blur(22px) saturate(170%);
+    backdrop-filter: var(--glass-blur-override, blur(22px) saturate(170%));
+    -webkit-backdrop-filter: var(--glass-blur-override, blur(22px) saturate(170%));
     mask-image: linear-gradient(to bottom, #000 0%, #000 62%, transparent 100%);
     -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 62%, transparent 100%);
   }
@@ -1293,16 +1293,16 @@
       rgba(28, 34, 44, 0.3) 52%,
       transparent 100%
     );
-    backdrop-filter: blur(8px) saturate(145%);
-    -webkit-backdrop-filter: blur(8px) saturate(145%);
+    backdrop-filter: var(--glass-blur-override, blur(8px) saturate(145%));
+    -webkit-backdrop-filter: var(--glass-blur-override, blur(8px) saturate(145%));
     mask-image: linear-gradient(to top, #000 0%, #000 48%, transparent 100%);
     -webkit-mask-image: linear-gradient(to top, #000 0%, #000 48%, transparent 100%);
   }
 
   &::after {
     top: -0.5rem;
-    backdrop-filter: blur(22px) saturate(170%);
-    -webkit-backdrop-filter: blur(22px) saturate(170%);
+    backdrop-filter: var(--glass-blur-override, blur(22px) saturate(170%));
+    -webkit-backdrop-filter: var(--glass-blur-override, blur(22px) saturate(170%));
     mask-image: linear-gradient(to top, #000 0%, #000 64%, transparent 100%);
     -webkit-mask-image: linear-gradient(to top, #000 0%, #000 64%, transparent 100%);
   }
@@ -1310,6 +1310,38 @@
   &.is-stuck::before,
   &.is-stuck::after {
     opacity: 1;
+  }
+}
+
+:host-context([data-reduced-glass='true']) {
+  .backdrop {
+    background: rgba(8, 11, 16, 0.64);
+  }
+
+  .dialog-shell {
+    background: rgba(20, 25, 34, 0.96);
+  }
+
+  .dialog-header::before {
+    background: linear-gradient(
+      to bottom,
+      rgba(20, 25, 34, 0.95) 0%,
+      rgba(20, 25, 34, 0.72) 56%,
+      transparent 100%
+    );
+    mask-image: none;
+    -webkit-mask-image: none;
+  }
+
+  .dialog-footer::before {
+    background: linear-gradient(
+      to top,
+      rgba(20, 25, 34, 0.95) 0%,
+      rgba(20, 25, 34, 0.74) 56%,
+      transparent 100%
+    );
+    mask-image: none;
+    -webkit-mask-image: none;
   }
 }
 

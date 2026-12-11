@@ -368,11 +368,18 @@
   text-align: center;
   animation: stage-empty-in 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
 
+  &.is-guide {
+    max-width: min(44rem, 100%);
+    width: 100%;
+    gap: 1.1rem;
+  }
+
   h1 {
     margin: 0.35rem 0 0;
     font-size: clamp(1.85rem, 2.8vw, 2.35rem);
     font-weight: 700;
     letter-spacing: -0.03em;
+    line-height: 1.15;
     color: #fff;
   }
 
@@ -384,14 +391,163 @@
   }
 }
 
-.empty-emblem {
-  @include glass.liquid-glass-pill(rgba(255, 255, 255, 0.1), blur(24px), 0 14px 36px rgba(0, 0, 0, 0.28));
+.guide-header {
+  display: grid;
+  justify-items: center;
+  gap: 0.25rem;
+
+  h1 {
+    margin: 0;
+    font-size: clamp(1.65rem, 2.5vw, 2.05rem);
+  }
+}
+
+.guide-eyebrow {
+  padding: 0.14rem 0.62rem;
+  border-radius: 99rem;
+  background: rgba(140, 196, 240, 0.16);
+  box-shadow: inset 0 1px 0 rgba(202, 228, 252, 0.26);
+  color: #e2f1ff;
+  font-size: 0.7rem;
+  font-weight: 680;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.nav-guide-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.7rem;
+  width: 100%;
+  text-align: left;
+}
+
+.guide-card {
+  @include glass.liquid-glass-panel(rgba(28, 34, 44, 0.56), 1.05rem, blur(18px) saturate(150%));
+  display: grid;
+  align-content: start;
+  gap: 0.35rem;
+  padding: 0.95rem 1.05rem;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color 160ms var(--ease-out),
+    transform 160ms var(--ease-spring-soft);
+
+  &:not(.is-static):hover,
+  &:not(.is-static):focus-visible {
+    background: rgba(40, 48, 62, 0.68);
+    transform: translateY(-1px);
+  }
+
+  &.is-static {
+    cursor: default;
+  }
+
+  strong {
+    color: rgba(255, 255, 255, 0.96);
+    font-size: 0.9rem;
+    font-weight: 650;
+  }
+
+  small {
+    color: rgba(255, 255, 255, 0.66);
+    font-size: 0.78rem;
+    line-height: 1.42;
+
+    kbd {
+      padding: 0.04rem 0.34rem;
+      border-radius: 0.32rem;
+      background: rgba(255, 255, 255, 0.11);
+      color: rgba(255, 255, 255, 0.9);
+      font-family: inherit;
+      font-size: 0.72rem;
+      font-weight: 650;
+    }
+  }
+}
+
+.guide-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.15rem;
+}
+
+.guide-icon {
   display: grid;
   place-items: center;
-  width: 4.6rem;
-  height: 4.6rem;
-  border-radius: 50%;
-  color: rgba(255, 255, 255, 0.92);
+  width: 1.95rem;
+  height: 1.95rem;
+  border-radius: 0.58rem;
+  background: rgba(140, 196, 240, 0.14);
+  box-shadow: inset 0 1px 0 rgba(202, 228, 252, 0.24);
+  color: #e2f1ff;
+}
+
+.guide-key,
+.guide-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.12rem 0.48rem;
+  border-radius: 0.42rem;
+  background: rgba(255, 255, 255, 0.09);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  color: rgba(255, 255, 255, 0.8);
+  font-family: inherit;
+  font-size: 0.7rem;
+  font-weight: 650;
+}
+
+.guide-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.85rem;
+  width: 100%;
+  margin-top: 0.15rem;
+}
+
+.guide-shortcuts {
+  color: rgba(255, 255, 255, 0.54);
+  font-size: 0.78rem;
+
+  kbd {
+    padding: 0.06rem 0.38rem;
+    border-radius: 0.34rem;
+    background: rgba(255, 255, 255, 0.09);
+    color: rgba(255, 255, 255, 0.82);
+    font-family: inherit;
+    font-size: 0.72rem;
+    font-weight: 620;
+  }
+}
+
+:host-context([data-reduced-glass='true']) .guide-card {
+  background: rgba(20, 25, 34, 0.94);
+
+  &:not(.is-static):hover,
+  &:not(.is-static):focus-visible {
+    background: rgba(28, 35, 48, 0.96);
+  }
+}
+
+.empty-emblem {
+  display: grid;
+  place-items: center;
+  width: 7.5rem;
+  height: 7.5rem;
+  filter: drop-shadow(0 16px 34px rgba(0, 0, 0, 0.45));
+}
+
+.empty-emblem-icon {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
 }
 
 .empty-actions {
@@ -500,6 +656,14 @@
 @media (max-width: 720px) {
   .topbar {
     gap: 0.6rem;
+  }
+
+  .nav-guide-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .guide-footer {
+    justify-content: center;
   }
 }
 

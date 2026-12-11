@@ -14,12 +14,13 @@ import {
   LucideCopy,
   LucideExternalLink,
   LucideInfo,
-  LucideMail,
   LucidePlay,
+  LucideRotateCcw,
   LucideShield,
 } from '@lucide/angular';
 
 import { Tooltip } from '../../../../shared/directives/tooltip.directive';
+import { SetupService } from '../../../../core/api/setup.service';
 import { SplashScreenService } from '../../../../core/shell/splash-screen.service';
 import { ToastService } from '../../../../core/shell/toast.service';
 
@@ -49,6 +50,9 @@ const OPEN_SOURCE_STACK: readonly { name: string; role: string }[] = [
   { name: 'Tauri', role: 'Desktop Shell' },
   { name: 'FastAPI', role: 'Local Audio Backend' },
   { name: 'Audio-Separator / Demucs', role: 'AI Stem Separation' },
+  { name: 'Signalsmith Stretch', role: 'Real-Time Pitch & Formant DSP' },
+  { name: '@braccato/core', role: 'Synced Lyrics Renderer' },
+  { name: 'SwiftF0', role: 'Vocal Pitch Tracking' },
   { name: 'SpessaSynth', role: 'MIDI / SF2 Synth' },
   { name: 'nnnoiseless (RNNoise)', role: '48 kHz Vocal Denoiser' },
   { name: 'Lucide', role: 'Iconography' },
@@ -81,8 +85,8 @@ function formatOsLabel(os: string): string {
     LucideCopy,
     LucideExternalLink,
     LucideInfo,
-    LucideMail,
     LucidePlay,
+    LucideRotateCcw,
     LucideShield,
   ],
   templateUrl: './about-panel.html',
@@ -94,6 +98,7 @@ export class AboutPanel implements OnInit {
 
   private readonly splash = inject(SplashScreenService);
   private readonly toast = inject(ToastService);
+  protected readonly setup = inject(SetupService);
 
   readonly links = APP_LINKS;
   readonly stack = OPEN_SOURCE_STACK;
@@ -133,6 +138,12 @@ export class AboutPanel implements OnInit {
     const os = formatOsLabel(info.os);
     return info.arch ? `${os} (${info.arch})` : os;
   });
+
+  readonly acceleratorDisplay = computed(() => this.acceleratorLabel().trim() || 'Local / Auto');
+
+  rerunSetup(): void {
+    this.setup.reopen();
+  }
 
   ngOnInit(): void {
     void this.loadRuntimeInfo();

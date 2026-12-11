@@ -770,6 +770,10 @@
   }
 }
 
+:host-context([data-reduced-glass='true']) .mini-lyrics {
+  background: rgba(18, 23, 31, 0.94);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .mini-lyrics-positioner,
   .mini-lyrics,

@@ -22,14 +22,18 @@ export class EdgeRevealDetector {
   private pendingTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingKind: 'fast' | 'dwell' | null = null;
   private active = false;
+  private vw = 0;
+  private vh = 0;
 
   constructor(private readonly options: EdgeRevealOptions) {}
 
   attach(): void {
     if (this.active || typeof document === 'undefined') return;
     this.active = true;
+    this.updateViewport();
     document.addEventListener('pointermove', this.onPointerMove, { passive: true });
     document.documentElement.addEventListener('mouseleave', this.onWindowLeave);
+    window.addEventListener('resize', this.updateViewport, { passive: true });
   }
 
   destroy(): void {
@@ -38,7 +42,13 @@ export class EdgeRevealDetector {
     this.reset();
     document.removeEventListener('pointermove', this.onPointerMove);
     document.documentElement.removeEventListener('mouseleave', this.onWindowLeave);
+    window.removeEventListener('resize', this.updateViewport);
   }
+
+  private readonly updateViewport = (): void => {
+    this.vw = window.innerWidth;
+    this.vh = window.innerHeight;
+  };
 
   reset(): void {
     this.clearTimer();
@@ -56,6 +66,21 @@ export class EdgeRevealDetector {
   private readonly onPointerMove = (event: PointerEvent): void => {
     if (event.pointerType === 'touch') return;
 
+    const vw = this.vw || window.innerWidth;
+    const vh = this.vh || window.innerHeight;
+    const wide = vw >= 2200;
+    const glowZone = wide ? 88 : 64;
+    const dist = this.options.edge === 'left' ? event.clientX : vw - event.clientX;
+    const inVerticalBand =
+      event.clientY >= vh * VERTICAL_BAND_START && event.clientY <= vh * VERTICAL_BAND_END;
+
+    // Fast geometric early exit: skip DOM queries & suppression checks away from the edge.
+    if (!this.approaching && (!inVerticalBand || dist > glowZone)) {
+      this.lastX = event.clientX;
+      this.lastY = event.clientY;
+      return;
+    }
+
     const now = performance.now();
     const prevX = this.lastX;
     const prevY = this.lastY;
@@ -71,17 +96,9 @@ export class EdgeRevealDetector {
       return;
     }
 
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    const wide = vw >= 2200;
     const slamZone = wide ? 10 : 7;
     const dwellZone = wide ? 24 : 18;
-    const glowZone = wide ? 88 : 64;
-
-    const dist = this.options.edge === 'left' ? event.clientX : vw - event.clientX;
-    const inVerticalBand =
-      event.clientY >= vh * VERTICAL_BAND_START && event.clientY <= vh * VERTICAL_BAND_END;
-    const overTab = this.isOverTab(event.clientX, event.clientY);
+    const overTab = dist <= glowZone * 1.4 && this.isOverTab(event.clientX, event.clientY);
 
     this.setApproaching((inVerticalBand && dist <= glowZone) || overTab);
 

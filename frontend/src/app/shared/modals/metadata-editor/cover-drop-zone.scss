@@ -109,8 +109,12 @@
   place-items: center;
   color: #fff;
   background: rgba(14, 17, 22, 0.62);
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: var(--glass-blur-override, blur(4px));
+  -webkit-backdrop-filter: var(--glass-blur-override, blur(4px));
+}
+
+:host-context([data-reduced-glass='true']) .media-loading {
+  background: rgba(16, 20, 28, 0.88);
 }
 
 .media-meta {
@@ -282,8 +286,8 @@
   padding: 0.12rem 0.42rem;
   border-radius: 99rem;
   background: rgba(18, 18, 18, 0.74);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: var(--glass-blur-override, blur(8px));
+  -webkit-backdrop-filter: var(--glass-blur-override, blur(8px));
   color: rgba(255, 255, 255, 0.92);
   font-size: 0.61rem;
   font-weight: 650;
@@ -296,8 +300,8 @@
   padding: 0.12rem 0.42rem;
   border-radius: 99rem;
   background: rgba(14, 17, 22, 0.78);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: var(--glass-blur-override, blur(8px));
+  -webkit-backdrop-filter: var(--glass-blur-override, blur(8px));
   color: rgba(255, 255, 255, 0.9);
   font-size: 0.61rem;
   font-weight: 600;
@@ -312,13 +316,24 @@
   justify-items: center;
   gap: 0.2rem;
   background: rgba(14, 17, 22, 0.62);
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: var(--glass-blur-override, blur(4px));
+  -webkit-backdrop-filter: var(--glass-blur-override, blur(4px));
   color: #fff;
   font-size: 0.72rem;
   font-weight: 650;
   opacity: 0;
   transition: opacity 140ms ease;
+}
+
+:host-context([data-reduced-glass='true']) {
+  .source-pill,
+  .res-pill {
+    background: rgba(16, 20, 28, 0.92);
+  }
+
+  .apply-overlay {
+    background: rgba(16, 20, 28, 0.86);
+  }
 }
 
 .result-meta {

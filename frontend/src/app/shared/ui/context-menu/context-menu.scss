@@ -19,8 +19,8 @@ app-context-menu {
     border: 0;
     border-radius: var(--radius-lg, 1.35rem);
     background: var(--context-menu-bg, var(--liquid-glass-menu, rgba(26, 31, 39, 0.66)));
-    backdrop-filter: blur(32px) saturate(180%);
-    -webkit-backdrop-filter: blur(32px) saturate(180%);
+    backdrop-filter: var(--glass-blur-override, blur(32px) saturate(180%));
+    -webkit-backdrop-filter: var(--glass-blur-override, blur(32px) saturate(180%));
     box-shadow:
       var(--liquid-glass-sheen, inset 0 1px 0 rgba(255, 255, 255, 0.26), inset 0 -1px 0 rgba(255, 255, 255, 0.06)),
       var(--liquid-glass-shadow, 0 22px 54px rgba(0, 0, 0, 0.46));

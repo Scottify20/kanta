@@ -3,6 +3,7 @@ import {
   Component,
   DestroyRef,
   ElementRef,
+  NgZone,
   computed,
   inject,
   signal,
@@ -39,6 +40,7 @@ export class Sidebar {
   readonly layout = inject(LayoutService);
   protected readonly libraryTools = inject(CatalogToolsService);
   private readonly scrollbar = inject(OverlayScrollbarService);
+  private readonly ngZone = inject(NgZone);
   private readonly destroyRef = inject(DestroyRef);
   private readonly edgeTabEl = viewChild<ElementRef<HTMLElement>>('edgeTab');
 
@@ -63,12 +65,12 @@ export class Sidebar {
         '.kanta-popup-pane .popup-content:not(.leaving), .cdk-overlay-pane [role="dialog"]',
       ),
     getTabElement: () => this.edgeTabEl()?.nativeElement ?? null,
-    onApproachChange: (near) => this.approaching.set(near),
-    onTrigger: () => this.openFromEdge(),
+    onApproachChange: (near) => this.ngZone.run(() => this.approaching.set(near)),
+    onTrigger: () => this.ngZone.run(() => this.openFromEdge()),
   });
 
   constructor() {
-    this.edgeSensor.attach();
+    this.ngZone.runOutsideAngular(() => this.edgeSensor.attach());
     this.libraryTools.syncActiveTasks();
     this.destroyRef.onDestroy(() => {
       this.edgeSensor.destroy();

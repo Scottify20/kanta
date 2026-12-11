@@ -502,3 +502,27 @@
     transition: none;
   }
 }
+
+:host-context([data-reduced-glass='true']) {
+  .tabs,
+  .pill-group,
+  .control-pill,
+  .layout-toggle {
+    background: rgba(24, 30, 40, 0.86);
+  }
+
+  .pill-group:hover,
+  .control-pill:hover {
+    background: rgba(34, 42, 56, 0.94);
+  }
+
+  .pill-group .control-pill,
+  .pill-group .control-pill:hover,
+  .pill-group .control-pill[aria-expanded='true'] {
+    background: transparent;
+  }
+
+  .pill-group.is-active {
+    background: rgba(44, 54, 70, 0.92);
+  }
+}

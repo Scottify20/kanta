@@ -102,8 +102,8 @@
   place-items: center;
   border-radius: 1.15rem;
   background: rgba(14, 18, 26, 0.68);
-  backdrop-filter: blur(12px) saturate(160%);
-  -webkit-backdrop-filter: blur(12px) saturate(160%);
+  backdrop-filter: var(--glass-blur-override, blur(12px) saturate(160%));
+  -webkit-backdrop-filter: var(--glass-blur-override, blur(12px) saturate(160%));
   border: 1.5px dashed rgba(255, 255, 255, 0.28);
   pointer-events: none;
   transition: border-color 160ms ease, background-color 160ms ease;
@@ -111,6 +111,14 @@
   &.is-active {
     border-color: rgba(123, 227, 208, 0.72);
     background: rgba(18, 28, 34, 0.76);
+  }
+}
+
+:host-context([data-reduced-glass='true']) .processing-drop-overlay {
+  background: rgba(20, 25, 34, 0.94);
+
+  &.is-active {
+    background: rgba(20, 30, 38, 0.96);
   }
 }
 

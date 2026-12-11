@@ -139,6 +139,11 @@ interface UiGpuModeState {
   configured: UiGpuMode;
   active: UiGpuMode;
   restartRequired: boolean;
+  hasIntegratedGpu?: boolean;
+  hasDedicatedGpu?: boolean;
+  canSwitchGpu?: boolean;
+  igpuName?: string | null;
+  dgpuName?: string | null;
 }
 
 interface SettingsTabDef {
@@ -279,6 +284,40 @@ export class Settings {
   readonly uiGpuMode = signal<UiGpuMode>('igpu');
   readonly uiGpuRestartRequired = signal(false);
   readonly savingUiGpu = signal(false);
+  readonly uiGpuHasIntegrated = signal(true);
+  readonly uiGpuHasDedicated = signal(true);
+  readonly uiGpuCanSwitch = signal(true);
+  readonly uiGpuIgpuName = signal<string | null>(null);
+  readonly uiGpuDgpuName = signal<string | null>(null);
+
+  readonly uiGpuHint = computed(() => {
+    if (this.uiGpuRestartRequired()) {
+      return 'Restart Kanta to apply your new UI graphics processor.';
+    }
+    const hasIgpu = this.uiGpuHasIntegrated();
+    const hasDgpu = this.uiGpuHasDedicated();
+    if (hasIgpu && !hasDgpu) {
+      const name = this.uiGpuIgpuName();
+      return name
+        ? `Only integrated graphics detected (${name}) — dedicated GPU switching is unavailable.`
+        : 'Only integrated graphics detected — dedicated GPU switching is unavailable.';
+    }
+    if (!hasIgpu && hasDgpu) {
+      const name = this.uiGpuDgpuName();
+      return name
+        ? `Only dedicated graphics detected (${name}) — integrated GPU switching is unavailable.`
+        : 'Only dedicated graphics detected — integrated GPU switching is unavailable.';
+    }
+    const adapters = [this.uiGpuIgpuName(), this.uiGpuDgpuName()].filter(Boolean).join(' · ');
+    const mode = this.uiGpuMode();
+    const base =
+      mode === 'igpu'
+        ? 'Using low-power integrated GPU to preserve dedicated VRAM.'
+        : mode === 'dgpu'
+          ? 'Using dedicated GPU for high-frame-rate blur & animations.'
+          : 'Following Windows system graphics preference.';
+    return adapters ? `${base} (${adapters})` : base;
+  });
 
   readonly tabs = SETTINGS_TABS;
   readonly activeTab = signal<SettingsTabId>(rememberedSettingsTab);
@@ -743,27 +782,68 @@ export class Settings {
     this.libraryTools.syncActiveTasks();
   }
 
+  private applyUiGpuState(state: UiGpuModeState): void {
+    this.uiGpuMode.set(state.configured);
+    this.uiGpuRestartRequired.set(state.restartRequired);
+    if (typeof state.hasIntegratedGpu === 'boolean') {
+      this.uiGpuHasIntegrated.set(state.hasIntegratedGpu);
+    }
+    if (typeof state.hasDedicatedGpu === 'boolean') {
+      this.uiGpuHasDedicated.set(state.hasDedicatedGpu);
+    }
+    if (typeof state.canSwitchGpu === 'boolean') {
+      this.uiGpuCanSwitch.set(state.canSwitchGpu);
+    }
+    if (state.igpuName !== undefined) {
+      this.uiGpuIgpuName.set(state.igpuName ?? null);
+    }
+    if (state.dgpuName !== undefined) {
+      this.uiGpuDgpuName.set(state.dgpuName ?? null);
+    }
+  }
+
   private async loadUiGpuMode(): Promise<void> {
     try {
       const { invoke } = await import('@tauri-apps/api/core');
       const state = await invoke<UiGpuModeState>('get_ui_gpu_mode');
       if (state) {
-        this.uiGpuMode.set(state.configured);
-        this.uiGpuRestartRequired.set(state.restartRequired);
+        this.applyUiGpuState(state);
       }
     } catch {
       // Ignore outside Tauri runtime.
     }
   }
 
+  isUiGpuOptionDisabled(mode: UiGpuMode): boolean {
+    if (mode === 'dgpu') return !this.uiGpuHasDedicated();
+    if (mode === 'igpu') return !this.uiGpuHasIntegrated();
+    return false;
+  }
+
+  uiGpuOptionTooltip(opt: { value: UiGpuMode; label: string; tip: string }): string {
+    if (opt.value === 'dgpu' && !this.uiGpuHasDedicated()) {
+      return 'Unavailable — no dedicated GPU was detected on this device.';
+    }
+    if (opt.value === 'igpu' && !this.uiGpuHasIntegrated()) {
+      return 'Unavailable — no integrated GPU was detected on this device.';
+    }
+    return opt.tip;
+  }
+
   async setUiGpuMode(mode: UiGpuMode): Promise<void> {
-    if (!this.isTauriDesktop || this.savingUiGpu() || this.uiGpuMode() === mode) return;
+    if (
+      !this.isTauriDesktop ||
+      this.savingUiGpu() ||
+      this.uiGpuMode() === mode ||
+      this.isUiGpuOptionDisabled(mode)
+    ) {
+      return;
+    }
     this.savingUiGpu.set(true);
     try {
       const { invoke } = await import('@tauri-apps/api/core');
       const state = await invoke<UiGpuModeState>('set_ui_gpu_mode', { mode });
-      this.uiGpuMode.set(state.configured);
-      this.uiGpuRestartRequired.set(state.restartRequired);
+      this.applyUiGpuState(state);
     } catch {
       this.toast.error('Could not save UI graphics preference.');
     } finally {

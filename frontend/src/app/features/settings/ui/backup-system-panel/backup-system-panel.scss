@@ -26,6 +26,10 @@
   }
 }
 
+:host-context([data-reduced-glass='true']) .glass-card {
+  background: rgba(20, 25, 34, 0.9);
+}
+
 .card-head {
   display: flex;
   align-items: center;

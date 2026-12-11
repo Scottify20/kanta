@@ -20,6 +20,7 @@ import {
   LucidePlay,
   LucideSkipBack,
   LucideSkipForward,
+  LucideX,
 } from '@lucide/angular';
 
 import { PlaylistPicker } from '../../../../shared/ui/playlist-picker/playlist-picker';
@@ -31,6 +32,7 @@ import { Tooltip } from '../../../../shared/directives/tooltip.directive';
 import { AudioPlayerService } from '../../../../core/audio/audio-player.service';
 import { PlaylistsService } from '../../../../core/api/playlists.service';
 import { songAlbum, songArtist, songTitle } from '../../../../core/api/songs.service';
+import { NavigationGuideService } from '../../../../core/shell/navigation-guide.service';
 import { PlayerControllerService } from '../../data-access/player-controller.service';
 import { KeyAdjustmentControl } from '../key-adjustment-control/key-adjustment-control';
 import { LyricsSizeControl } from '../lyrics-size-control/lyrics-size-control';
@@ -60,6 +62,7 @@ import { TempoAdjustmentControl } from '../tempo-adjustment-control/tempo-adjust
     LucideMusic,
     LucidePause,
     LucidePlay,
+    LucideX,
   ],
   templateUrl: './player-dock.html',
   styleUrl: './player-dock.scss',
@@ -68,6 +71,7 @@ export class PlayerDock {
   readonly controller = inject(PlayerControllerService);
   readonly audioPlayer = inject(AudioPlayerService);
   readonly playlistsService = inject(PlaylistsService);
+  readonly navGuide = inject(NavigationGuideService);
   protected readonly hoverGroups = inject(PopupHoverGroupService);
 
   private readonly dockPopupGroup = viewChild<ElementRef<HTMLElement>>('dockPopupGroup');
@@ -96,6 +100,13 @@ export class PlayerDock {
       !(this.controller.selectedManifest() && this.controller.lyricsService.lyrics()?.length) ||
       (this.isMidiMode() && !!this.controller.selectedManifest()?.midi_lyrics_url),
   );
+  readonly showFullscreenHint = computed(
+    () =>
+      !this.fullscreen() &&
+      !this.collapsed() &&
+      !this.announcing() &&
+      !this.navGuide.fullscreenHintDismissed(),
+  );
 
   private resumeAfterSeek = false;
   private seekPointerId: number | null = null;
@@ -106,6 +117,20 @@ export class PlayerDock {
       if (!el) return;
       onCleanup(this.hoverGroups.registerContainer('dock-actions', el));
     });
+
+    effect(() => {
+      if (this.fullscreen()) this.navGuide.dismissFullscreenHint();
+    });
+  }
+
+  enterFullscreenFromHint(): void {
+    this.navGuide.dismissFullscreenHint();
+    this.toggleFullscreen.emit();
+  }
+
+  dismissFullscreenHint(event: Event): void {
+    event.stopPropagation();
+    this.navGuide.dismissFullscreenHint();
   }
 
   togglePlaybackMode(): void {

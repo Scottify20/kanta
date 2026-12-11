@@ -6,11 +6,11 @@ Cross-compiling the Python sidecar is not supported—build on the target OS.
 
 ## Desktop & Packaging Architecture
 
-- **`frontend/src-tauri/src/lib.rs`** — Spawns the `kanta-backend` sidecar in release builds, passes `KANTA_PARENT_PID` and `KANTA_DESKTOP_PORT_DISCOVERY=1`, discovers the bound loopback port, and terminates the sidecar on exit.
-- **`frontend/src-tauri/tauri.bundle*.conf.json`** — Platform bundle configs (`tauri.bundle.conf.json`, `tauri.bundle.linux.conf.json`, `tauri.bundle.macos.conf.json`) keep `bundle.externalBin` and installer settings separate so `tauri dev` works without a prebuilt sidecar.
+- **`frontend/src-tauri/src/lib.rs`** — Spawns the `kanta-backend` sidecar (`resource_dir()/backend/kanta-backend.exe` on Windows or `externalBin` on macOS/Linux) before creating the main window so backend boot overlaps WebView2 initialization, passes `KANTA_PARENT_PID` and `KANTA_DESKTOP_PORT_DISCOVERY=1`, discovers the bound loopback port, and terminates the sidecar on exit.
+- **`frontend/src-tauri/tauri.bundle*.conf.json`** — Platform bundle configs (`tauri.bundle.conf.json`, `tauri.bundle.linux.conf.json`, `tauri.bundle.macos.conf.json`) keep `bundle.resources` / `bundle.externalBin` and installer settings separate so `tauri dev` works without a prebuilt sidecar. On Windows, `tauri.bundle.conf.json` bundles the PyInstaller `onedir` output via `bundle.resources` (`binaries/backend/` → `backend/`).
 - **`frontend/src-tauri/capabilities/default.json`** — Grants sidecar execution, native file/folder dialogs, and window fullscreen permissions. Desktop fullscreen uses the Tauri window API (WebView2/WKWebView DOM fullscreen is unreliable) with a DOM fallback in browsers.
-- **`backend/run_server.py` & `backend/kanta-backend.spec`** — Frozen backend entrypoint and PyInstaller spec. On Windows frozen builds, `run_server.py` registers `torch/lib`, `onnxruntime/capi`, and PEP 420 `nvidia/*` DLL directories before importing PyTorch, pre-imports PyTorch on the main thread, watches `KANTA_PARENT_PID`, and redirects missing stdout/stderr streams to `<data dir>/logs/backend.log`. Also bundles the compiled Party Remote mobile web app (`frontend/dist/remote/browser` → `remote_web/`).
-- **`frontend/src/main.ts`** — In Tauri mode, polls `backend_port` and `GET /health` before bootstrapping Angular.
+- **`backend/run_server.py` & `backend/kanta-backend.spec`** — Frozen backend entrypoint and PyInstaller spec. On Windows frozen builds, `run_server.py` registers `torch/lib`, `onnxruntime/capi`, and PEP 420 `nvidia/*` DLL directories before Uvicorn starts, while `warm_up_devices()` initializes PyTorch in the background (pass `KANTA_PREIMPORT_TORCH=1` to pre-import synchronously), watches `KANTA_PARENT_PID`, and redirects missing stdout/stderr streams to `<data dir>/logs/backend.log`. Also bundles the compiled Party Remote mobile web app (`frontend/dist/remote/browser` → `remote_web/`).
+- **`frontend/src/main.ts`** — In Tauri mode, polls `backend_port` and `GET /health` with adaptive backoff before bootstrapping Angular, and `App` hydrates UI settings from lightweight `GET /api/settings/bootstrap`.
 - **`backend/app/services/core/paths.py` & `backend/requirements.txt`** — Cross-platform data directory resolution, FFmpeg lookup, Windows-safe filenames, and per-OS ONNX Runtime markers.
 
 ## Prerequisites
@@ -98,7 +98,7 @@ cd frontend
 npm run app:build
 ~~~
 
-Builds the Angular desktop + Party Remote bundles, compiles the PyInstaller sidecar into `frontend/src-tauri/binaries/`, creates an NSIS installer under `frontend/src-tauri/target/release/bundle/nsis/`, and copies the `.exe` to `/builds/`.
+Builds the Angular desktop + Party Remote bundles, compiles the PyInstaller `onedir` backend into `frontend/src-tauri/binaries/backend/`, creates an NSIS installer under `frontend/src-tauri/target/release/bundle/nsis/`, and copies the `.exe` to `/builds/`.
 
 ### Windows — Portable CUDA Build (NVIDIA GPU)
 
@@ -134,11 +134,12 @@ On Linux/macOS with CUDA, `npm run app:build:cuda` builds the CUDA sidecar and n
 
 ## Runtime & Release Notes
 
-- **Sidecar startup size:** One-file PyInstaller builds unpack into a temp folder on every launch. One-folder builds (`app:build:cuda:zip` or `bundle.resources`) avoid unpack overhead for large GPU runtimes.
-- **GPU backends:** CUDA (NVIDIA), DirectML (DX12 GPUs on Windows), MPS (Apple Silicon), Vulkan (Linux), and CPU fallback. On Windows desktop builds, **Settings → Backup & System** also lets you pin the WebView2 UI renderer to Integrated or Dedicated GPU to keep dedicated VRAM free for stem separation.
+- **Sidecar startup size:** One-file PyInstaller builds unpack into a temp folder on every launch. Both the Windows NSIS installer (`bundle.resources` → `backend/`) and portable CUDA builds (`app:build:cuda:zip`) use `onedir` layouts to avoid per-launch unpack overhead.
+- **GPU backends:** CUDA (NVIDIA), DirectML (DX12 GPUs on Windows), MPS (Apple Silicon), Vulkan (Linux), and CPU fallback. On Windows desktop builds, **Settings → Lyrics & Display** detects hardware adapters via DXGI so multi-GPU systems can pin the WebView2 UI renderer to Integrated or Dedicated GPU while single-GPU (iGPU-only) devices lock unavailable switching options automatically.
+- **App icons:** Tauri bundle icons (`frontend/src-tauri/icons/*`) and `frontend/public/favicon.ico` are generated from `kanta-icon.svg` via `npx tauri icon`.
 - **Code signing & identifier:** Bundle identifier is `com.scottify20.kanta` (`frontend/src-tauri/tauri.conf.json`). Unsigned Windows installers trigger SmartScreen; configure `bundle.windows.signCommand` or a signing certificate for public releases.
 - **Paths & drives:** The API exchanges `/`-separated relative URLs; absolute paths appear only in settings and the folder picker (which enumerates Windows drive letters via `/api/fs/devices` and `/api/fs/browse`).
-- **Developer mode & logs:** Enabling **Settings → Backup & System → Developer Mode** adds an **Open log window** action for live backend/client logs. Rotating file logs are written to `<data dir>/logs/kanta.log`.
+- **Developer mode & logs:** Enabling **Settings → Backup & System → Developer Mode** adds an **Open developer logs** action to the context menu for live backend/client logs. Rotating file logs are written to `<data dir>/logs/kanta.log`. The Setup Wizard can be rerun anytime from **Settings → About**.
 - **Auto-updates:** Not currently configured (`tauri-plugin-updater` can be added once signed release manifests are hosted).
 
 ## Quick Commands (`frontend/`)
@@ -153,7 +154,7 @@ In VS Code, these actions are also exposed under **Terminal → Run Task**.
 | `npm run dev` | Starts Tauri desktop dev build |
 | `npm run dev:all` | Runs FastAPI backend and `tauri dev` together |
 | `npm run dev:backend` | Runs FastAPI backend only on `127.0.0.1:8004` |
-| `npm run backend:build` | Builds PyInstaller sidecar into `src-tauri/binaries/` |
+| `npm run backend:build` | Builds PyInstaller CPU/DirectML backend (`onedir` on Windows, `onefile` sidecar on macOS/Linux) |
 | `npm run backend:build:cuda` | Builds CUDA PyInstaller sidecar (fails if venv lacks CUDA) |
 | `npm run app:build` | Builds sidecar + OS installer and exports `.exe` / package to `/builds/` |
 | `npm run app:build:cuda` | Builds CUDA sidecar and native bundle (non-Windows) and exports to `/builds/` |

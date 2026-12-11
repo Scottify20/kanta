@@ -9,8 +9,8 @@
 //   backend               Run FastAPI server standalone with formatted console logs.
 //   web                   Run backend + Angular dev server (localhost:4200) concurrently with clean log prefixes.
 //   dev                   Run backend + `tauri dev` desktop app concurrently with clean shutdown.
-//   sidecar [--cuda[=...]] [--onedir] [--bundle-ffmpeg]
-//                         PyInstaller build for this OS (onedir for CUDA; onefile for CPU/DirectML).
+//   sidecar [--cuda[=...]] [--onedir] [--onefile] [--bundle-ffmpeg]
+//                         PyInstaller build for this OS (onedir on Windows & Linux CUDA; onefile on macOS/Linux CPU).
 //   bundle [--cuda[=...]] [--skip-sidecar] [--bundle-ffmpeg] [--no-export]
 //                         Pre-validates frontend, compiles sidecar, builds Tauri installer, and copies output to /builds.
 //   portable [--cuda[=...] | --cpu] [--skip-sidecar] [--bundle-ffmpeg] [--no-export]
@@ -848,8 +848,10 @@ function requireWorkingOnnx(wantCuda) {
 }
 
 const usesFolderBuild = (flags) =>
-  flags.includes('--onedir') ||
-  ((win || linux) && Boolean(parseCudaFlag(flags) || flags.includes('--cuda')));
+  !flags.includes('--onefile') &&
+  (win ||
+    flags.includes('--onedir') ||
+    (linux && Boolean(parseCudaFlag(flags) || flags.includes('--cuda'))));
 
 function buildSidecar(flags = []) {
   requireVenv();
@@ -982,6 +984,29 @@ function exportPortableArtifacts(destDir = buildsDir, variant = 'cuda') {
   return exported;
 }
 
+function stageWindowsBackendResource() {
+  const backendDistDir = join(backend, 'dist', 'kanta-backend');
+  const distExe = join(backendDistDir, 'kanta-backend.exe');
+  if (!existsSync(distExe)) {
+    fail(
+      `Backend onedir build not found at ${distExe}. Run \`npm run backend:build\` (or omit \`--skip-sidecar\`) first.`,
+    );
+  }
+
+  const binariesDir = join(root, 'src-tauri', 'binaries');
+  mkdirSync(binariesDir, { recursive: true });
+  for (const name of readdirSync(binariesDir)) {
+    if (name.startsWith('kanta-backend-') && name.toLowerCase().endsWith('.exe')) {
+      rmSync(join(binariesDir, name), { force: true });
+    }
+  }
+
+  const stagedDir = join(binariesDir, 'backend');
+  rmSync(stagedDir, { recursive: true, force: true });
+  cpSync(backendDistDir, stagedDir, { recursive: true });
+  logOk(`Staged Windows onedir backend resource at ${stagedDir} (${formatBytes(getDirectorySize(stagedDir))})`);
+}
+
 function buildBundle(flags = []) {
   if (win && (flags.includes('--cuda') || parseCudaFlag(flags))) {
     fail('The Windows CUDA PyTorch distribution exceeds NSIS installer limits. Use `npm run app:build:cuda:zip` for the portable package.');
@@ -994,11 +1019,18 @@ function buildBundle(flags = []) {
   const buildCmd = resolveNodeTool('npm', ['run', 'build']);
   run(buildCmd.cmd, buildCmd.args, { cwd: root });
 
+  const useWinFolderResource = win && !flags.includes('--onefile');
   if (!flags.includes('--skip-sidecar')) {
     logStep(2, 3, 'Building backend sidecar');
     buildSidecar(flags);
+    if (useWinFolderResource) {
+      stageWindowsBackendResource();
+    }
   } else {
     logStep(2, 3, 'Reusing existing backend sidecar (--skip-sidecar)');
+    if (useWinFolderResource && !existsSync(join(root, 'src-tauri', 'binaries', 'backend', 'kanta-backend.exe'))) {
+      stageWindowsBackendResource();
+    }
   }
 
   logStep(3, 3, 'Packaging Tauri native bundle');
@@ -1246,7 +1278,7 @@ ${c.bold}Development:${c.reset}
   npm run dev:backend               Run standalone FastAPI backend
 
 ${c.bold}Packaging:${c.reset}
-  npm run backend:build             Compile PyInstaller CPU/DirectML sidecar executable
+  npm run backend:build             Compile PyInstaller CPU/DirectML backend (onedir on Windows)
   npm run backend:build:cuda        Compile PyInstaller CUDA onedir distribution
   npm run app:build                 Build native Tauri installer (NSIS / deb / app) & copy to /builds
   npm run app:build:cuda:zip        Build portable CUDA archive & copy to /builds

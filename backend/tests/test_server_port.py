@@ -82,12 +82,28 @@ class ServerPortTests(unittest.TestCase):
                 self.assertIsNotNone(port, "Backend did not announce its port")
                 self.assertNotEqual(port, preferred)
                 base = f"http://127.0.0.1:{port}"
-                for path, expected in (("/health", dict), ("/api/settings", dict), ("/api/songs", list)):
+                for path, expected in (
+                    ("/health", dict),
+                    ("/api/settings/bootstrap", dict),
+                    ("/api/settings", dict),
+                    ("/api/songs", list),
+                ):
                     while True:
                         try:
                             with urllib.request.urlopen(base + path, timeout=5) as response:
                                 self.assertEqual(response.status, 200)
-                                self.assertIsInstance(json.load(response), expected)
+                                payload = json.load(response)
+                                self.assertIsInstance(payload, expected)
+                                if path == "/api/settings/bootstrap":
+                                    for key in (
+                                        "ui",
+                                        "ui_defaults",
+                                        "developer_mode",
+                                        "artist_delimiters",
+                                        "genre_delimiters",
+                                        "protected_names",
+                                    ):
+                                        self.assertIn(key, payload)
                             break
                         except urllib.error.URLError:
                             if time.monotonic() >= deadline or process.poll() is not None:

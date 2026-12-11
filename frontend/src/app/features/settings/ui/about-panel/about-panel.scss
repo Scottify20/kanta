@@ -48,12 +48,14 @@
   flex: none;
   width: 4.5rem;
   height: 4.5rem;
-  border-radius: 1.2rem;
-  background: linear-gradient(155deg, rgba(38, 46, 62, 0.92), rgba(18, 23, 32, 0.94));
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.26),
-    inset 0 -1px 0 rgba(255, 255, 255, 0.06),
-    0 10px 26px rgba(0, 0, 0, 0.36);
+  filter: drop-shadow(0 10px 24px rgba(0, 0, 0, 0.42));
+}
+
+.app-icon-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
 }
 
 .hero-copy {
@@ -82,14 +84,24 @@
 .version-pill,
 .build-pill,
 .muted-tag,
-.placeholder-pill {
+.action-pill {
   display: inline-flex;
   align-items: center;
-  padding: 0.12rem 0.52rem;
+  padding: 0.14rem 0.56rem;
   border-radius: 99rem;
   font-size: 0.69rem;
   font-weight: 650;
   font-variant-numeric: tabular-nums;
+}
+
+.action-pill {
+  flex: none;
+  padding: 0.28rem 0.78rem;
+  background: color-mix(in srgb, var(--cat-accent, #9bb8f5) 20%, rgba(255, 255, 255, 0.1));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  color: rgba(255, 255, 255, 0.92);
+  font-size: 0.74rem;
+  transition: background-color 150ms ease;
 }
 
 .version-pill {
@@ -243,18 +255,6 @@
   }
 }
 
-.placeholder-tag {
-  margin-left: 0.3rem;
-  padding: 0.04rem 0.36rem;
-  border-radius: 99rem;
-  background: rgba(255, 255, 255, 0.09);
-  color: rgba(255, 255, 255, 0.52);
-  font-style: normal;
-  font-size: 0.62rem;
-  font-weight: 600;
-  text-transform: uppercase;
-}
-
 /* Links & Open Source Stack */
 .link-row {
   display: flex;
@@ -272,18 +272,17 @@
   cursor: pointer;
   transition: background-color 150ms ease;
 
-  &:hover:not(.is-placeholder) {
+  &:hover {
     background: rgba(255, 255, 255, 0.045);
 
     .trailing-icon {
       color: #fff;
       transform: translate(1px, -1px);
     }
-  }
 
-  &.is-placeholder {
-    cursor: default;
-    opacity: 0.74;
+    .action-pill {
+      background: color-mix(in srgb, var(--cat-accent, #9bb8f5) 30%, rgba(255, 255, 255, 0.14));
+    }
   }
 }
 
@@ -407,6 +406,18 @@
 
 .ext-icon {
   opacity: 0.72;
+}
+
+:host-context([data-reduced-glass='true']) {
+  .glass-card {
+    background: rgba(20, 25, 34, 0.94);
+  }
+
+  .hero-card {
+    background:
+      radial-gradient(24rem 14rem at 8% 0%, color-mix(in srgb, var(--cat-accent, #9bb8f5) 14%, transparent), transparent 72%),
+      rgba(22, 27, 36, 0.95);
+  }
 }
 
 @media (max-width: 640px) {
