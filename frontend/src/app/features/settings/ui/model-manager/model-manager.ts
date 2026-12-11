@@ -679,7 +679,11 @@ export class ModelManager {
         next: (res) => {
           this.busyId.set(null);
           this.confirmDeleteId.set(null);
-          this.toast.success(`Removed ${model.label} (${this.formatBytes(res.freed_bytes)} freed).`);
+          this.toast.success(
+            `Removed ${model.label} (${this.formatBytes(res.freed_bytes)} freed).`,
+            undefined,
+            { category: 'error' },
+          );
           this.refresh();
           this.modelsChanged.emit();
         },
@@ -719,7 +723,7 @@ export class ModelManager {
       .subscribe((st) => {
         if (st.status === 'completed') {
           this.downloadingId.set(null);
-          this.toast.success(`Downloaded ${model.label}.`);
+          this.toast.success(`Downloaded ${model.label}.`, undefined, { category: 'error' });
           this.refresh();
           this.modelsChanged.emit();
         } else if (st.status === 'failed') {

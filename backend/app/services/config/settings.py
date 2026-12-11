@@ -114,6 +114,20 @@ _FALLBACK_DEFAULTS: dict[str, Any] = {
         "announcement_intro_threshold_sec": 10,
         "announcement_show_singers": True,
         "up_next_lead_seconds": 18,
+        "toast_enabled": True,
+        "toast_playback_toggles": True,
+        "toast_queue_catalog": True,
+        "toast_party_remote": True,
+        "toast_errors": True,
+        "toast_duration": "normal",
+        "toast_position": "top",
+        "party_remote_permission_mode": "full",
+        "party_remote_permission_preset": "basic",
+        "party_remote_permissions": {},
+        "party_remote_user_permissions": {},
+        "party_remote_host_profile_id": "",
+        "party_remote_queue_limit": 0,
+        "party_remote_ip": "",
     },
 }
 
@@ -248,6 +262,11 @@ def sanitize_ui_patch(patch: dict[str, Any]) -> dict[str, Any]:
         "auto_fetch_missing_metadata",
         "announcement_enabled",
         "announcement_show_singers",
+        "toast_enabled",
+        "toast_playback_toggles",
+        "toast_queue_catalog",
+        "toast_party_remote",
+        "toast_errors",
     ):
         if bool_key in patch and isinstance(patch[bool_key], bool):
             cleaned[bool_key] = patch[bool_key]
@@ -277,7 +296,56 @@ def sanitize_ui_patch(patch: dict[str, Any]) -> dict[str, Any]:
         cleaned["announcement_intro_threshold_sec"] = int(max(3, min(30, round(float(patch["announcement_intro_threshold_sec"])))))
     if "up_next_lead_seconds" in patch and isinstance(patch["up_next_lead_seconds"], (int, float)):
         cleaned["up_next_lead_seconds"] = int(max(0, min(45, round(float(patch["up_next_lead_seconds"])))))
+    if "toast_duration" in patch and patch["toast_duration"] in ("short", "normal", "long"):
+        cleaned["toast_duration"] = patch["toast_duration"]
+    if "toast_position" in patch and patch["toast_position"] in ("top", "bottom"):
+        cleaned["toast_position"] = patch["toast_position"]
+    if "party_remote_permission_mode" in patch and patch["party_remote_permission_mode"] in ("queue_only", "full"):
+        cleaned["party_remote_permission_mode"] = patch["party_remote_permission_mode"]
+    if "party_remote_permission_preset" in patch and patch["party_remote_permission_preset"] in (
+        "queue_only",
+        "basic",
+        "full",
+        "co_host",
+        "custom",
+    ):
+        cleaned["party_remote_permission_preset"] = patch["party_remote_permission_preset"]
+    if "party_remote_permissions" in patch and isinstance(patch["party_remote_permissions"], dict):
+        cleaned["party_remote_permissions"] = {
+            str(k): bool(v)
+            for k, v in list(patch["party_remote_permissions"].items())[:40]
+            if isinstance(k, str) and isinstance(v, bool)
+        }
+    if "party_remote_user_permissions" in patch and isinstance(patch["party_remote_user_permissions"], dict):
+        cleaned["party_remote_user_permissions"] = copy.deepcopy(patch["party_remote_user_permissions"])
+    if "party_remote_host_profile_id" in patch and isinstance(patch["party_remote_host_profile_id"], str):
+        cleaned["party_remote_host_profile_id"] = patch["party_remote_host_profile_id"].strip()[:120]
+    if "party_remote_queue_limit" in patch and isinstance(patch["party_remote_queue_limit"], (int, float)):
+        cleaned["party_remote_queue_limit"] = int(max(0, min(10, round(float(patch["party_remote_queue_limit"])))))
+    if "party_remote_ip" in patch and isinstance(patch["party_remote_ip"], str):
+        cleaned["party_remote_ip"] = patch["party_remote_ip"].strip()[:64]
     return cleaned
+
+
+def get_party_remote_pin_record() -> tuple[str, str]:
+    """Read the salted PBKDF2 Host PIN record stored privately outside UI defaults."""
+    raw = _read_user_settings().get("party_remote_pin")
+    if isinstance(raw, dict):
+        h = raw.get("hash")
+        s = raw.get("salt")
+        if isinstance(h, str) and isinstance(s, str) and h and s:
+            return h, s
+    return "", ""
+
+
+def set_party_remote_pin_record(pin_hash: str, pin_salt: str) -> None:
+    """Persist or clear the salted PBKDF2 Host PIN record in settings.json."""
+    settings = dict(_read_user_settings())
+    if pin_hash and pin_salt:
+        settings["party_remote_pin"] = {"hash": pin_hash, "salt": pin_salt}
+    else:
+        settings.pop("party_remote_pin", None)
+    _write_settings(settings)
 
 
 def update_ui_settings(patch: dict[str, Any]) -> dict[str, Any]:

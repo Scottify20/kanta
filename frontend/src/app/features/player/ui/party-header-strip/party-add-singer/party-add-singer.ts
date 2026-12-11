@@ -163,6 +163,7 @@ export class PartyAddSinger {
       const added = this.party.addSavedProfile(profileId);
       this.toast.notify({
         slotKey: `singer:${added.id}`,
+        category: 'remote',
         kind: 'success',
         compact: true,
         message: `${added.name} joined`,
@@ -200,6 +201,7 @@ export class PartyAddSinger {
       this.popups.close('player', 'party-roster-add');
       this.toast.notify({
         slotKey: `singer:${guest.id}`,
+        category: 'remote',
         kind: 'success',
         compact: true,
         message: `${guest.name} joined`,

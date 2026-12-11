@@ -256,6 +256,7 @@ export class PartyEditSinger {
       this.close.emit();
       this.toast.notify({
         slotKey: `singer:${updated.id}`,
+        category: 'remote',
         kind: 'success',
         compact: true,
         message: `Updated ${updated.name}`,

@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, inject } from '@angular/core';
+import { ChangeDetectionStrategy, Component, inject, signal } from '@angular/core';
 import {
   LucideCheck,
   LucideCircleAlert,
@@ -30,6 +30,9 @@ import { sizedImageUrl } from '../../util/image-url';
 @Component({
   selector: 'app-toast-host',
   changeDetection: ChangeDetectionStrategy.OnPush,
+  host: {
+    '[class.is-bottom]': "toastService.position() === 'bottom'",
+  },
   imports: [
     Tooltip,
     LucideCheck,
@@ -59,6 +62,29 @@ import { sizedImageUrl } from '../../util/image-url';
 })
 export class ToastHost {
   readonly toastService = inject(ToastService);
+  private readonly failedImages = signal(new Set<string>());
+
+  visibleCovers(toast: Toast): string[] {
+    const raw = toast.covers;
+    if (!raw?.length) return [];
+    const failed = this.failedImages();
+    return raw.filter((c) => !failed.has(c));
+  }
+
+  hasFailedAvatar(url: string | null | undefined): boolean {
+    return Boolean(url && this.failedImages().has(url));
+  }
+
+  onImageError(url: string | null | undefined): void {
+    const clean = (url || '').trim();
+    if (!clean) return;
+    this.failedImages.update((prev) => {
+      if (prev.has(clean)) return prev;
+      const next = new Set(prev);
+      next.add(clean);
+      return next;
+    });
+  }
 
   resolvedIcon(toast: Toast): ToastIconName {
     if (toast.icon) return toast.icon;

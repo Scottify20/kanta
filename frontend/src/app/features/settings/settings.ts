@@ -15,6 +15,7 @@ import {
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import {
+  LucideBell,
   LucideCheck,
   LucideChevronLeft,
   LucideChevronRight,
@@ -36,6 +37,7 @@ import {
   LucideMusic,
   LucidePalette,
   LucidePlus,
+  LucideQrCode,
   LucideRefreshCw,
   LucideRotateCcw,
   LucideShield,
@@ -71,6 +73,7 @@ import {
   MidiKaraokePlayerService,
 } from '../../core/audio/midi-karaoke-player.service';
 import { PartySessionService } from '../../core/party/party-session.service';
+import { PartyRemoteService } from '../../core/party/party-remote.service';
 import { PlaybackSettingsService } from '../../core/playback/playback-settings.service';
 import { PlaylistsService } from '../../core/api/playlists.service';
 import { SearchHistoryService } from '../../core/catalog/search-history.service';
@@ -86,6 +89,8 @@ import {
   SeparationQuality,
   SeparationQualityOption,
   SettingsService,
+  ToastDurationPreset,
+  ToastPosition,
   VocalModelInfo,
 } from '../../core/api/settings.service';
 import { ShortcutsService } from '../../core/shell/shortcuts.service';
@@ -121,6 +126,7 @@ export type SettingsTabId =
   | 'audio'
   | 'singers'
   | 'lyrics'
+  | 'notifications'
   | 'shortcuts'
   | 'processing'
   | 'library'
@@ -153,11 +159,12 @@ const SETTINGS_TABS: readonly SettingsTabDef[] = [
   { id: 'audio', label: 'Audio & Playback', accent: '#6fd3e3' },
   { id: 'singers', label: 'Singers & Party', accent: '#e59dc0' },
   { id: 'lyrics', label: 'Lyrics & Display', accent: '#b6a8e6' },
+  { id: 'notifications', label: 'Notifications', accent: '#f28b82' },
   { id: 'shortcuts', label: 'Shortcuts', accent: '#f0a672' },
   { id: 'processing', label: 'Processing', accent: '#e5c260' },
   { id: 'library', label: 'Library & Batch', accent: '#71cfa9' },
-  { id: 'system', label: 'Backup & System', accent: '#8cb6e8' },
-  { id: 'about', label: 'About', accent: '#9bb8f5' },
+  { id: 'system', label: 'Backup & System', accent: '#7aa8f8' },
+  { id: 'about', label: 'About', accent: '#7bd8c2' },
 ];
 
 const UI_GPU_OPTIONS: readonly { value: UiGpuMode; label: string; tip: string }[] = [
@@ -203,6 +210,7 @@ let rememberedSettingsTab: SettingsTabId = 'audio';
     SingerProfilesPanel,
     SoundFontManager,
     StorageDevices,
+    LucideBell,
     LucideCheck,
     LucideChevronLeft,
     LucideChevronRight,
@@ -224,6 +232,7 @@ let rememberedSettingsTab: SettingsTabId = 'audio';
     LucideMusic,
     LucidePalette,
     LucidePlus,
+    LucideQrCode,
     LucideRefreshCw,
     LucideRotateCcw,
     LucideShield,
@@ -249,13 +258,14 @@ export class Settings {
   protected readonly libraryTools = inject(CatalogToolsService);
   protected readonly searchHistory = inject(SearchHistoryService);
   protected readonly shortcuts = inject(ShortcutsService);
+  protected readonly partyRemote = inject(PartyRemoteService);
 
   private readonly settingsService = inject(SettingsService);
   private readonly songsService = inject(SongsService);
   private readonly partySession = inject(PartySessionService);
   private readonly libraryService = inject(CatalogService);
   private readonly playlistsService = inject(PlaylistsService);
-  private readonly toast = inject(ToastService);
+  protected readonly toast = inject(ToastService);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly ngZone = inject(NgZone);
   private readonly destroyRef = inject(DestroyRef);
@@ -593,6 +603,17 @@ export class Settings {
     { sec: 30, label: '30s' },
   ];
 
+  readonly toastDurationOptions: readonly { value: ToastDurationPreset; label: string }[] = [
+    { value: 'short', label: 'Short' },
+    { value: 'normal', label: 'Normal' },
+    { value: 'long', label: 'Long' },
+  ];
+
+  readonly toastPositionOptions: readonly { value: ToastPosition; label: string }[] = [
+    { value: 'top', label: 'Top' },
+    { value: 'bottom', label: 'Bottom' },
+  ];
+
   readonly accentCounts: readonly AlbumAccentCount[] = [2, 3, 4];
 
   readonly lyricsColorModes: readonly { value: LyricsColorMode; label: string }[] = [
@@ -837,6 +858,9 @@ export class Settings {
     if (this.activeTab() === tab) return;
     rememberedSettingsTab = tab;
     this.activeTab.set(tab);
+    if (tab === 'singers') {
+      void this.partyRemote.refreshStatus();
+    }
     const scroller = this.host.nativeElement.closest<HTMLElement>('.content');
     if (scroller && scroller.scrollTop > 0) {
       scroller.scrollTop = 0;
@@ -866,7 +890,7 @@ export class Settings {
 
   clearSearchHistory(): void {
     this.searchHistory.clear();
-    this.toast.show('Search ranking history cleared.', 'info');
+    this.toast.show('Search ranking history cleared.', 'info', 4200, { category: 'error' });
   }
 
   setReplayGainEnabled(value: boolean): void {
@@ -942,7 +966,7 @@ export class Settings {
           this.googleTranslateKeyDraft.set('');
           this.googleTranslateKeyVisible.set(false);
           this.savingTranslateKey.set(false);
-          this.toast.success('Google Translate key saved.');
+          this.toast.success('Google Translate key saved.', undefined, { category: 'error' });
         },
         error: () => {
           this.savingTranslateKey.set(false);
@@ -962,7 +986,7 @@ export class Settings {
           this.googleTranslateConfigured.set(api_key_configured);
           this.googleTranslateKeyDraft.set('');
           this.savingTranslateKey.set(false);
-          this.toast.show('Google Translate key removed.', 'info');
+          this.toast.show('Google Translate key removed.', 'info', 4200, { category: 'error' });
         },
         error: () => {
           this.savingTranslateKey.set(false);
@@ -1012,11 +1036,15 @@ export class Settings {
           if (res.promoted > 0) {
             this.toast.success(
               `Promoted ${res.promoted} MIDI ${res.promoted === 1 ? 'song' : 'songs'} into studio folders.`,
+              undefined,
+              { category: 'queue' },
             );
             void this.libraryService.load(true);
             this.libraryTools.refreshStats();
           } else {
-            this.toast.show('No matching standalone MIDI songs found to promote.', 'info');
+            this.toast.show('No matching standalone MIDI songs found to promote.', 'info', 4200, {
+              category: 'queue',
+            });
           }
         },
         error: () => {
@@ -1180,6 +1208,8 @@ export class Settings {
     this.toast.show(
       'Archive file dialog is unavailable in browser mode. Paste the archive path or use Folder browse.',
       'info',
+      4200,
+      { category: 'error' },
     );
   }
 

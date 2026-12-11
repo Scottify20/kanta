@@ -5,6 +5,7 @@ import { firstValueFrom } from 'rxjs';
 import { QueueService } from '../catalog/queue.service';
 import { QueueItem } from '../catalog/queue.models';
 import { LayoutService } from '../shell/layout.service';
+import type { InstrumentStemId } from '../audio/audio-player.util';
 import { CatalogService, SongRef, songCover, songKey } from '../catalog/catalog.service';
 import { SongManifest, SongsService, songArtist, songTitle } from '../api/songs.service';
 import { PartySessionService, QueueSingerAssignment } from '../party/party-session.service';
@@ -20,11 +21,25 @@ export interface PlaybackStems {
   instrumental: StemFile;
   backing?: StemFile;
   hasBackingVocals: boolean;
+  instruments: { id: InstrumentStemId; label: string; file: StemFile }[];
 }
+
+const INSTRUMENT_STEM_DEFS: readonly { id: InstrumentStemId; label: string }[] = [
+  { id: 'drums', label: 'Drums' },
+  { id: 'bass', label: 'Bass' },
+  { id: 'guitar', label: 'Guitar' },
+  { id: 'piano', label: 'Piano' },
+  { id: 'other', label: 'Other' },
+];
 
 const stemNamed = (
   stems: StemFile[],
-  kind: 'vocals' | 'lead vocals' | 'backing vocals' | 'instrumental',
+  kind:
+    | 'vocals'
+    | 'lead vocals'
+    | 'backing vocals'
+    | 'instrumental'
+    | InstrumentStemId,
 ): StemFile | undefined => {
   const pattern = kind.replace(/\s+/g, '\\s+');
   return stems.find((file) => new RegExp(`\\(${pattern}\\)\\.[a-z0-9]+$`, 'i').test(file.name));
@@ -32,6 +47,7 @@ const stemNamed = (
 
 /**
  * Resolves the optimal playback stems for a song:
+ * - Full songs also expose separate (Drums), (Bass), (Guitar), (Piano), (Other) stems
  * - 3-stem Karaoke/Full songs use (Lead Vocals) + (Backing Vocals) + (Instrumental)
  * - 2-stem Basic songs fall back to (Vocals) + (Instrumental)
  */
@@ -39,14 +55,20 @@ export const findPlaybackStems = (stems: StemFile[]): PlaybackStems | null => {
   const instrumental = stemNamed(stems, 'instrumental');
   if (!instrumental) return null;
 
+  const instruments: { id: InstrumentStemId; label: string; file: StemFile }[] = [];
+  for (const def of INSTRUMENT_STEM_DEFS) {
+    const file = stemNamed(stems, def.id);
+    if (file) instruments.push({ id: def.id, label: def.label, file });
+  }
+
   const lead = stemNamed(stems, 'lead vocals');
   const backing = stemNamed(stems, 'backing vocals');
   if (lead && backing) {
-    return { vocals: lead, backing, instrumental, hasBackingVocals: true };
+    return { vocals: lead, backing, instrumental, hasBackingVocals: true, instruments };
   }
 
   const vocals = stemNamed(stems, 'vocals') ?? lead;
-  return vocals ? { vocals, instrumental, hasBackingVocals: false } : null;
+  return vocals ? { vocals, instrumental, hasBackingVocals: false, instruments } : null;
 };
 
 export const hasAudioStems = (song: Pick<SongManifest, 'stems'>): boolean =>
@@ -236,6 +258,7 @@ export class PlaybackActions {
             ? 'Removed from queue'
             : `Removed ${createdTaskIds.length} songs from queue`,
           {
+            category: 'queue',
             icon: 'trash',
             accentColor: '#94a3b8',
           },

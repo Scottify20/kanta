@@ -68,7 +68,7 @@ export class PlayerTrackLoader {
       this.loadedMidiKey = `${manifest.artist}/${manifest.album}/${manifest.title}:midi:${manifest.midi_url ?? ''}`;
     } else {
       const stemSources = this.buildStemSources(manifest);
-      this.loadedAudioKey = `${manifest.artist}/${manifest.album}/${manifest.title}:audio:${stemSources?.backing ? '3' : '2'}`;
+      this.loadedAudioKey = `${manifest.artist}/${manifest.album}/${manifest.title}:audio:${stemSources?.backing ? '3' : '2'}:${stemSources?.instruments?.length ?? 0}`;
     }
   }
 
@@ -314,6 +314,11 @@ export class PlayerTrackLoader {
       vocals: stems.vocals.url,
       backing: stems.backing?.url ?? null,
       instrumental: stems.instrumental.url,
+      instruments: stems.instruments.map((inst) => ({
+        id: inst.id,
+        label: inst.label,
+        url: inst.file.url,
+      })),
       master: manifest.master,
       formantBaseHz: manifest.formant_base_hz,
       vocalGender: manifest.vocal_gender,

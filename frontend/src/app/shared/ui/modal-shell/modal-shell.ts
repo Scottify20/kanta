@@ -39,6 +39,7 @@ const CLOSE_ANIMATION_MS = 145;
         <section
           class="kanta-modal-surface"
           [class.is-leaving]="leaving()"
+          [class.is-queue-glass]="surfaceVariant() === 'queue-glass'"
           [style.--modal-max-width]="maxWidth()"
           role="dialog"
           aria-modal="true"
@@ -99,6 +100,20 @@ const CLOSE_ANIMATION_MS = 145;
       &.is-leaving {
         animation: kanta-modal-pop-out 140ms cubic-bezier(0.4, 0, 1, 1) forwards;
       }
+
+      &.is-queue-glass {
+        border-radius: 1.65rem;
+        background: rgba(20, 24, 31, 0.72);
+        backdrop-filter: var(--glass-blur-override, blur(20px) saturate(165%));
+        -webkit-backdrop-filter: var(--glass-blur-override, blur(20px) saturate(165%));
+        box-shadow:
+          var(--liquid-glass-sheen, inset 0 1px 0 rgba(255, 255, 255, 0.26), inset 0 -1px 0 rgba(255, 255, 255, 0.06)),
+          var(--liquid-glass-shadow, 0 22px 54px rgba(0, 0, 0, 0.46));
+      }
+    }
+
+    [data-reduced-glass='true'] .kanta-modal-surface.is-queue-glass {
+      background: rgba(20, 24, 31, 0.96);
     }
 
     @keyframes kanta-modal-fade-in {
@@ -148,6 +163,7 @@ export class ModalShell implements OnDestroy {
   readonly ariaLabelledBy = input<string | null>(null);
   readonly closeOnBackdrop = input(true);
   readonly closeOnEscape = input(true);
+  readonly surfaceVariant = input<'default' | 'queue-glass'>('default');
   readonly closed = output<void>();
 
   private readonly overlay = inject(Overlay);

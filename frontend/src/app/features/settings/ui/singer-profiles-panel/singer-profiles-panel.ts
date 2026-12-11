@@ -18,6 +18,7 @@ import { FormsModule } from '@angular/forms';
 import {
   LucideCamera,
   LucideCheck,
+  LucideCrown,
   LucideMic,
   LucidePencil,
   LucidePlus,
@@ -41,6 +42,7 @@ import type {
   ProfileVoiceType,
   UserProfile,
 } from '../../../../core/party/party-session.service';
+import { PartyRemoteService } from '../../../../core/party/party-remote.service';
 import { ToastService } from '../../../../core/shell/toast.service';
 import { VocalRangeModal } from '../../../../shared/modals/vocal-range-modal/vocal-range-modal';
 
@@ -177,6 +179,7 @@ async function readImageFile(file: File): Promise<{ dataUrl?: string; error?: st
     VocalRangeModal,
     LucideCamera,
     LucideCheck,
+    LucideCrown,
     LucideMic,
     LucidePencil,
     LucidePlus,
@@ -191,6 +194,7 @@ async function readImageFile(file: File): Promise<{ dataUrl?: string; error?: st
 export class SingerProfilesPanel implements OnDestroy {
   readonly microphoneDeviceId = input('');
   readonly party = inject(PartySessionService);
+  readonly partyRemote = inject(PartyRemoteService);
 
   private readonly overlay = inject(Overlay);
   private readonly viewContainer = inject(ViewContainerRef);
@@ -369,6 +373,7 @@ export class SingerProfilesPanel implements OnDestroy {
       this.error.set('');
       this.toast.notify({
         slotKey: `singer:${profile.id}`,
+        category: 'remote',
         kind: 'success',
         eyebrow: 'Singer added',
         message: profile.name,
@@ -491,6 +496,7 @@ export class SingerProfilesPanel implements OnDestroy {
       this.error.set('');
       this.toast.notify({
         slotKey: `singer:${updated.id}`,
+        category: 'remote',
         kind: 'success',
         compact: true,
         message: `Updated ${updated.name}`,
@@ -540,6 +546,7 @@ export class SingerProfilesPanel implements OnDestroy {
     if (target) {
       this.toast.notify({
         slotKey: `singer:${target.id}`,
+        category: 'remote',
         kind: 'info',
         compact: true,
         message: `Deleted ${target.name}`,
@@ -563,6 +570,7 @@ export class SingerProfilesPanel implements OnDestroy {
       if (guest) {
         this.toast.notify({
           slotKey: `singer:${guest.id}`,
+          category: 'remote',
           kind: 'success',
           eyebrow: 'Profile saved',
           message: guest.name,

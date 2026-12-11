@@ -671,9 +671,11 @@ export class SoundFontManager implements OnInit {
     this.soundFonts.setActiveSoundFont(sf.id);
     try {
       await this.midiPlayer.reloadSoundFont();
-      this.toast.success(`Active SoundFont set to ${sf.label}.`);
+      this.toast.success(`Active SoundFont set to ${sf.label}.`, undefined, { category: 'error' });
     } catch {
-      this.toast.show(`Selected ${sf.label} for next MIDI track.`, 'info');
+      this.toast.show(`Selected ${sf.label} for next MIDI track.`, 'info', 4200, {
+        category: 'error',
+      });
     } finally {
       this.switchingId.set(null);
     }
@@ -691,7 +693,11 @@ export class SoundFontManager implements OnInit {
         next: async (res) => {
           this.uploading.set(false);
           this.soundFonts.setActiveSoundFont(res.installed);
-          this.toast.success(`Uploaded ${res.installed} (${this.formatBytes(res.size_bytes)}).`);
+          this.toast.success(
+            `Uploaded ${res.installed} (${this.formatBytes(res.size_bytes)}).`,
+            undefined,
+            { category: 'error' },
+          );
           this.refresh();
           await this.midiPlayer.reloadSoundFont().catch(() => undefined);
         },
@@ -731,7 +737,7 @@ export class SoundFontManager implements OnInit {
         if (st.status === 'completed') {
           this.downloadingId.set(null);
           this.soundFonts.setActiveSoundFont(sf.id);
-          this.toast.success(`Downloaded ${sf.label}.`);
+          this.toast.success(`Downloaded ${sf.label}.`, undefined, { category: 'error' });
           this.refresh();
           void this.midiPlayer.reloadSoundFont().catch(() => undefined);
         } else if (st.status === 'failed') {
@@ -754,7 +760,11 @@ export class SoundFontManager implements OnInit {
           if (this.soundFonts.activeSoundFontId() === sf.id) {
             this.soundFonts.setActiveSoundFont(null);
           }
-          this.toast.success(`Removed ${sf.label} (${this.formatBytes(res.freed_bytes)} freed).`);
+          this.toast.success(
+            `Removed ${sf.label} (${this.formatBytes(res.freed_bytes)} freed).`,
+            undefined,
+            { category: 'error' },
+          );
           this.refresh();
         },
         error: (err) => {

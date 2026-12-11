@@ -293,6 +293,7 @@ export class PlayerControllerService {
   });
 
   private queuedAutoplayTaskId: string | null = null;
+  private stagedTrackPendingPlay = false;
   private manifestRequest = 0;
   private lastPrewarmedTaskId: string | null = null;
   private lastRecordedPlayKey: string | null = null;
@@ -305,6 +306,8 @@ export class PlayerControllerService {
       togglePlayback: () => this.togglePlayback(),
       playNext: () => this.playNext(),
       playPrevious: () => this.playPrevious(),
+      setPlaybackMode: (mode) => this.setPlaybackMode(mode),
+      playFirstQueued: () => this.playFirstQueuedTrack(),
     });
     this.destroyRef.onDestroy(() => unbindTransport());
 
@@ -335,6 +338,40 @@ export class PlayerControllerService {
         if (this.lastRecordedPlayKey === playKey) return;
         this.lastRecordedPlayKey = playKey;
         this.searchHistory.recordPlayback(song);
+      });
+    });
+
+    // Keep singer chips on an auto-staged announcement in sync if host or remote reassigns singers before Play.
+    effect(() => {
+      if (!this.gate.isStaged()) return;
+      const track = this.selectedTrack();
+      const manifest = this.selectedManifest();
+      this.party.queueAssignments();
+      this.party.roster();
+      const showSingers = this.playbackSettings.announcementShowSingers();
+      if (!track) return;
+
+      untracked(() => {
+        const intro = this.announcement();
+        if (!intro || intro.exiting) return;
+
+        const isDuet = track.is_duet === true || manifest?.is_duet === true;
+        const singers = showSingers ? buildAnnouncementSingers(this.party, track.task_id, isDuet) : [];
+        const nextIsDuet = isDuet || singers.length > 1;
+        this.gate.update(intro.id, (cur) => {
+          const sameSingers =
+            cur.singers.length === singers.length &&
+            cur.singers.every(
+              (s, i) =>
+                s.id === singers[i].id &&
+                s.name === singers[i].name &&
+                s.accentColor === singers[i].accentColor &&
+                s.avatar === singers[i].avatar &&
+                s.initials === singers[i].initials,
+            );
+          if (cur.isDuet === nextIsDuet && sameSingers) return cur;
+          return { ...cur, singers, isDuet: nextIsDuet };
+        });
       });
     });
 
@@ -459,7 +496,7 @@ export class PlayerControllerService {
 
     this.audioPlayer.playbackIssues.pipe(takeUntilDestroyed()).subscribe((issue) => {
       if (issue.kind === 'error') this.toast.error(issue.message);
-      else this.toast.show(issue.message, 'info');
+      else this.toast.show(issue.message, 'info', 4200, { category: 'playback' });
     });
 
     const savedSong = this.songsService.currentSong();
@@ -798,10 +835,12 @@ export class PlayerControllerService {
   }
 
   skipAnnouncement(): void {
+    this.stagedTrackPendingPlay = false;
     this.gate.skip();
   }
 
   dismissAnnouncement(autoPlay = true): void {
+    this.stagedTrackPendingPlay = false;
     this.gate.dismiss(autoPlay);
   }
 
@@ -907,7 +946,10 @@ export class PlayerControllerService {
       return;
     }
 
-    if (this.gate.isInGatePhase()) {
+    if (this.gate.isStaged()) {
+      this.stagedTrackPendingPlay = false;
+      this.gate.dismiss(true);
+    } else if (this.gate.isInGatePhase()) {
       if (this.leadInPaused()) {
         this.gate.resumeLeadIn();
         if (!this.leadInActive() && this.audioPlayer.hasMedia) {
@@ -919,13 +961,17 @@ export class PlayerControllerService {
       return;
     }
 
+    this.stagedTrackPendingPlay = false;
     const manifest = this.selectedManifest();
     if (this.selectedTrackProcessing()) {
       this.audioPlayer.pause();
       return;
     }
     if (!manifest) {
-      this.playbackError.set('Choose a song from your catalog or queue to start singing.');
+      const started = await this.playFirstQueuedTrack();
+      if (!started) {
+        this.playbackError.set('Choose a song from your catalog or queue to start singing.');
+      }
       return;
     }
 
@@ -1016,6 +1062,7 @@ export class PlayerControllerService {
           const conf = Math.round((res.confidence ?? 0) * 100);
           this.toast.notify({
             slotKey: 'lyrics-offset',
+            category: 'playback',
             kind: 'success',
             icon: 'sparkles',
             message: `Lyrics synced (${sign}${sec}s)`,
@@ -1039,6 +1086,59 @@ export class PlayerControllerService {
     return Math.max(-max, Math.min(max, ms));
   }
 
+  async playFirstQueuedTrack(): Promise<boolean> {
+    const first = playableQueueItems(this.queueSnapshot().karaoke_queue)[0] ?? null;
+    if (!first) return false;
+    await this.playQueueItem(first);
+    return true;
+  }
+
+  private stageTrackWithoutPlay(track: QueueItem): void {
+    this.selectedTrack.set(track);
+    this.queuedAutoplayTaskId = null;
+    this.stagedTrackPendingPlay = true;
+    if (track.status === 'completed') {
+      const song = this.library.songByKey().get(songKey(track)) ?? null;
+      const rawCover = (song ? songCover(song) : null) ?? track.cover_url ?? null;
+      const cover = sizedImageUrl(rawCover, 768);
+      const previewCover = sizedImageUrl(rawCover, 128);
+      const isDuet = track.is_duet === true || song?.is_duet === true;
+      const singers = this.playbackSettings.announcementShowSingers()
+        ? buildAnnouncementSingers(this.party, track.task_id, isDuet)
+        : [];
+      if (song) {
+        this.selectedManifest.set(song);
+        this.playbackMode.set(this.loader.resolvePlaybackMode(song));
+        this.songsService.setNowPlaying(song, track.task_id);
+        this.setCoverUrlIfChanged(cover, true);
+        this.lyricsOffsetMs.set(song.lyrics_offset_ms ?? 0);
+        void this.loadLyricsFor(song, this.playbackMode(), true);
+      } else {
+        this.songsService.setNowPlaying(null, track.task_id);
+        this.setCoverUrlIfChanged(cover, true);
+        void this.loadManifestAndLyrics(track);
+      }
+      if (this.playbackSettings.announcementEnabled()) {
+        this.gate.showStaged({
+          title: song ? songTitle(song) : (track.raw_title || track.title),
+          artist: song ? songArtist(song) : (track.raw_artist || track.artist),
+          album: song ? songAlbum(song) : (track.raw_album || track.album),
+          coverUrl: cover,
+          previewCoverUrl: previewCover,
+          singers,
+          isDuet: isDuet || singers.length > 1,
+        });
+      }
+    } else {
+      this.audioPlayer.pause();
+      this.gate.cancel();
+      this.selectedManifest.set(null);
+      this.songsService.setNowPlaying(null, track.task_id);
+      this.setCoverUrlIfChanged(sizedImageUrl(track.cover_url, 768), true);
+      this.lyricsService.clearLyrics();
+    }
+  }
+
   private handleQueueSnapshot(snapshot: QueueSnapshot): void {
     this.queueSnapshot.set(snapshot);
     const current = this.selectedTrack();
@@ -1048,23 +1148,19 @@ export class PlayerControllerService {
         ? snapshot.karaoke_queue.find((item) => item.task_id === savedTaskId)
         : null;
       if (savedTrack) {
-        this.selectedTrack.set(savedTrack);
+        this.stageTrackWithoutPlay(savedTrack);
         this.queuedAutoplayTaskId = savedTrack.status === 'completed' ? null : savedTrack.task_id;
-        if (savedTrack.status === 'completed') {
-          const song = this.songsService.currentSong();
-          if (song && sameSongIdentity(song, savedTrack)) {
-            this.selectedManifest.set(song);
-            this.playbackMode.set(this.loader.resolvePlaybackMode(song));
-            this.setCoverUrlIfChanged(sizedImageUrl(songCover(song), 768), true);
-            this.lyricsOffsetMs.set(song.lyrics_offset_ms ?? 0);
-          } else {
-            void this.loadManifestAndLyrics(savedTrack);
-          }
-        } else {
-          this.audioPlayer.pause();
-          this.selectedManifest.set(null);
-          this.coverUrl.set(null);
-          this.lyricsService.clearLyrics();
+        return;
+      }
+      if (!this.selectedManifest()) {
+        const first =
+          playableQueueItems(snapshot.karaoke_queue)[0] ??
+          snapshot.karaoke_queue.find(
+            (i) => !['failed', 'cancelled', 'cancelling'].includes(i.status),
+          ) ??
+          null;
+        if (first) {
+          this.stageTrackWithoutPlay(first);
         }
       }
       return;
@@ -1073,6 +1169,15 @@ export class PlayerControllerService {
     const updated = snapshot.karaoke_queue.find((item) => item.task_id === current.task_id);
     if (!updated) {
       this.stopPlayback();
+      const nextFirst =
+        playableQueueItems(snapshot.karaoke_queue)[0] ??
+        snapshot.karaoke_queue.find(
+          (i) => !['failed', 'cancelled', 'cancelling'].includes(i.status),
+        ) ??
+        null;
+      if (nextFirst) {
+        this.stageTrackWithoutPlay(nextFirst);
+      }
       return;
     }
 
@@ -1113,6 +1218,7 @@ export class PlayerControllerService {
     this.manifestRequest++;
     this.lastPrewarmedTaskId = null;
     this.lastRecordedPlayKey = null;
+    this.stagedTrackPendingPlay = false;
     this.queueEndedAtStart.set(false);
     this.gate.cancel();
     this.preparingTrack.set(false);
@@ -1146,6 +1252,7 @@ export class PlayerControllerService {
 
   private async playQueueItem(track: QueueItem): Promise<void> {
     const request = ++this.manifestRequest;
+    this.stagedTrackPendingPlay = false;
     const isCompleted = track.status === 'completed';
 
     this.lastPrewarmedTaskId = null;
@@ -1261,6 +1368,7 @@ export class PlayerControllerService {
     queueTaskId: string | null = null,
   ): Promise<void> {
     const request = ++this.manifestRequest;
+    this.stagedTrackPendingPlay = false;
     this.lastPrewarmedTaskId = null;
     this.queueEndedAtStart.set(false);
     this.initialLyricsDeferred.set(false);
@@ -1567,6 +1675,23 @@ export class PlayerControllerService {
     if (manifest && this.manifestRequest === request) {
       const mode = this.loader.resolvePlaybackMode(manifest);
       this.playbackMode.set(mode);
+      if (this.gate.isStaged()) {
+        const activeIntro = this.announcement();
+        const rawCover = songCover(manifest);
+        const hiCover = sizedImageUrl(rawCover, 768);
+        const isDuet = manifest.is_duet === true || track.is_duet === true;
+        if (activeIntro && !activeIntro.exiting) {
+          this.gate.update(activeIntro.id, (cur) => ({
+            ...cur,
+            title: songTitle(manifest),
+            artist: songArtist(manifest),
+            album: songAlbum(manifest),
+            coverUrl: hiCover ?? cur.coverUrl,
+            previewCoverUrl: cur.previewCoverUrl ?? sizedImageUrl(rawCover, 128),
+            isDuet: isDuet || cur.singers.length > 1,
+          }));
+        }
+      }
       await this.loadLyricsFor(manifest, mode);
     }
   }

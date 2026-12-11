@@ -265,6 +265,20 @@ default_settings_file = ROOT / "app" / "default_settings.json"
 if default_settings_file.is_file():
     datas.append((str(default_settings_file), "app"))
 
+remote_web_dir = ROOT.parent / "frontend" / "dist" / "remote" / "browser"
+if (remote_web_dir / "index.html").is_file():
+    bundled_remote = 0
+    for asset in sorted(remote_web_dir.rglob("*")):
+        if not asset.is_file():
+            continue
+        rel_parent = asset.relative_to(remote_web_dir).parent
+        dest_dir = "remote_web" if str(rel_parent) == "." else f"remote_web/{rel_parent.as_posix()}"
+        datas.append((str(asset), dest_dir))
+        bundled_remote += 1
+    print(f"[kanta-backend.spec] bundled {bundled_remote} mobile Party Remote asset(s) into remote_web/")
+else:
+    print("[kanta-backend.spec] warning: frontend/dist/remote/browser not found; run `npm run build:remote` first")
+
 a = Analysis(
     ["run_server.py"],
     pathex=[str(ROOT)],

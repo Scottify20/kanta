@@ -18,6 +18,7 @@
 
     <app-party-header-strip
       [active]="active()"
+      [fullscreen]="isFullScreen()"
       [queuePreview]="controller.queuePreview()"
       [upNextActive]="controller.upNextWindowActive()"
       (announcementOrigin)="onAnnouncementOrigin($event)"

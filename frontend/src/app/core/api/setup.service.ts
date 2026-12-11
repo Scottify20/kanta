@@ -214,14 +214,20 @@ export class SetupService {
 
   private announce(prev: SetupStatus | null, next: SetupStatus): void {
     if (!prev || !this.installing) return;
-    if (!prev.ffmpeg && next.ffmpeg) this.toast.success('ffmpeg downloaded');
-    if (!prev.models && next.models) this.toast.success('Separation models downloaded');
+    if (!prev.ffmpeg && next.ffmpeg) {
+      this.toast.success('ffmpeg downloaded', undefined, { category: 'error' });
+    }
+    if (!prev.models && next.models) {
+      this.toast.success('Separation models downloaded', undefined, { category: 'error' });
+    }
     if (next.job.error && next.job.error !== this.lastError) {
       this.lastError = next.job.error;
       this.toast.error(`Download failed: ${next.job.error}`);
     }
     if (!prev.job.finished && next.job.finished) {
-      this.toast.success('Setup complete. Kanta is ready to process songs.');
+      this.toast.success('Setup complete. Kanta is ready to process songs.', undefined, {
+        category: 'error',
+      });
     }
   }
 

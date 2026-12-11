@@ -693,7 +693,7 @@ export class SetupModal implements OnDestroy {
       };
       try {
         this.party.saveProfile(profile);
-        this.toast.success(`Profile “${name}” saved.`);
+        this.toast.success(`Profile “${name}” saved.`, undefined, { category: 'remote' });
       } catch (err) {
         this.error.set(err instanceof Error ? err.message : 'Could not save singer profile.');
         return;
@@ -747,7 +747,9 @@ export class SetupModal implements OnDestroy {
     this.setup.stayOpen.set(false);
     if (this.downloading()) {
       this.setup.minimized.set(true);
-      this.toast.show('Tools are downloading in the background.', 'info');
+      this.toast.show('Tools are downloading in the background.', 'info', 4200, {
+        category: 'error',
+      });
       return;
     }
     this.setup.dismiss();

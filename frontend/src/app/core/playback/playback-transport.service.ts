@@ -20,6 +20,8 @@ export interface PlaybackTransportHandlers {
   togglePlayback: () => Promise<void>;
   playNext: () => Promise<void>;
   playPrevious: () => Promise<void>;
+  setPlaybackMode?: (mode: 'audio' | 'midi') => Promise<void>;
+  playFirstQueued?: () => Promise<boolean>;
 }
 
 /**
@@ -145,5 +147,18 @@ export class PlaybackTransportService {
       return;
     }
     this.audioPlayer.trackNavigation.next('previous');
+  }
+
+  async setPlaybackMode(mode: 'audio' | 'midi'): Promise<void> {
+    if (this.handlers?.setPlaybackMode) {
+      await this.handlers.setPlaybackMode(mode);
+    }
+  }
+
+  async playFirstQueued(): Promise<boolean> {
+    if (this.handlers?.playFirstQueued) {
+      return this.handlers.playFirstQueued();
+    }
+    return false;
   }
 }

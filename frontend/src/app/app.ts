@@ -31,6 +31,7 @@ import {
 import { EMPTY, catchError, filter, map, retry, startWith } from 'rxjs';
 
 import { MetadataEditor } from './shared/modals/metadata-editor/metadata-editor';
+import { PartyRemoteModal } from './shared/modals/party-remote-modal/party-remote-modal';
 import { QueueSheet } from './features/queue/ui/queue-sheet/queue-sheet';
 import { MiniLyrics } from './features/player/ui/mini-lyrics/mini-lyrics';
 import { Player } from './features/player/player';
@@ -52,6 +53,7 @@ import { LyricsColorService } from './core/playback/lyrics-color.service';
 import { LyricsDisplayService } from './core/playback/lyrics-display.service';
 import { MicPitchService } from './core/audio/mic-pitch.service';
 import { PartySessionService } from './core/party/party-session.service';
+import { PartyRemoteBridgeService } from './core/party/party-remote-bridge.service';
 import { PlaybackSettingsService } from './core/playback/playback-settings.service';
 import { PlaybackTransportService } from './core/playback/playback-transport.service';
 import { PlaylistsService } from './core/api/playlists.service';
@@ -78,6 +80,7 @@ import { ToastService } from './core/shell/toast.service';
     SetupModal,
     ToastHost,
     MetadataEditor,
+    PartyRemoteModal,
     MiniLyrics,
     Player,
     ContextMenu,
@@ -108,6 +111,7 @@ export class App implements OnDestroy {
   private readonly clientLogs = inject(ClientLogBridgeService);
   private readonly devLogs = inject(DevLogsService);
   private readonly partySession = inject(PartySessionService);
+  private readonly partyRemoteBridge = inject(PartyRemoteBridgeService);
   private readonly playbackSettings = inject(PlaybackSettingsService);
   private readonly transport = inject(PlaybackTransportService);
   private readonly playlists = inject(PlaylistsService);
@@ -218,9 +222,10 @@ export class App implements OnDestroy {
   readonly logsWindow = typeof location !== 'undefined' && location.pathname.startsWith('/logs');
 
   constructor() {
-    // Keep VocalPocketService and VocalTimbreService instantiated globally.
+    // Keep VocalPocketService, VocalTimbreService, and PartyRemoteBridgeService instantiated globally.
     void this.vocalPocket;
     void this.vocalTimbre;
+    void this.partyRemoteBridge;
 
     // Prevent Windows display dimming / sleep during active karaoke playback.
     if (!this.logsWindow && this.isTauri) {
@@ -280,6 +285,7 @@ export class App implements OnDestroy {
           this.layout.hydrateUiScaleFromBackend(ui);
           this.shortcuts.hydrateFromBackend(ui);
           this.playbackSettings.hydrateFromBackend(ui);
+          this.toast.hydrateFromBackend(ui);
           this.partySession.hydrateUiFromBackend(ui);
           this.lyricsColors.hydrateFromBackend(ui);
           this.lyricsDisplay.hydrateFromBackend(ui);

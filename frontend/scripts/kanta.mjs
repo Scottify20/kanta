@@ -695,7 +695,17 @@ function runBackendStandalone(args = []) {
   });
 }
 
+function ensureRemoteBuilt(force = false) {
+  const remoteIndex = join(root, 'dist', 'remote', 'browser', 'index.html');
+  if (!force && existsSync(remoteIndex)) return;
+  console.log('Building Party Remote mobile web bundle ...');
+  const buildRemoteCmd = resolveNodeTool('npm', ['run', 'build:remote']);
+  run(buildRemoteCmd.cmd, buildRemoteCmd.args, { cwd: root });
+  logOk('Party Remote mobile bundle ready');
+}
+
 function runDevWeb() {
+  ensureRemoteBuilt(false);
   console.log(`\n${c.bold}=== Starting Kanta Web Dev (FastAPI :8004 + Angular :4200) ===${c.reset}\n`);
   const api = startBackendChild(['--reload']);
   streamPrefixed(api, '[API]', c.cyan);
@@ -733,6 +743,7 @@ function runDevWeb() {
 }
 
 function runDevDesktop() {
+  ensureRemoteBuilt(false);
   console.log(`\n${c.bold}=== Starting Kanta Desktop Dev (FastAPI :8004 + Tauri) ===${c.reset}\n`);
   const api = startBackendChild(['--reload']);
   streamPrefixed(api, '[API]', c.cyan);
@@ -839,6 +850,7 @@ const usesFolderBuild = (flags) =>
 function buildSidecar(flags = []) {
   requireVenv();
   checkSyntax();
+  ensureRemoteBuilt(false);
 
   const explicitCuda = parseCudaFlag(flags);
   const explicitCpu = flags.includes('--cpu');

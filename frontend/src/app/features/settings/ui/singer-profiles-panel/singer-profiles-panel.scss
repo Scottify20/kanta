@@ -141,6 +141,13 @@
   min-width: 0;
   gap: 0.12rem;
 
+  .profile-name-row {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    min-width: 0;
+  }
+
   strong {
     color: #fff;
     font-size: 0.94rem;
@@ -155,6 +162,28 @@
     font-size: 0.8rem;
     font-variant-numeric: tabular-nums;
   }
+}
+
+.host-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.24rem;
+  flex-shrink: 0;
+  padding: 0.12rem 0.48rem;
+  border-radius: 99rem;
+  background: rgba(251, 191, 36, 0.18);
+  box-shadow: inset 0 1px 0 rgba(253, 230, 138, 0.32);
+  color: #fde68a !important;
+  font-size: 0.68rem !important;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+.pill-btn.is-host-active {
+  background: rgba(251, 191, 36, 0.2);
+  color: #fde68a;
+  box-shadow: inset 0 1px 0 rgba(253, 230, 138, 0.34);
 }
 
 .row-actions {

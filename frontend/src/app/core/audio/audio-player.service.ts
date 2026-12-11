@@ -5,6 +5,7 @@ import {
   AuxAudioBus,
   BACKING_VOCALS_VOLUME_KEY,
   INSTRUMENTAL_VOLUME_KEY,
+  InstrumentStemId,
   MAX_TEMPO,
   MAX_VOLUME_BOOST_DB,
   MEDIA_SEEK_OFFSET_SECONDS,
@@ -110,6 +111,8 @@ export class AudioPlayerService {
   readonly currentTime = signal(0);
   readonly duration = signal(0);
   readonly hasBackingVocals = signal(false);
+  readonly availableInstrumentStems = signal<readonly { id: InstrumentStemId; label: string }[]>([]);
+  readonly instrumentStemVolumes = signal<Partial<Record<InstrumentStemId, number>>>({});
   readonly playbackMode = signal<PlaybackSourceMode>('audio');
   readonly midiLoading = this.midiPlayer.isLoading;
 
@@ -406,7 +409,7 @@ export class AudioPlayerService {
   }
 
   hasLoadedSources(
-    sources: Pick<StemSources, 'vocals' | 'instrumental' | 'backing' | 'master'>,
+    sources: Pick<StemSources, 'vocals' | 'instrumental' | 'backing' | 'master' | 'instruments'>,
   ): boolean {
     return this.stems.hasLoadedSources(sources);
   }
@@ -589,6 +592,11 @@ export class AudioPlayerService {
       if (!loaded || request !== this.loadRequest) return;
 
       this.hasBackingVocals.set(this.stems.hasBacking);
+      const instDefs = (sources.instruments ?? []).map((i) => ({ id: i.id, label: i.label }));
+      this.availableInstrumentStems.set(instDefs);
+      const initialVols: Partial<Record<InstrumentStemId, number>> = {};
+      for (const inst of instDefs) initialVols[inst.id] = 1;
+      this.instrumentStemVolumes.set(initialVols);
       this.duration.set(loaded.duration);
       this.currentTime.set(loaded.startTime);
       this.updateMediaPositionState();
@@ -821,6 +829,22 @@ export class AudioPlayerService {
     this.stems.updateMasterBypass(this.shouldUseMasterBypass());
   }
 
+  setInstrumentStemVolume(id: InstrumentStemId, volume: number): void {
+    const value = clampVolume(volume);
+    this.instrumentStemVolumes.update((cur) => ({ ...cur, [id]: value }));
+    this.stems.setInstrumentStemVolume(id, value);
+    this.stems.updateMasterBypass(this.shouldUseMasterBypass());
+  }
+
+  resetInstrumentStems(): void {
+    const defs = this.availableInstrumentStems();
+    const resetVols: Partial<Record<InstrumentStemId, number>> = {};
+    for (const inst of defs) resetVols[inst.id] = 1;
+    this.instrumentStemVolumes.set(resetVols);
+    this.stems.resetInstrumentStems();
+    this.stems.updateMasterBypass(this.shouldUseMasterBypass());
+  }
+
   setSemitoneShift(value: number): Promise<void> {
     this._semitoneShift.set(clampSemitoneShift(value));
     this.midiPlayer.setSemitoneShift(this.effectiveSemitones());
@@ -899,6 +923,8 @@ export class AudioPlayerService {
     this.stems.release(deferDisposal);
     this._audioStretchFailed.set(false);
     this.hasBackingVocals.set(false);
+    this.availableInstrumentStems.set([]);
+    this.instrumentStemVolumes.set({});
     this.activeReplayGainInfo.set(null);
     this.registeredStemSources = null;
     this.registeredMidiSource = null;
@@ -1133,6 +1159,9 @@ export class AudioPlayerService {
   ): boolean {
     if (this.playbackMode() !== 'audio') return false;
     const backingUnity = !hasBacking || this.backingVocalsVolume() === 1;
+    const instrumentsUnity = Object.values(this.instrumentStemVolumes()).every(
+      (v) => v === undefined || v >= 0.99,
+    );
     const neutralFormants =
       Math.abs(this.leadFormantSemitones()) < 0.05 &&
       Math.abs(this.backingFormantSemitones()) < 0.05;
@@ -1143,6 +1172,7 @@ export class AudioPlayerService {
       neutralFormants &&
       this.vocalsVolume() === 1 &&
       backingUnity &&
+      instrumentsUnity &&
       this.instrumentalVolume() === 1
     );
   }

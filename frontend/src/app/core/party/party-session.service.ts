@@ -818,6 +818,101 @@ export class PartySessionService {
     void this.applyActiveKeyToPlayback();
   }
 
+  /**
+   * Merges party roster and queue singer assignments synced from Party Remote guests
+   * without overwriting untouched local assignments or triggering unnecessary storage churn.
+   */
+  applyRemotePartySync(payload: {
+    roster?: readonly UserProfile[];
+    queue_assignments?: Record<string, QueueSingerAssignment>;
+  }): void {
+    if (Array.isArray(payload.roster)) {
+      const current = this._roster();
+      const byId = new Map(current.map((s) => [s.id, s]));
+      let rosterChanged = false;
+      const merged: UserProfile[] = [...current];
+
+      for (const incoming of payload.roster) {
+        if (!incoming?.id || !incoming?.name) continue;
+        const cleaned: UserProfile = {
+          ...incoming,
+          voiceCharacter: normalizeVoiceCharacter(incoming.voiceCharacter),
+          vocalFormantHz: normalizeVocalFormantHz(incoming.vocalFormantHz),
+        };
+        const existing = byId.get(cleaned.id);
+        if (!existing) {
+          merged.push(cleaned);
+          byId.set(cleaned.id, cleaned);
+          rosterChanged = true;
+        } else if (
+          existing.name !== cleaned.name ||
+          existing.voiceType !== cleaned.voiceType ||
+          existing.accentColor !== cleaned.accentColor ||
+          existing.avatar !== cleaned.avatar ||
+          existing.voiceCharacter !== cleaned.voiceCharacter ||
+          existing.isGuest !== cleaned.isGuest ||
+          existing.minHz !== cleaned.minHz ||
+          existing.maxHz !== cleaned.maxHz ||
+          existing.minNote !== cleaned.minNote ||
+          existing.maxNote !== cleaned.maxNote ||
+          existing.tessituraMinHz !== cleaned.tessituraMinHz ||
+          existing.tessituraMaxHz !== cleaned.tessituraMaxHz
+        ) {
+          const idx = merged.findIndex((s) => s.id === cleaned.id);
+          if (idx >= 0) {
+            merged[idx] = cleaned;
+            byId.set(cleaned.id, cleaned);
+            rosterChanged = true;
+          }
+        }
+      }
+
+      if (rosterChanged) {
+        this._roster.set(merged);
+        if (!this.primaryHostId && merged[0]) {
+          this.primaryHostId = merged[0].id;
+        }
+      }
+    }
+
+    if (payload.queue_assignments && typeof payload.queue_assignments === 'object') {
+      const current = this._queueAssignments();
+      const next: Record<string, QueueSingerAssignment> = {};
+      let assignmentsChanged = false;
+
+      for (const [taskId, raw] of Object.entries(payload.queue_assignments)) {
+        if (!taskId || !raw) continue;
+        const normalized: QueueSingerAssignment = {
+          primarySingerId: raw.primarySingerId ?? null,
+          secondarySingerId: raw.secondarySingerId ?? null,
+          prioritySingerId: raw.prioritySingerId ?? null,
+        };
+        next[taskId] = normalized;
+        const prev = current[taskId];
+        if (
+          !prev ||
+          prev.primarySingerId !== normalized.primarySingerId ||
+          prev.secondarySingerId !== normalized.secondarySingerId ||
+          prev.prioritySingerId !== normalized.prioritySingerId
+        ) {
+          assignmentsChanged = true;
+        }
+      }
+
+      if (Object.keys(current).length !== Object.keys(next).length) {
+        assignmentsChanged = true;
+      }
+
+      if (assignmentsChanged) {
+        this._queueAssignments.set(next);
+        const currentTaskId = this.songs.currentQueueTaskId();
+        if (currentTaskId && next[currentTaskId]) {
+          this.syncPlaybackKey();
+        }
+      }
+    }
+  }
+
   private persistProfilesLocal(): void {
     try {
       globalThis.localStorage?.setItem(

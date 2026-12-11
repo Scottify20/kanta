@@ -228,25 +228,23 @@ class QueueManager:
         after_task_id: Optional[str] = None,
     ) -> QueueItem:
         async with self._lock:
-            existing = next(
-                (
-                    queued
-                    for queued in self.karaoke_queue
-                    if self._same_song(queued, item)
-                ),
+            existing_same_id = next(
+                (queued for queued in self.karaoke_queue if queued.task_id == item.task_id),
                 None,
             )
-            if existing is not None:
+            if existing_same_id is not None:
                 if at_front or after_task_id:
-                    self._place_karaoke_item(existing, at_front, after_task_id)
+                    self._place_karaoke_item(existing_same_id, at_front, after_task_id)
                     self._save_state()
-                return existing
+                    self._notify()
+                return existing_same_id
             if not at_front and not after_task_id:
                 self._append_karaoke_item(item)
             else:
                 self._place_karaoke_item(item, at_front, after_task_id)
             tasks_db[item.task_id] = self._task_record(item)
             self._save_state()
+            self._notify()
             return item
 
     def _place_karaoke_item(
@@ -401,6 +399,7 @@ class QueueManager:
                 item for item in self.karaoke_queue if item.task_id != task_id
             ]
             self._save_state()
+            self._notify()
 
     async def pause_item(self, task_id: str) -> QueueItem:
         async with self._lock:
@@ -514,6 +513,7 @@ class QueueManager:
                 raise ValueError("Reorder must include every Karaoke Queue item exactly once.")
             self.karaoke_queue = [current[task_id] for task_id in karaoke_ids]
             self._save_state()
+            self._notify()
 
     async def get_queue_snapshot(self) -> Dict[str, Any]:
         async with self._lock:

@@ -588,6 +588,7 @@ def get_songs_page(
     singer_min_hz: Optional[float] = None,
     singer_max_hz: Optional[float] = None,
     singer_tessitura_max_hz: Optional[float] = None,
+    natural_fit_only: bool = False,
 ) -> dict[str, Any]:
     roots = _ensure_roots_initialized(wait=False)
     records, total = library_db.query_songs_page(
@@ -602,6 +603,7 @@ def get_songs_page(
         singer_min_hz=singer_min_hz,
         singer_max_hz=singer_max_hz,
         singer_tessitura_max_hz=singer_tessitura_max_hz,
+        natural_fit_only=natural_fit_only,
     )
     return {
         "items": [absolutize_slim(r, base_url) for r in records],
@@ -619,10 +621,13 @@ def get_albums_page(
     offset: int = 0,
     limit: int = 100,
     sort: str = "az",
+    query: str = "",
 ) -> dict[str, Any]:
     roots = _ensure_roots_initialized(wait=False)
     base = base_url.rstrip("/")
-    items, total = library_db.query_albums_page(roots, offset=offset, limit=limit, sort=sort)
+    items, total = library_db.query_albums_page(
+        roots, offset=offset, limit=limit, sort=sort, query=query
+    )
     return {
         "items": [
             {**item, "cover_url": base + item["cover_url"] if item.get("cover_url") else None}
@@ -641,10 +646,13 @@ def get_artists_page(
     offset: int = 0,
     limit: int = 100,
     sort: str = "az",
+    query: str = "",
 ) -> dict[str, Any]:
     roots = _ensure_roots_initialized(wait=False)
     base = base_url.rstrip("/")
-    items, total = library_db.query_artists_page(roots, offset=offset, limit=limit, sort=sort)
+    items, total = library_db.query_artists_page(
+        roots, offset=offset, limit=limit, sort=sort, query=query
+    )
     return {
         "items": [
             {**item, "cover_url": base + item["cover_url"] if item.get("cover_url") else None}
@@ -663,10 +671,13 @@ def get_genres_page(
     offset: int = 0,
     limit: int = 100,
     sort: str = "az",
+    query: str = "",
 ) -> dict[str, Any]:
     roots = _ensure_roots_initialized(wait=False)
     base = base_url.rstrip("/")
-    items, total = library_db.query_genres_page(roots, offset=offset, limit=limit, sort=sort)
+    items, total = library_db.query_genres_page(
+        roots, offset=offset, limit=limit, sort=sort, query=query
+    )
     return {
         "items": [
             {

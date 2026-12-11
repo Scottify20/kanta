@@ -1756,6 +1756,7 @@ export class MetadataEditor {
       const thumb = rawCov ? sizedImageUrl(rawCov, 128) : null;
       this.toast.notify({
         slotKey: `song-edit:${songKey(updated)}`,
+        category: 'queue',
         kind: 'success',
         compact: true,
         message: `Saved ${songTitle(updated)}`,

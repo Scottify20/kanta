@@ -755,6 +755,73 @@
   }
 }
 
+.instruments-section {
+  display: grid;
+  gap: 0.45rem;
+  padding-top: 0.35rem;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.instruments-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.instruments-toggle,
+.inst-reset-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.34rem;
+  height: 1.78rem;
+  padding: 0 0.6rem;
+  border: 0;
+  border-radius: 99rem;
+  background: rgba(255, 255, 255, 0.075);
+  color: rgba(255, 255, 255, 0.8);
+  font: inherit;
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease;
+
+  &:hover {
+    background: rgba(255, 255, 255, 0.14);
+    color: #fff;
+  }
+}
+
+.instruments-toggle {
+  &.is-open,
+  &.is-custom {
+    background: rgba(255, 255, 255, 0.13);
+    color: #fff;
+  }
+}
+
+.custom-dot {
+  width: 0.36rem;
+  height: 0.36rem;
+  border-radius: 50%;
+  background: var(--color-accent, #6fd3e3);
+}
+
+.instruments-list {
+  display: grid;
+  gap: 0.52rem;
+  padding-top: 0.2rem;
+}
+
+.channel-row.is-sub-stem {
+  gap: 0.58rem;
+}
+
+.channel-mute-btn.is-sm {
+  width: 1.85rem;
+  height: 1.85rem;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .meter-fill,
   .source-pill-indicator,

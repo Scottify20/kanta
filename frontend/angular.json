@@ -83,6 +83,58 @@
           "builder": "@angular/build:unit-test"
         }
       }
+    },
+    "remote": {
+      "projectType": "application",
+      "root": "",
+      "sourceRoot": "src",
+      "prefix": "app",
+      "architect": {
+        "build": {
+          "builder": "@angular/build:application",
+          "options": {
+            "outputPath": "dist/remote",
+            "index": {
+              "input": "src/index.remote.html",
+              "output": "index.html"
+            },
+            "browser": "src/main.remote.ts",
+            "tsConfig": "tsconfig.remote.json",
+            "inlineStyleLanguage": "scss",
+            "baseHref": "/remote/",
+            "assets": [
+              {
+                "glob": "favicon.ico",
+                "input": "public"
+              }
+            ],
+            "styles": ["src/styles.remote.scss"]
+          },
+          "configurations": {
+            "production": {
+              "budgets": [
+                {
+                  "type": "initial",
+                  "maximumWarning": "400kB",
+                  "maximumError": "700kB"
+                },
+                {
+                  "type": "anyComponentStyle",
+                  "maximumWarning": "16kB",
+                  "maximumError": "28kB"
+                }
+              ],
+              "outputHashing": "all"
+            },
+            "development": {
+              "optimization": false,
+              "extractLicenses": false,
+              "sourceMap": true
+            }
+          },
+          "defaultConfiguration": "production"
+        }
+      }
     }
   }
 }

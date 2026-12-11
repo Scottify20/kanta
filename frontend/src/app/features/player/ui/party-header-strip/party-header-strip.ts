@@ -24,8 +24,10 @@ import {
   LucideBookmark,
   LucideGripVertical,
   LucidePencil,
+  LucideQrCode,
   LucideRefreshCw,
   LucideUserMinus,
+  LucideUserPlus,
   LucideUsers,
 } from '@lucide/angular';
 
@@ -41,6 +43,7 @@ import {
   QueueSingerAssignment,
   UserProfile,
 } from '../../../../core/party/party-session.service';
+import { PartyRemoteService } from '../../../../core/party/party-remote.service';
 import { PlaybackActions } from '../../../../core/playback/playback-actions.service';
 import { SongsService } from '../../../../core/api/songs.service';
 import { ToastAvatar, ToastService } from '../../../../core/shell/toast.service';
@@ -120,8 +123,10 @@ const FLUID_EASING = 'cubic-bezier(0.22, 1, 0.36, 1)';
     LucideBookmark,
     LucideGripVertical,
     LucidePencil,
+    LucideQrCode,
     LucideRefreshCw,
     LucideUserMinus,
+    LucideUserPlus,
     LucideUsers,
   ],
   templateUrl: './party-header-strip.html',
@@ -129,6 +134,7 @@ const FLUID_EASING = 'cubic-bezier(0.22, 1, 0.36, 1)';
 })
 export class PartyHeaderStrip {
   readonly active = input(true);
+  readonly fullscreen = input(false);
   readonly queuePreview = input<QueueItem[]>([]);
   readonly upNextActive = input<boolean | null>(null);
   readonly playing = input(false);
@@ -139,6 +145,7 @@ export class PartyHeaderStrip {
   readonly trackSelected = output<QueuePreviewSelectEvent>();
 
   protected readonly party = inject(PartySessionService);
+  protected readonly partyRemote = inject(PartyRemoteService);
   protected readonly hoverGroups = inject(PopupHoverGroupService);
   private readonly playbackActions = inject(PlaybackActions);
   private readonly songs = inject(SongsService);
@@ -175,6 +182,27 @@ export class PartyHeaderStrip {
 
   readonly editingProfile = signal<UserProfile | null>(null);
   readonly draggingSingerId = signal<string | null>(null);
+  readonly mgmtHovered = signal(false);
+  readonly mgmtFocused = signal(false);
+  private mgmtLeaveTimer: ReturnType<typeof setTimeout> | null = null;
+
+  readonly isMgmtConsolidated = computed(
+    () =>
+      this.fullscreen() &&
+      !this.mgmtHovered() &&
+      !this.mgmtFocused() &&
+      !this.partyRemote.modalOpen() &&
+      !this.popups.isOpen('player', 'party-roster-more') &&
+      !this.popups.isOpen('player', 'party-roster-add') &&
+      !this.editingProfile() &&
+      !this.calibratingProfile(),
+  );
+
+  readonly compactPreviewSingers = computed(() => {
+    const inactive = this.visibleInactiveSingers();
+    if (inactive.length > 0) return inactive.slice(0, 2);
+    return this.party.roster().slice(0, 2);
+  });
 
   readonly activatingSingerId = signal<string | null>(null);
   readonly handoffLanded = signal(false);
@@ -308,7 +336,8 @@ export class PartyHeaderStrip {
     const activeName = this.mergedDuetSingers()
       ? `${this.mergedDuetSingers()!.primary.name}&${this.mergedDuetSingers()!.secondary.name}`
       : (this.activeSoloSinger()?.name ?? 'Anyone');
-    return `${active}|${activeName}|${visible}|${overflow}|${turns}`;
+    const consolidated = this.isMgmtConsolidated() ? 1 : 0;
+    return `${active}|${activeName}|${visible}|${overflow}|${turns}|${consolidated}`;
   });
 
   readonly currentSongAssignment = computed<QueueSingerAssignment>(() => {
@@ -388,6 +417,12 @@ export class PartyHeaderStrip {
       if (!this.active()) {
         untracked(() => {
           this.hoverGroups.disarm('party-header');
+          if (this.mgmtLeaveTimer) {
+            clearTimeout(this.mgmtLeaveTimer);
+            this.mgmtLeaveTimer = null;
+          }
+          this.mgmtHovered.set(false);
+          this.mgmtFocused.set(false);
           this.finishRosterDrag(true);
           this.cancelMorphFlight();
           this.cancelHeaderAnimations();
@@ -431,6 +466,7 @@ export class PartyHeaderStrip {
       if (this.landedTimer) clearTimeout(this.landedTimer);
       if (this.clearEditTimer) clearTimeout(this.clearEditTimer);
       if (this.exitingPillTimer) clearTimeout(this.exitingPillTimer);
+      if (this.mgmtLeaveTimer) clearTimeout(this.mgmtLeaveTimer);
       for (const timer of this.exitingAvatarTimers.values()) clearTimeout(timer);
       this.exitingAvatarTimers.clear();
     });
@@ -1026,6 +1062,45 @@ export class PartyHeaderStrip {
     }, 300);
   }
 
+  onMgmtEnter(): void {
+    if (this.mgmtLeaveTimer) {
+      clearTimeout(this.mgmtLeaveTimer);
+      this.mgmtLeaveTimer = null;
+    }
+    this.mgmtHovered.set(true);
+  }
+
+  onMgmtLeave(): void {
+    if (this.mgmtLeaveTimer) clearTimeout(this.mgmtLeaveTimer);
+    this.mgmtLeaveTimer = setTimeout(() => {
+      this.mgmtLeaveTimer = null;
+      this.mgmtHovered.set(false);
+    }, 180);
+  }
+
+  onMgmtFocusIn(): void {
+    if (this.mgmtLeaveTimer) {
+      clearTimeout(this.mgmtLeaveTimer);
+      this.mgmtLeaveTimer = null;
+    }
+    this.mgmtFocused.set(true);
+  }
+
+  onMgmtFocusOut(event: FocusEvent): void {
+    const currentTarget = event.currentTarget as HTMLElement | null;
+    const related = event.relatedTarget as Node | null;
+    if (currentTarget && related && currentTarget.contains(related)) return;
+    this.mgmtFocused.set(false);
+  }
+
+  expandMgmt(): void {
+    if (this.mgmtLeaveTimer) {
+      clearTimeout(this.mgmtLeaveTimer);
+      this.mgmtLeaveTimer = null;
+    }
+    this.mgmtHovered.set(true);
+  }
+
   onCurrentSingerHover(event: PointerEvent): void {
     if (event.pointerType === 'touch' || !this.currentSong()) return;
     if (!this.hoverGroups.isArmed('party-header')) return;
@@ -1121,6 +1196,7 @@ export class PartyHeaderStrip {
       this.party.promoteGuest(profile.id);
       this.toast.notify({
         slotKey: `singer:${profile.id}`,
+        category: 'remote',
         kind: 'success',
         eyebrow: 'Profile saved',
         message: profile.name,
@@ -1164,6 +1240,7 @@ export class PartyHeaderStrip {
       }
       this.toast.notify({
         slotKey: `singer:${singerId}`,
+        category: 'remote',
         kind: 'info',
         eyebrow: 'Removed from party',
         message: singer?.name ?? 'Singer',
@@ -1175,6 +1252,7 @@ export class PartyHeaderStrip {
     } else if (songs.length > 0) {
       this.toast.notify({
         slotKey: `singer:${singerId}`,
+        category: 'remote',
         kind: 'info',
         eyebrow: 'Removed from party',
         message: singer?.name ?? 'Singer',
@@ -1185,6 +1263,7 @@ export class PartyHeaderStrip {
     } else {
       this.toast.notify({
         slotKey: `singer:${singerId}`,
+        category: 'remote',
         kind: 'info',
         compact: true,
         message: `Removed ${singer?.name ?? 'singer'}`,

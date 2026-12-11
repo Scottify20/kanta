@@ -16,16 +16,22 @@
     >
       <div class="island-main">
         <!-- Leading Media Slot: Stacked Covers / Single Cover / Singer Avatar / Spinner / Icon Medallion -->
-        @if (toast.covers?.length) {
+        @let covers = visibleCovers(toast);
+        @if (covers.length) {
           <div
             class="cover-slot"
-            [class.is-stack]="toast.covers!.length > 1"
-            [class.is-triple]="toast.covers!.length >= 3"
+            [class.is-stack]="covers.length > 1"
+            [class.is-triple]="covers.length >= 3"
             aria-hidden="true"
           >
-            @for (cover of toast.covers!; track $index) {
+            @for (cover of covers; track cover) {
               <span class="cover-card" [class]="'cover-card card-' + $index">
-                <img [src]="thumbUrl(cover) || cover" alt="" loading="eager" />
+                <img
+                  [src]="thumbUrl(cover) || cover"
+                  alt=""
+                  loading="eager"
+                  (error)="onImageError(cover)"
+                />
               </span>
             }
             @if ((toast.coverCount ?? 0) > 1) {
@@ -36,8 +42,8 @@
                 [style.background]="singer.accentColor"
                 [attr.title]="singer.name"
               >
-                @if (singer.imageUrl) {
-                  <img [src]="singer.imageUrl" alt="" />
+                @if (singer.imageUrl && !hasFailedAvatar(singer.imageUrl)) {
+                  <img [src]="singer.imageUrl" alt="" (error)="onImageError(singer.imageUrl)" />
                 } @else {
                   <span>{{ singer.initials }}</span>
                 }
@@ -47,8 +53,8 @@
         } @else if (toast.avatar; as singer) {
           <div class="avatar-slot" aria-hidden="true">
             <span class="singer-avatar" [style.background]="singer.accentColor">
-              @if (singer.imageUrl) {
-                <img [src]="singer.imageUrl" alt="" />
+              @if (singer.imageUrl && !hasFailedAvatar(singer.imageUrl)) {
+                <img [src]="singer.imageUrl" alt="" (error)="onImageError(singer.imageUrl)" />
               } @else {
                 <span>{{ singer.initials }}</span>
               }

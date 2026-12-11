@@ -154,7 +154,15 @@
         </span>
 
         <div class="profile-meta">
-          <strong>{{ editingProfileId() === profile.id ? (editName().trim() || profile.name) : profile.name }}</strong>
+          <div class="profile-name-row">
+            <strong>{{ editingProfileId() === profile.id ? (editName().trim() || profile.name) : profile.name }}</strong>
+            @if (partyRemote.hostProfileId() === profile.id) {
+              <span class="host-badge" appTooltip="Designated Party Remote Host">
+                <svg lucideCrown [size]="11" aria-hidden="true"></svg>
+                <span>Host</span>
+              </span>
+            }
+          </div>
           <span>
             @if (editingProfileId() === profile.id) {
               {{ editVoiceType() }} · {{ editRangeLabel() ?? 'Not calibrated' }}@if (characterLabel(editVoiceCharacter()); as cl) { · {{ cl }} }
@@ -166,6 +174,24 @@
 
         @if (editingProfileId() !== profile.id) {
           <div class="row-actions">
+            <button
+              class="pill-btn"
+              [class.is-host-active]="partyRemote.hostProfileId() === profile.id"
+              type="button"
+              [appTooltip]="
+                partyRemote.hostProfileId() === profile.id
+                  ? 'Clear Host designation'
+                  : 'Set as Party Remote Host'
+              "
+              (click)="
+                partyRemote.setHostProfileId(
+                  partyRemote.hostProfileId() === profile.id ? null : profile.id
+                )
+              "
+            >
+              <svg lucideCrown [size]="13" aria-hidden="true"></svg>
+              <span>{{ partyRemote.hostProfileId() === profile.id ? 'Host' : 'Set Host' }}</span>
+            </button>
             <button
               class="pill-btn"
               type="button"

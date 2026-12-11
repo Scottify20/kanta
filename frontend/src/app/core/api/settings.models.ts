@@ -5,6 +5,8 @@ export type OutputMode = 'basic' | 'karaoke' | 'full';
 export type OutputQuality = 'high' | 'opus_high' | 'opus_compact' | 'standard' | 'low';
 export type SeparationQuality = 'fast' | 'balanced' | 'studio';
 export type AnnouncementIntroMode = 'smart' | 'immediate' | 'wait';
+export type ToastDurationPreset = 'short' | 'normal' | 'long';
+export type ToastPosition = 'top' | 'bottom';
 
 export interface UiDefaults {
   ui_scale?: number;
@@ -39,6 +41,16 @@ export interface UiDefaults {
   announcement_intro_threshold_sec?: number;
   announcement_show_singers?: boolean;
   up_next_lead_seconds?: number;
+  toast_enabled?: boolean;
+  toast_playback_toggles?: boolean;
+  toast_queue_catalog?: boolean;
+  toast_party_remote?: boolean;
+  toast_errors?: boolean;
+  toast_duration?: ToastDurationPreset;
+  toast_position?: ToastPosition;
+  party_remote_permission_mode?: 'queue_only' | 'full';
+  party_remote_queue_limit?: number;
+  party_remote_ip?: string;
 }
 
 export interface VocalModelInfo {

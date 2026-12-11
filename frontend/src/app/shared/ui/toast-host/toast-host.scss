@@ -5,6 +5,11 @@
   right: 0;
   z-index: 1250;
   pointer-events: none;
+
+  &.is-bottom {
+    top: auto;
+    bottom: calc(5.5rem + env(safe-area-inset-bottom, 0px));
+  }
 }
 
 .island-stack {
@@ -446,6 +451,32 @@
   to {
     opacity: 0;
     transform: translate3d(0, -0.75rem, 0) scale(0.92);
+  }
+}
+
+:host.is-bottom .island.island-in {
+  animation: island-in-bottom 300ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+:host.is-bottom .island.island-out {
+  animation: island-out-bottom 180ms cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+
+@keyframes island-in-bottom {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 1.15rem, 0) scale(0.86);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes island-out-bottom {
+  to {
+    opacity: 0;
+    transform: translate3d(0, 0.75rem, 0) scale(0.92);
   }
 }
 

@@ -78,17 +78,75 @@
             </span>
           }
         </button>
+      </div>
+    }
 
-        <!-- Party & Turns Roster Popover (always available when singers are in the session) -->
-        <app-popup-panel
-          #rosterMoreMenu
-          popupId="party-roster-more"
-          group="player"
-          hoverGroup="party-header"
-          placement="below"
-          align="end"
-          label="Party singers and turns"
+    <!-- Singer & Remote Management Dock (consolidates into 1 pill in fullscreen & fans out smoothly on hover) -->
+    <div
+      class="mgmt-dock"
+      [class.is-fullscreen]="fullscreen()"
+      [class.is-consolidated]="isMgmtConsolidated()"
+      [class.is-expanded]="!isMgmtConsolidated()"
+      (pointerenter)="onMgmtEnter()"
+      (pointerleave)="onMgmtLeave()"
+      (focusin)="onMgmtFocusIn()"
+      (focusout)="onMgmtFocusOut($event)"
+    >
+      @if (fullscreen()) {
+        <button
+          type="button"
+          class="mgmt-compact-pill"
+          [class.is-live]="partyRemote.enabled()"
+          [attr.aria-hidden]="!isMgmtConsolidated()"
+          [tabindex]="isMgmtConsolidated() ? 0 : -1"
+          aria-label="Party singers, remote QR and add singer"
+          (click)="expandMgmt()"
         >
+          @if (compactPreviewSingers().length > 0) {
+            <span class="compact-avatars" aria-hidden="true">
+              @for (s of compactPreviewSingers(); track s.id) {
+                <i class="compact-avatar" [style.background]="s.accentColor">
+                  @if (s.avatar) {
+                    <img [src]="s.avatar" alt="" />
+                  } @else {
+                    {{ singerInitial(s) }}
+                  }
+                </i>
+              }
+            </span>
+          } @else {
+            <svg lucideUsers [size]="15" aria-hidden="true"></svg>
+          }
+
+          @if (partyRemote.enabled()) {
+            <span class="compact-remote-live" aria-hidden="true">
+              <span class="compact-live-dot"></span>
+              @if (partyRemote.connectedGuests() > 0) {
+                <span class="tabular">{{ partyRemote.connectedGuests() }}</span>
+              }
+            </span>
+          } @else {
+            <svg lucideQrCode [size]="15" aria-hidden="true"></svg>
+          }
+
+          <svg lucideUserPlus [size]="14" class="compact-plus" aria-hidden="true"></svg>
+        </button>
+      }
+
+      <div class="mgmt-expanded-shell" [attr.inert]="isMgmtConsolidated() ? '' : null">
+        <div class="mgmt-expanded-inner">
+          <div class="mgmt-expanded-items">
+            @if (party.roster().length) {
+              <!-- Party & Turns Roster Popover -->
+              <app-popup-panel
+                #rosterMoreMenu
+                popupId="party-roster-more"
+                group="player"
+                hoverGroup="party-header"
+                placement="below"
+                align="end"
+                label="Party singers and turns"
+              >
           <button
             #rosterMoreButton
             popup-trigger
@@ -278,15 +336,46 @@
                 </div>
               }
             </div>
-          </section>
-        </app-popup-panel>
-      </div>
-    }
+              </section>
+            </app-popup-panel>
+            }
 
-    <!-- Add Singer (true rightmost flex item) -->
-    <app-party-add-singer
-      (calibrateRequested)="openCalibration($event, 'guest-draft')"
-    />
+            <!-- Party Remote QR entry point -->
+            <button
+              type="button"
+              class="party-remote-btn"
+              [class.is-live]="partyRemote.enabled()"
+              [class.has-guests]="partyRemote.enabled() && partyRemote.connectedGuests() > 0"
+              [appTooltip]="
+                partyRemote.enabled()
+                  ? 'Party Remote · ' + partyRemote.connectedGuests() + ' connected'
+                  : 'Party Remote QR'
+              "
+              tooltipPosition="below"
+              [attr.aria-label]="
+                partyRemote.enabled()
+                  ? 'Party Remote active, ' + partyRemote.connectedGuests() + ' guests connected'
+                  : 'Open Party Remote QR code'
+              "
+              (click)="partyRemote.openModal()"
+            >
+              <svg lucideQrCode [size]="18" aria-hidden="true"></svg>
+              @if (partyRemote.enabled()) {
+                <span class="remote-live-dot" aria-hidden="true"></span>
+                @if (partyRemote.connectedGuests() > 0) {
+                  <span class="remote-guest-count">{{ partyRemote.connectedGuests() }}</span>
+                }
+              }
+            </button>
+
+            <!-- Add Singer (true rightmost flex item) -->
+            <app-party-add-singer
+              (calibrateRequested)="openCalibration($event, 'guest-draft')"
+            />
+          </div>
+        </div>
+      </div>
+    </div>
   </div>
 
   <!-- Exiting ghost when the roster pill leaves -->

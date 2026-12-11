@@ -19,6 +19,10 @@ MAX_CLIENT_BATCH = 50
 QUIET_ACCESS_PREFIXES = (
     "/api/queue/stream",
     "/api/queue",
+    "/api/party-remote/now-playing",
+    "/api/party-remote/host-stream",
+    "/rapi/stream",
+    "/rapi/cover/",
     "/api/status/",
     "/api/batch/active",
     "/api/setup/status",

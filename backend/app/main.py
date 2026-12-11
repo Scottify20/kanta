@@ -12,6 +12,7 @@ from app.routes.logs import router as logs_router
 from app.routes.lyrics import blyrics_router, router as lyrics_router
 from app.routes.media import router as media_router, shutdown_media_executor
 from app.routes.models import router as models_router
+from app.routes.party_remote import router as party_remote_router
 from app.routes.playlists import router as playlists_router
 from app.routes.profiles import router as profiles_router
 from app.routes.queue import router as queue_router
@@ -24,6 +25,7 @@ from app.services.catalog import db as catalog_db, service as catalog
 from app.services.config.settings import warm_up_devices
 from app.services.core import log_buffer
 from app.services.core.paths import configure_environment
+from app.services.party.gateway import party_gateway
 from app.services.separation.queue_manager import queue_manager
 
 # Configure CPU thread env caps and FFmpeg PATH as early as possible.
@@ -55,6 +57,7 @@ async def lifespan(_app: FastAPI):
     try:
         yield
     finally:
+        await party_gateway.stop()
         await queue_manager.stop()
         shutdown_media_executor()
         await asyncio.to_thread(_checkpoint_catalog_db)
@@ -105,6 +108,7 @@ app.include_router(setup_router)
 app.include_router(playlists_router)
 app.include_router(artists_router)
 app.include_router(search_router)
+app.include_router(party_remote_router)
 
 
 @app.get("/health")

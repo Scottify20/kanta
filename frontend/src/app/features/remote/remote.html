@@ -1,0 +1,241 @@
+@if (api.connectionState() === 'connecting') {
+  <main class="state-screen" role="status" aria-label="Connecting to Kanta">
+    <div class="state-card">
+      <div class="brand-tile" aria-hidden="true">
+        <svg width="36" height="36" viewBox="0 0 48 48" fill="none">
+          <defs>
+            <linearGradient id="kanta-rm-grad" x1="6" y1="6" x2="42" y2="42" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#6fd3e3" />
+              <stop offset="52%" stop-color="#b6a8e6" />
+              <stop offset="100%" stop-color="#e59dc0" />
+            </linearGradient>
+          </defs>
+          <g fill="url(#kanta-rm-grad)">
+            <rect x="8" y="19" width="4.2" height="10" rx="2.1" />
+            <rect x="15" y="13" width="4.2" height="22" rx="2.1" />
+            <rect x="21.9" y="8" width="4.2" height="32" rx="2.1" />
+            <rect x="28.8" y="14" width="4.2" height="20" rx="2.1" />
+            <rect x="35.8" y="19" width="4.2" height="10" rx="2.1" />
+          </g>
+        </svg>
+      </div>
+      <h1>Connecting to Kanta…</h1>
+      <p>Joining the local party session.</p>
+    </div>
+  </main>
+} @else if (api.connectionState() === 'revoked' || api.connectionState() === 'offline') {
+  <main class="state-screen" role="alert">
+    <div class="state-card">
+      <div class="recovery-icon" aria-hidden="true">
+        @if (api.connectionState() === 'revoked') {
+          <svg lucideQrCode [size]="28"></svg>
+        } @else {
+          <svg lucideWifiOff [size]="28"></svg>
+        }
+      </div>
+
+      @if (api.connectionState() === 'revoked') {
+        <h1>Session code expired</h1>
+        <p>
+          The host rotated the QR code or turned off Party Remote. Scan the new QR code on the
+          Kanta screen to rejoin.
+        </p>
+      } @else {
+        <h1>Can’t reach Kanta</h1>
+        <p>
+          Make sure your phone is connected to the same Wi-Fi network as the host computer and that
+          Party Remote is turned on.
+        </p>
+      }
+
+      <button type="button" class="recovery-btn" (click)="api.retryConnection()">
+        <svg lucideRefreshCw [size]="16" aria-hidden="true"></svg>
+        <span>Try reconnecting</span>
+      </button>
+    </div>
+  </main>
+} @else {
+  <div
+    class="remote-shell"
+    [class.is-fullscreen]="isFullscreen()"
+    [class.is-landscape]="isLandscape()"
+  >
+    <!-- Top Floating Liquid-Glass Chrome -->
+    <header #topBar class="top-bar">
+      <div class="top-bar-inner">
+        <div class="brand-lockup">
+          <span class="mini-emblem" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 48 48" fill="none">
+              <defs>
+                <linearGradient id="kanta-rm-bar" x1="6" y1="6" x2="42" y2="42" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#6fd3e3" />
+                  <stop offset="52%" stop-color="#b6a8e6" />
+                  <stop offset="100%" stop-color="#e59dc0" />
+                </linearGradient>
+              </defs>
+              <g fill="url(#kanta-rm-bar)">
+                <rect x="8" y="19" width="4.2" height="10" rx="2.1" />
+                <rect x="15" y="13" width="4.2" height="22" rx="2.1" />
+                <rect x="21.9" y="8" width="4.2" height="32" rx="2.1" />
+                <rect x="28.8" y="14" width="4.2" height="20" rx="2.1" />
+                <rect x="35.8" y="19" width="4.2" height="10" rx="2.1" />
+              </g>
+            </svg>
+          </span>
+          <div class="brand-copy">
+            <strong>Kanta</strong>
+            <span class="conn-line" [class.is-reconnecting]="api.connectionState() === 'reconnecting'">
+              <i class="conn-dot" aria-hidden="true"></i>
+              <span>{{ api.connectionState() === 'reconnecting' ? 'Reconnecting…' : 'Party Remote' }}</span>
+            </span>
+          </div>
+        </div>
+
+        <div class="top-actions">
+          @if (fullscreenSupported()) {
+            <button
+              type="button"
+              class="icon-top-btn"
+              [attr.aria-label]="isFullscreen() ? 'Exit fullscreen' : 'Enter fullscreen'"
+              (click)="toggleFullscreen()"
+            >
+              @if (isFullscreen()) {
+                <svg lucideMinimize2 [size]="17" aria-hidden="true"></svg>
+              } @else {
+                <svg lucideMaximize2 [size]="17" aria-hidden="true"></svg>
+              }
+            </button>
+          }
+
+          <button
+            type="button"
+            class="host-btn"
+            [class.is-unlocked]="api.hostUnlocked()"
+            [attr.aria-label]="
+              api.hostUnlocked()
+                ? 'Host mode active — manage permissions'
+                : 'Host controls'
+            "
+            (click)="openHostControls()"
+          >
+            @if (api.hostUnlocked()) {
+              <svg lucideCrown [size]="17" aria-hidden="true"></svg>
+            } @else {
+              <svg lucideShield [size]="17" aria-hidden="true"></svg>
+            }
+          </button>
+
+          <button
+            type="button"
+            class="singer-btn"
+            aria-label="Switch singer profile"
+            (click)="openSingerSwitch()"
+          >
+            @if (api.currentSinger(); as singer) {
+              <span class="singer-dot" [style.background]="singer.accentColor">
+                {{ singer.initials || singer.name.slice(0, 1).toUpperCase() }}
+              </span>
+              <span class="singer-name">{{ singer.name }}</span>
+            } @else {
+              <svg lucideUser [size]="16" aria-hidden="true"></svg>
+              <span class="singer-name">Join</span>
+            }
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Independent Scrollable Tab Panels -->
+    <main class="remote-main">
+      <div #browsePanel class="tab-panel" [hidden]="activeTab() !== 'browse'">
+        <app-remote-browse #browseCmp [scrollContainer]="browsePanelEl()?.nativeElement ?? null" />
+      </div>
+
+      <div #queuePanel class="tab-panel" [hidden]="activeTab() !== 'queue'">
+        <app-remote-queue />
+      </div>
+
+      <div #controlsPanel class="tab-panel" [hidden]="activeTab() !== 'controls'">
+        <app-remote-controls />
+      </div>
+    </main>
+
+    <!-- Single-slot Non-Blocking Pill Toast -->
+    @if (api.toast(); as toast) {
+      <div class="toast-wrap" role="status" aria-live="polite">
+        <div
+          class="toast-pill"
+          [class.is-success]="toast.kind === 'success'"
+          [class.is-error]="toast.kind === 'error'"
+        >
+          @if (toast.kind === 'success') {
+            <svg lucideCheckCircle2 [size]="16" aria-hidden="true"></svg>
+          } @else if (toast.kind === 'error') {
+            <svg lucideAlertCircle [size]="16" aria-hidden="true"></svg>
+          }
+          <span>{{ toast.message }}</span>
+        </div>
+      </div>
+    }
+
+    <!-- Bottom Floating Thumb-Friendly Tab Bar -->
+    <footer class="bottom-nav-wrap">
+      <nav
+        #tabBar
+        class="bottom-nav"
+        role="tablist"
+        aria-label="Party Remote sections"
+      >
+        <span
+          class="nav-indicator"
+          [class.is-ready]="indicator().ready"
+          [class.is-animated]="indicatorAnimated()"
+          [style.transform]="indicatorTransform()"
+          [style.width.px]="indicator().width"
+          aria-hidden="true"
+        ></span>
+
+        @for (tab of tabs; track tab.id) {
+          <button
+            #tabBtn
+            type="button"
+            role="tab"
+            class="nav-tab"
+            [class.is-active]="activeTab() === tab.id"
+            [attr.aria-selected]="activeTab() === tab.id"
+            (click)="selectTab(tab.id)"
+          >
+            <span class="tab-icon-wrap" aria-hidden="true">
+              @switch (tab.id) {
+                @case ('browse') { <svg lucideSearch [size]="20"></svg> }
+                @case ('queue') { <svg lucideListMusic [size]="20"></svg> }
+                @case ('controls') { <svg lucideSlidersHorizontal [size]="20"></svg> }
+              }
+              @if (tab.id === 'queue' && api.queue().length > 0) {
+                <span class="tab-badge tabular">{{ api.queue().length }}</span>
+              }
+            </span>
+            <span class="tab-label">{{ tab.label }}</span>
+          </button>
+        }
+      </nav>
+    </footer>
+
+    @if (api.onboardingOpen()) {
+      <app-remote-onboarding class="rsheet-host" animate.enter="rsheet-enter" animate.leave="rsheet-leave" />
+    }
+    @if (api.hostSheetOpen()) {
+      <app-remote-host-sheet class="rsheet-host" animate.enter="rsheet-enter" animate.leave="rsheet-leave" />
+    }
+    @if (api.rangeEditorOpen()) {
+      <app-remote-vocal-range />
+    }
+    @if (api.profileEditorOpen()) {
+      <app-remote-profile-editor class="rsheet-host" animate.enter="rsheet-enter" animate.leave="rsheet-leave" />
+    }
+    @if (api.metadataEditorSong()) {
+      <app-remote-metadata-editor />
+    }
+    <app-remote-select-host />
+  </div>
+}

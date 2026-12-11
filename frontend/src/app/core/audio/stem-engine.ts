@@ -2,12 +2,22 @@ import SignalsmithStretch from 'signalsmith-stretch';
 import type { SignalsmithStretchNode, StretchSchedule } from 'signalsmith-stretch';
 
 import {
+  InstrumentStemId,
+  InstrumentStemSource,
   PlaybackIssue,
   ReplayGainInfo,
   StemSources,
   rampAudioParam,
   resolveAudioSource,
 } from './audio-player.util';
+
+interface InstrumentStemNode {
+  spec: InstrumentStemSource;
+  audio: HTMLAudioElement;
+  source: MediaElementAudioSourceNode;
+  stretch: SignalsmithStretchNode | null;
+  gain: GainNode;
+}
 
 type ExtendedStretchSchedule = StretchSchedule & {
   formantSemitones?: number;
@@ -72,6 +82,16 @@ export class StemEngine {
 
   private loadedBackingSource: string | null = null;
   private loadedMasterSource: string | null = null;
+  private loadedInstrumentSources: InstrumentStemSource[] = [];
+  private instrumentStemTargetVolumes = new Map<InstrumentStemId, number>();
+  private instrumentNodes = new Map<InstrumentStemId, InstrumentStemNode>();
+  private instrumentSplitBus: GainNode | null = null;
+  private instrumentSplitLoaded = false;
+  private instrumentSplitLoading: Promise<void> | null = null;
+  private currentInstrumentalVolume = 1;
+  private lastTempoRate = 1;
+  private lastEffectiveSemitones = 0;
+
   private loadedFormantBaseHz = 0;
   private replayGainInfo: ReplayGainInfo | undefined;
   private usingMasterBypass = false;
@@ -100,6 +120,10 @@ export class StemEngine {
     return !!this.masterAudio;
   }
 
+  get hasInstruments(): boolean {
+    return this.loadedInstrumentSources.length > 0;
+  }
+
   get replayGain(): ReplayGainInfo | undefined {
     return this.replayGainInfo;
   }
@@ -116,6 +140,7 @@ export class StemEngine {
       this.backingAudio,
       this.instrumentalAudio,
       this.masterAudio,
+      ...Array.from(this.instrumentNodes.values(), (n) => n.audio),
     ]) {
       const mediaElement = audio as (HTMLAudioElement & {
         setSinkId?: (deviceId: string) => Promise<void>;
@@ -127,7 +152,7 @@ export class StemEngine {
   }
 
   hasLoadedSources(
-    sources: Pick<StemSources, 'vocals' | 'instrumental' | 'backing' | 'master'>,
+    sources: Pick<StemSources, 'vocals' | 'instrumental' | 'backing' | 'master' | 'instruments'>,
   ): boolean {
     const baseMatch =
       this.vocalsAudio?.getAttribute('src') === resolveAudioSource(sources.vocals) &&
@@ -136,6 +161,11 @@ export class StemEngine {
         (sources.master ? resolveAudioSource(sources.master) : null);
 
     if (!baseMatch) return false;
+    if (sources.instruments !== undefined) {
+      const prevInst = this.loadedInstrumentSources.map((i) => i.url).join('|');
+      const nextInst = sources.instruments.map((i) => i.url).join('|');
+      if (prevInst !== nextInst) return false;
+    }
     if (sources.backing === undefined) return true;
     return (
       (this.loadedBackingSource ?? this.backingAudio?.getAttribute('src') ?? null) ===
@@ -174,6 +204,13 @@ export class StemEngine {
     this.masterAudio = sources.master ? this.createAudio(sources.master) : null;
     this.loadedBackingSource = sources.backing ? resolveAudioSource(sources.backing) : null;
     this.loadedMasterSource = sources.master ? resolveAudioSource(sources.master) : null;
+    this.loadedInstrumentSources = [...(sources.instruments ?? [])];
+    for (const inst of this.loadedInstrumentSources) {
+      this.instrumentStemTargetVolumes.set(inst.id, 1);
+    }
+    this.currentInstrumentalVolume = mix.instrumentalVolume;
+    this.lastTempoRate = mix.tempo;
+    this.lastEffectiveSemitones = mix.effectiveSemitones;
     this.replayGainInfo = sources.replayGain;
     this.loadedFormantBaseHz =
       typeof sources.formantBaseHz === 'number' &&
@@ -368,6 +405,7 @@ export class StemEngine {
       vocals.play(),
       instrumental.play(),
       ...(backing ? [backing.play()] : []),
+      ...Array.from(this.instrumentNodes.values(), (n) => n.audio.play()),
     ];
     if (master) {
       if (this.usingMasterBypass) {
@@ -391,6 +429,9 @@ export class StemEngine {
     this.backingAudio?.pause();
     this.instrumentalAudio?.pause();
     this.masterAudio?.pause();
+    for (const node of this.instrumentNodes.values()) {
+      node.audio.pause();
+    }
   }
 
   seekImmediate(seconds: number): void {
@@ -399,6 +440,9 @@ export class StemEngine {
     if (this.backingAudio) this.backingAudio.currentTime = seconds;
     if (this.instrumentalAudio) this.instrumentalAudio.currentTime = seconds;
     if (this.masterAudio) this.masterAudio.currentTime = seconds;
+    for (const node of this.instrumentNodes.values()) {
+      node.audio.currentTime = seconds;
+    }
   }
 
   seekSync(target: number, includeMaster = false): Promise<void> {
@@ -407,6 +451,7 @@ export class StemEngine {
       this.vocalsAudio,
       this.backingAudio,
       this.instrumentalAudio,
+      ...Array.from(this.instrumentNodes.values(), (n) => n.audio),
       ...(includeMaster ? [this.masterAudio] : []),
     ].filter((el): el is HTMLAudioElement => !!el);
 
@@ -479,7 +524,37 @@ export class StemEngine {
   }
 
   setInstrumentalVolume(value: number): void {
-    if (this.instrumentalGain) this.instrumentalGain.gain.value = value;
+    this.currentInstrumentalVolume = value;
+    if (this.instrumentSplitLoaded && this.instrumentSplitBus) {
+      this.instrumentSplitBus.gain.value = value;
+      if (this.instrumentalGain) this.instrumentalGain.gain.value = 0;
+    } else if (this.instrumentalGain) {
+      this.instrumentalGain.gain.value = value;
+    }
+  }
+
+  setInstrumentStemVolume(id: InstrumentStemId, volume: number): void {
+    this.instrumentStemTargetVolumes.set(id, volume);
+    const node = this.instrumentNodes.get(id);
+    if (node) {
+      node.gain.gain.value = volume;
+    }
+    if (
+      !this.instrumentSplitLoaded &&
+      !this.instrumentSplitLoading &&
+      volume < 0.99 &&
+      this.loadedInstrumentSources.length > 0
+    ) {
+      void this.ensureInstrumentSplitLoaded();
+    }
+  }
+
+  resetInstrumentStems(): void {
+    for (const id of this.instrumentStemTargetVolumes.keys()) {
+      this.instrumentStemTargetVolumes.set(id, 1);
+      const node = this.instrumentNodes.get(id);
+      if (node) node.gain.gain.value = 1;
+    }
   }
 
   applyReplayGain(factor: number, immediate = false): void {
@@ -493,6 +568,7 @@ export class StemEngine {
   }
 
   applyTempo(rate: number): void {
+    this.lastTempoRate = rate;
     const hasStretch = !!(this.vocalsStretch && this.instrumentalStretch);
     const effectiveRate = hasStretch ? rate : 1;
     for (const audio of [
@@ -500,6 +576,7 @@ export class StemEngine {
       this.backingAudio,
       this.instrumentalAudio,
       this.masterAudio,
+      ...Array.from(this.instrumentNodes.values(), (n) => n.audio),
     ]) {
       if (!audio) continue;
       audio.playbackRate = effectiveRate;
@@ -545,10 +622,13 @@ export class StemEngine {
     leadFormantSemitones: number,
     backingFormantSemitones = 0,
   ): Promise<void> {
+    this.lastEffectiveSemitones = effectiveSemitones;
+    this.lastTempoRate = tempo;
     const req = ++this.pitchShiftSeq;
     const vocals = this.vocalsStretch;
     const backing = this.backingStretch;
     const instrumental = this.instrumentalStretch;
+    const splitNodes = Array.from(this.instrumentNodes.values());
     const context = this.context;
     if (!vocals || !instrumental || !context) return;
 
@@ -557,6 +637,7 @@ export class StemEngine {
         vocals.latency(),
         instrumental.latency(),
         ...(backing ? [backing.latency()] : []),
+        ...splitNodes.flatMap((n) => (n.stretch ? [n.stretch.latency()] : [])),
       ]);
       if (
         req !== this.pitchShiftSeq ||
@@ -604,6 +685,7 @@ export class StemEngine {
         vocals.schedule(vocalSchedule),
         instrumental.schedule(instSchedule),
         ...(backing ? [backing.schedule(backingSchedule)] : []),
+        ...splitNodes.flatMap((n) => (n.stretch ? [n.stretch.schedule(instSchedule)] : [])),
       ]);
     } catch (error) {
       if (
@@ -654,11 +736,17 @@ export class StemEngine {
     const oldBAudio = this.backingAudio;
     const oldIAudio = this.instrumentalAudio;
     const oldMAudio = this.masterAudio;
+    const oldInstNodes = Array.from(this.instrumentNodes.values());
 
     this.vocalsSource?.disconnect();
     this.backingSource?.disconnect();
     this.instrumentalSource?.disconnect();
     this.masterSource?.disconnect();
+    for (const node of oldInstNodes) {
+      node.source.disconnect();
+      node.gain.disconnect();
+    }
+    this.instrumentSplitBus?.disconnect();
     this.vocalsGain?.disconnect();
     this.backingGain?.disconnect();
     this.instrumentalGain?.disconnect();
@@ -683,6 +771,12 @@ export class StemEngine {
     this.stemsMixGain = null;
     this.masterBypassGain = null;
     this.stemsReplayGain = null;
+    this.instrumentNodes.clear();
+    this.instrumentSplitBus = null;
+    this.instrumentSplitLoaded = false;
+    this.instrumentSplitLoading = null;
+    this.loadedInstrumentSources = [];
+    this.instrumentStemTargetVolumes.clear();
     this.replayGainInfo = undefined;
     this.loadedFormantBaseHz = 0;
     this.usingMasterBypass = false;
@@ -697,6 +791,10 @@ export class StemEngine {
       this.disposeAudio(oldBAudio);
       this.disposeAudio(oldIAudio);
       this.disposeAudio(oldMAudio);
+      for (const node of oldInstNodes) {
+        this.stopStretch(node.stretch);
+        this.disposeAudio(node.audio);
+      }
     };
 
     if (deferDisposal) {
@@ -799,6 +897,13 @@ export class StemEngine {
         if (playing && master && instrumental && !instrumental.seeking && Math.abs(master.currentTime - instTime) > 0.15) {
           master.currentTime = instTime;
         }
+        if (playing && this.instrumentSplitLoaded && instrumental && !instrumental.seeking) {
+          for (const node of this.instrumentNodes.values()) {
+            if (Math.abs(node.audio.currentTime - instTime) > 0.08) {
+              node.audio.currentTime = instTime;
+            }
+          }
+        }
         nextTime = instrumental ? instTime : (vocalsTime + instTime) / 2;
       }
 
@@ -864,6 +969,130 @@ export class StemEngine {
         .connect(this.stemsReplayGain)
         .connect(this.masterGain);
     }
+    for (const node of this.instrumentNodes.values()) {
+      this.stopStretch(node.stretch);
+      node.stretch = null;
+      node.source.disconnect();
+      if (this.instrumentSplitBus) {
+        node.source.connect(node.gain).connect(this.instrumentSplitBus);
+      }
+    }
+  }
+
+  private async ensureInstrumentSplitLoaded(): Promise<void> {
+    if (this.instrumentSplitLoaded || this.instrumentSplitLoading) {
+      return this.instrumentSplitLoading ?? Promise.resolve();
+    }
+    const context = this.context;
+    const stemsMixGain = this.stemsMixGain;
+    const instClock = this.instrumentalAudio;
+    const specs = [...this.loadedInstrumentSources];
+    if (!context || !stemsMixGain || !instClock || !specs.length) return;
+
+    const seq = this.loadSeq;
+    let task: Promise<void> | null = null;
+    task = (async () => {
+      const bus = context.createGain();
+      bus.gain.value = 0;
+      bus.connect(stemsMixGain);
+      const created: InstrumentStemNode[] = [];
+
+      try {
+        const stretches = this.hasStretch
+          ? await Promise.all(specs.map(() => SignalsmithStretch(context)))
+          : specs.map(() => null);
+
+        if (seq !== this.loadSeq) {
+          for (const s of stretches) this.stopStretch(s);
+          bus.disconnect();
+          return;
+        }
+
+        const audios = specs.map((spec) => this.createAudio(spec.url));
+        await Promise.all(audios.map((a) => this.waitForMetadata(a)));
+
+        if (seq !== this.loadSeq) {
+          for (const s of stretches) this.stopStretch(s);
+          for (const a of audios) this.disposeAudio(a);
+          bus.disconnect();
+          return;
+        }
+
+        const rate = this.hasStretch ? this.lastTempoRate : 1;
+        const preserve = !this.hasStretch;
+        for (let i = 0; i < specs.length; i++) {
+          const spec = specs[i];
+          const audio = audios[i];
+          const stretch = stretches[i];
+          audio.playbackRate = rate;
+          const el = audio as HTMLAudioElement & {
+            preservesPitch?: boolean;
+            webkitPreservesPitch?: boolean;
+            mozPreservesPitch?: boolean;
+          };
+          if ('preservesPitch' in el) el.preservesPitch = preserve;
+          if ('webkitPreservesPitch' in el) el.webkitPreservesPitch = preserve;
+          if ('mozPreservesPitch' in el) el.mozPreservesPitch = preserve;
+
+          const source = context.createMediaElementSource(audio);
+          const gain = context.createGain();
+          gain.gain.value = this.instrumentStemTargetVolumes.get(spec.id) ?? 1;
+          const out = stretch ? source.connect(stretch) : source;
+          out.connect(gain).connect(bus);
+          created.push({ spec, audio, source, stretch, gain });
+          this.instrumentNodes.set(spec.id, { spec, audio, source, stretch, gain });
+        }
+
+        const tempoComp = this.lastTempoRate === 1 ? 0 : -12 * Math.log2(this.lastTempoRate);
+        const instSchedule: ExtendedStretchSchedule = {
+          active: true,
+          output: context.currentTime + this.outputLatencySeconds,
+          semitones: this.lastEffectiveSemitones + tempoComp,
+          formantCompensation: false,
+          formantBaseHz: 0,
+        };
+        await Promise.all(created.flatMap((n) => (n.stretch ? [n.stretch.schedule(instSchedule)] : [])));
+
+        if (seq !== this.loadSeq) {
+          return;
+        }
+
+        const targetTime = instClock.currentTime || 0;
+        for (const n of created) {
+          n.audio.currentTime = targetTime;
+        }
+        if (this.cb.isPlaying()) {
+          await Promise.all(created.map((n) => n.audio.play().catch(() => undefined)));
+        }
+
+        if (seq !== this.loadSeq) return;
+        this.instrumentSplitBus = bus;
+        this.instrumentSplitLoaded = true;
+
+        const now = context.currentTime;
+        if (this.instrumentalGain) {
+          rampAudioParam(this.instrumentalGain.gain, 0, now);
+        }
+        rampAudioParam(bus.gain, this.currentInstrumentalVolume, now);
+      } catch (error) {
+        console.warn('Could not enable multi-instrument stem split:', error);
+        for (const n of created) {
+          this.instrumentNodes.delete(n.spec.id);
+          this.stopStretch(n.stretch);
+          n.source.disconnect();
+          n.gain.disconnect();
+          this.disposeAudio(n.audio);
+        }
+        bus.disconnect();
+      } finally {
+        if (this.instrumentSplitLoading === task) {
+          this.instrumentSplitLoading = null;
+        }
+      }
+    })();
+
+    this.instrumentSplitLoading = task;
+    return task;
   }
 
   private watchStretchProcessor(stretch: SignalsmithStretchNode | null): void {

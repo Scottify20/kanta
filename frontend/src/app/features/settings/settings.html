@@ -84,6 +84,7 @@
                 @case ('audio') { <svg lucideVolume2 [size]="16"></svg> }
                 @case ('singers') { <svg lucideUsers [size]="16"></svg> }
                 @case ('lyrics') { <svg lucideMusic [size]="16"></svg> }
+                @case ('notifications') { <svg lucideBell [size]="16"></svg> }
                 @case ('shortcuts') { <svg lucideKeyboard [size]="16"></svg> }
                 @case ('processing') { <svg lucideCpu [size]="16"></svg> }
                 @case ('library') { <svg lucideDatabase [size]="16"></svg> }
@@ -555,6 +556,65 @@
       <!-- TAB 2: SINGERS & PARTY -->
       @if (activeTab() === 'singers') {
         <div class="tab-content" role="tabpanel">
+          <app-settings-section [title]="'Party Remote (Phone QR)'" [flush]="true">
+            <svg section-icon lucideQrCode [size]="19"></svg>
+
+            <div class="list-row">
+              <div class="row-label-stack">
+                <span class="row-label">
+                  <label for="settings-party-remote-toggle">Allow guests to join via QR code</label>
+                  <app-info-tip
+                    text="Starts a guest-only local Wi-Fi web remote protected by a random session code so phones can browse, search, and queue songs without installing an app."
+                  />
+                </span>
+                <small class="row-hint">
+                  @if (partyRemote.enabled()) {
+                    Live · {{ partyRemote.connectedGuests() }}
+                    {{ partyRemote.connectedGuests() === 1 ? 'guest' : 'guests' }} connected ·
+                    {{
+                      partyRemote.permissionPreset() === 'queue_only'
+                        ? 'Queue only'
+                        : partyRemote.permissionPreset() === 'basic'
+                          ? 'Basic controls'
+                          : partyRemote.permissionPreset() === 'full'
+                            ? 'Full remote'
+                            : partyRemote.permissionPreset() === 'co_host'
+                              ? 'Co-host'
+                              : 'Custom permissions'
+                    }}
+                    · {{ partyRemote.hasHostPin() ? 'Host PIN set' : 'Desktop-only permissions' }}
+                  } @else {
+                    Off by default · Local Wi-Fi gateway starts only when enabled.
+                    @if (partyRemote.hasHostPin()) {
+                      · Host PIN active
+                    }
+                  }
+                </small>
+              </div>
+              <div class="row-controls">
+                <button
+                  type="button"
+                  class="pill-btn"
+                  [class.primary]="partyRemote.enabled()"
+                  (click)="partyRemote.openModal()"
+                >
+                  <svg lucideQrCode [size]="14" aria-hidden="true"></svg>
+                  <span>{{ partyRemote.enabled() ? 'Show QR code' : 'Configure' }}</span>
+                </button>
+                <input
+                  id="settings-party-remote-toggle"
+                  class="switch"
+                  type="checkbox"
+                  role="switch"
+                  aria-label="Enable Party Remote"
+                  [disabled]="partyRemote.busy()"
+                  [checked]="partyRemote.enabled()"
+                  (change)="partyRemote.setEnabled($any($event.target).checked)"
+                />
+              </div>
+            </div>
+          </app-settings-section>
+
           <app-settings-section
             [title]="'Household Singers & Party'"
             tip="Saved singers are stored on your Kanta backend and shared across sessions and devices."
@@ -961,7 +1021,169 @@
         </div>
       }
 
-      <!-- TAB 4: KEYBOARD SHORTCUTS -->
+      <!-- TAB 4: NOTIFICATIONS -->
+      @if (activeTab() === 'notifications') {
+        <div class="tab-content" role="tabpanel">
+          <app-settings-section
+            [title]="'Display & Timing'"
+            [flush]="true"
+            tip="Control floating toast notifications on this host screen, how long they stay visible, and where they anchor."
+          >
+            <svg section-icon lucideBell [size]="19"></svg>
+
+            <div class="list-row">
+              <div class="row-label-stack">
+                <span class="row-label">
+                  <label for="settings-toast-enabled">Enable toast notifications</label>
+                </span>
+                <small class="row-hint">
+                  Turn off to silence all floating toast pills on this display.
+                </small>
+              </div>
+              <input
+                id="settings-toast-enabled"
+                class="switch"
+                type="checkbox"
+                role="switch"
+                [checked]="toast.enabled()"
+                (change)="toast.setEnabled($any($event.target).checked)"
+              />
+            </div>
+
+            <div class="list-row" [class.is-disabled]="!toast.enabled()">
+              <div class="row-label-stack">
+                <span class="row-label"><span>Display duration</span></span>
+                <small class="row-hint">Applies to standard notifications and shortcut toggle pills.</small>
+              </div>
+              <div class="segmented" role="radiogroup" aria-label="Toast display duration">
+                @for (opt of toastDurationOptions; track opt.value) {
+                  <button
+                    type="button"
+                    [disabled]="!toast.enabled()"
+                    [class.selected]="toast.duration() === opt.value"
+                    (click)="toast.setDuration(opt.value)"
+                  >
+                    {{ opt.label }}
+                  </button>
+                }
+              </div>
+            </div>
+
+            <div class="list-row" [class.is-disabled]="!toast.enabled()">
+              <div class="row-label-stack">
+                <span class="row-label"><span>Screen position</span></span>
+                <small class="row-hint">Anchor floating pills along the top or bottom edge.</small>
+              </div>
+              <div class="segmented" role="radiogroup" aria-label="Toast screen position">
+                @for (opt of toastPositionOptions; track opt.value) {
+                  <button
+                    type="button"
+                    [disabled]="!toast.enabled()"
+                    [class.selected]="toast.position() === opt.value"
+                    (click)="toast.setPosition(opt.value)"
+                  >
+                    {{ opt.label }}
+                  </button>
+                }
+              </div>
+            </div>
+
+            <div class="list-row" [class.is-disabled]="!toast.enabled()">
+              <div class="row-label-stack">
+                <span class="row-label"><span>Preview toast</span></span>
+                <small class="row-hint">Send a sample pill to test current position and timing.</small>
+              </div>
+              <button
+                type="button"
+                class="pill-btn"
+                [disabled]="!toast.enabled()"
+                (click)="toast.sendTest()"
+              >
+                <svg lucideBell [size]="14" aria-hidden="true"></svg>
+                <span>Send test</span>
+              </button>
+            </div>
+          </app-settings-section>
+
+          <app-settings-section
+            [title]="'Categories'"
+            [flush]="true"
+            tip="Choose which types of host, catalog, party, and system activity show a toast."
+          >
+            <svg section-icon lucideSlidersHorizontal [size]="19"></svg>
+
+            <label class="list-row is-clickable" [class.is-disabled]="!toast.enabled()">
+              <div class="row-label-stack">
+                <span class="row-label"><span>Playback &amp; quick toggles</span></span>
+                <small class="row-hint">
+                  Key shift, tempo, guide vocals/melody, mic mute/monitor, Voice FX, Auto-Key, lyrics sync, and shortcut pills.
+                </small>
+              </div>
+              <input
+                class="switch"
+                type="checkbox"
+                role="switch"
+                [disabled]="!toast.enabled()"
+                [checked]="toast.showPlaybackToggles()"
+                (change)="toast.setShowPlaybackToggles($any($event.target).checked)"
+              />
+            </label>
+
+            <label class="list-row is-clickable" [class.is-disabled]="!toast.enabled()">
+              <div class="row-label-stack">
+                <span class="row-label"><span>Queue &amp; catalog activity</span></span>
+                <small class="row-hint">
+                  Songs queued/removed, separation finishes, imports, metadata/lyrics saves, playlists, and library tools.
+                </small>
+              </div>
+              <input
+                class="switch"
+                type="checkbox"
+                role="switch"
+                [disabled]="!toast.enabled()"
+                [checked]="toast.showQueueCatalog()"
+                (change)="toast.setShowQueueCatalog($any($event.target).checked)"
+              />
+            </label>
+
+            <label class="list-row is-clickable" [class.is-disabled]="!toast.enabled()">
+              <div class="row-label-stack">
+                <span class="row-label"><span>Party, singers &amp; phone remote</span></span>
+                <small class="row-hint">
+                  Singer profile joins/updates/removals, Party Remote QR &amp; PIN changes, and commands sent from guest phones.
+                </small>
+              </div>
+              <input
+                class="switch"
+                type="checkbox"
+                role="switch"
+                [disabled]="!toast.enabled()"
+                [checked]="toast.showPartyRemote()"
+                (change)="toast.setShowPartyRemote($any($event.target).checked)"
+              />
+            </label>
+
+            <label class="list-row is-clickable" [class.is-disabled]="!toast.enabled()">
+              <div class="row-label-stack">
+                <span class="row-label"><span>System, downloads &amp; alerts</span></span>
+                <small class="row-hint">
+                  Errors, warnings, model &amp; SoundFont downloads, and backup/settings actions.
+                </small>
+              </div>
+              <input
+                class="switch"
+                type="checkbox"
+                role="switch"
+                [disabled]="!toast.enabled()"
+                [checked]="toast.showErrors()"
+                (change)="toast.setShowErrors($any($event.target).checked)"
+              />
+            </label>
+          </app-settings-section>
+        </div>
+      }
+
+      <!-- TAB 5: KEYBOARD SHORTCUTS -->
       @if (activeTab() === 'shortcuts') {
         <div class="tab-content" role="tabpanel">
           <app-settings-section

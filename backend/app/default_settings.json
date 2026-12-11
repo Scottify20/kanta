@@ -51,6 +51,20 @@
     "announcement_intro_mode": "smart",
     "announcement_intro_threshold_sec": 10,
     "announcement_show_singers": true,
-    "up_next_lead_seconds": 18
+    "up_next_lead_seconds": 18,
+    "toast_enabled": true,
+    "toast_playback_toggles": true,
+    "toast_queue_catalog": true,
+    "toast_party_remote": true,
+    "toast_errors": true,
+    "toast_duration": "normal",
+    "toast_position": "top",
+    "party_remote_permission_mode": "full",
+    "party_remote_permission_preset": "basic",
+    "party_remote_permissions": {},
+    "party_remote_user_permissions": {},
+    "party_remote_host_profile_id": "",
+    "party_remote_queue_limit": 0,
+    "party_remote_ip": ""
   }
 }

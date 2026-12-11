@@ -179,7 +179,7 @@ export class AboutPanel implements OnInit {
     try {
       await navigator.clipboard.writeText(lines.join('\n'));
       this.copiedDiagnostics.set(true);
-      this.toast.success('System & app info copied.');
+      this.toast.success('System & app info copied.', undefined, { category: 'error' });
       setTimeout(() => this.copiedDiagnostics.set(false), 2000);
     } catch {
       this.toast.error('Could not copy diagnostics to clipboard.');

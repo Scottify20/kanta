@@ -391,6 +391,7 @@ def query_songs_page(
     singer_min_hz: Optional[float] = None,
     singer_max_hz: Optional[float] = None,
     singer_tessitura_max_hz: Optional[float] = None,
+    natural_fit_only: bool = False,
 ) -> tuple[list[dict[str, Any]], int]:
     where_parts: list[str] = []
     params: list[Any] = []
@@ -404,6 +405,10 @@ def query_songs_page(
         lyrics_filter=lyrics_filter,
         source_filter=source_filter,
         language=language,
+        natural_fit_only=natural_fit_only,
+        singer_min_hz=singer_min_hz,
+        singer_max_hz=singer_max_hz,
+        singer_tessitura_max_hz=singer_tessitura_max_hz,
     )
 
     join_sql = ""
@@ -451,7 +456,18 @@ def query_songs_page(
         order_sql = order_map.get(sort, "s.title_norm ASC")
 
     conn = get_conn()
-    count_key = ("songs", tuple(available_roots), lyrics_filter, source_filter, (language or "").strip().lower(), folded_q)
+    count_key = (
+        "songs",
+        tuple(available_roots),
+        lyrics_filter,
+        source_filter,
+        (language or "").strip().lower(),
+        folded_q,
+        bool(natural_fit_only),
+        singer_min_hz if natural_fit_only else None,
+        singer_max_hz if natural_fit_only else None,
+        singer_tessitura_max_hz if natural_fit_only else None,
+    )
     cached_total = _get_cached_count(count_key)
     if cached_total is not None:
         total = cached_total
@@ -484,13 +500,19 @@ def query_albums_page(
     offset: int = 0,
     limit: int = 100,
     sort: str = "az",
+    query: str = "",
 ) -> tuple[list[dict[str, Any]], int]:
     rebuild_facets_if_delimiters_changed()
     w_roots, params = root_filter_sql(available_roots)
+    q_norm = query.strip().casefold()
     album_where = (
         f"{w_roots} AND s.album_norm != 'midi karaoke' "
         "AND NOT (s.is_midi_only = 1 AND s.album_norm IN ('unknown album', ''))"
     )
+    if q_norm:
+        like = f"%{q_norm}%"
+        album_where += " AND (LOWER(s.display_album) LIKE ? OR LOWER(s.display_artist) LIKE ?)"
+        params.extend([like, like])
     order_map = {
         "az": "is_unknown ASC, album_norm ASC, LOWER(display_artist) ASC",
         "za": "is_unknown ASC, album_norm DESC, LOWER(display_artist) ASC",
@@ -503,7 +525,7 @@ def query_albums_page(
     order_sql = order_map.get(sort, order_map["az"])
     conn = get_conn()
 
-    count_key = ("albums", tuple(available_roots))
+    count_key = ("albums", tuple(available_roots), q_norm)
     cached_total = _get_cached_count(count_key)
     if cached_total is not None:
         total = cached_total
@@ -571,9 +593,16 @@ def query_artists_page(
     offset: int = 0,
     limit: int = 100,
     sort: str = "az",
+    query: str = "",
 ) -> tuple[list[dict[str, Any]], int]:
     rebuild_facets_if_delimiters_changed()
     w_roots, params = root_filter_sql(available_roots)
+    q_norm = query.strip().casefold()
+    where_sql = w_roots
+    if q_norm:
+        like = f"%{q_norm}%"
+        where_sql += " AND (LOWER(sa.display_artist) LIKE ? OR sa.artist_key LIKE ?)"
+        params.extend([like, like])
     order_map = {
         "az": "is_unknown ASC, sa.artist_key ASC",
         "za": "is_unknown ASC, sa.artist_key DESC",
@@ -583,7 +612,7 @@ def query_artists_page(
     order_sql = order_map.get(sort, order_map["az"])
     conn = get_conn()
 
-    count_key = ("artists", tuple(available_roots))
+    count_key = ("artists", tuple(available_roots), q_norm)
     cached_total = _get_cached_count(count_key)
     if cached_total is not None:
         total = cached_total
@@ -593,7 +622,7 @@ def query_artists_page(
             SELECT COUNT(DISTINCT sa.artist_key)
             FROM song_artists sa
             JOIN songs s ON s.path = sa.song_path
-            WHERE {w_roots}
+            WHERE {where_sql}
             """,
             params,
         ).fetchone()
@@ -618,7 +647,7 @@ def query_artists_page(
             MAX(s.date_added) AS max_added
         FROM song_artists sa
         JOIN songs s ON s.path = sa.song_path
-        WHERE {w_roots}
+        WHERE {where_sql}
         GROUP BY sa.artist_key
         ORDER BY {order_sql}
         LIMIT ? OFFSET ?
@@ -649,9 +678,16 @@ def query_genres_page(
     offset: int = 0,
     limit: int = 100,
     sort: str = "az",
+    query: str = "",
 ) -> tuple[list[dict[str, Any]], int]:
     rebuild_facets_if_delimiters_changed()
     w_roots, params = root_filter_sql(available_roots)
+    q_norm = query.strip().casefold()
+    where_sql = w_roots
+    if q_norm:
+        like = f"%{q_norm}%"
+        where_sql += " AND (LOWER(sg.display_genre) LIKE ? OR sg.genre_key LIKE ?)"
+        params.extend([like, like])
     order_map = {
         "az": "is_unknown ASC, sg.genre_key ASC",
         "za": "is_unknown ASC, sg.genre_key DESC",
@@ -665,7 +701,7 @@ def query_genres_page(
     order_sql = order_map.get(sort, order_map["az"])
     conn = get_conn()
 
-    count_key = ("genres", tuple(available_roots))
+    count_key = ("genres", tuple(available_roots), q_norm)
     cached_total = _get_cached_count(count_key)
     if cached_total is not None:
         total = cached_total
@@ -675,7 +711,7 @@ def query_genres_page(
             SELECT COUNT(DISTINCT sg.genre_key)
             FROM song_genres sg
             JOIN songs s ON s.path = sg.song_path
-            WHERE {w_roots}
+            WHERE {where_sql}
             """,
             params,
         ).fetchone()
@@ -697,7 +733,7 @@ def query_genres_page(
             MAX(s.date_added) AS max_added
         FROM song_genres sg
         JOIN songs s ON s.path = sg.song_path
-        WHERE {w_roots}
+        WHERE {where_sql}
         GROUP BY sg.genre_key
         ORDER BY {order_sql}
         LIMIT ? OFFSET ?

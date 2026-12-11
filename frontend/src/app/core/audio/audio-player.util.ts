@@ -7,11 +7,20 @@ export interface ReplayGainInfo {
   albumPeak?: string | number | null;
 }
 
+export type InstrumentStemId = 'drums' | 'bass' | 'guitar' | 'piano' | 'other';
+
+export interface InstrumentStemSource {
+  id: InstrumentStemId;
+  label: string;
+  url: string;
+}
+
 export interface StemSources {
   vocals: string;
   instrumental: string;
   backing?: string | null;
   master?: string | null;
+  instruments?: InstrumentStemSource[];
   replayGain?: ReplayGainInfo;
   formantBaseHz?: number | null;
   vocalGender?: 'male' | 'female' | 'neutral' | null;

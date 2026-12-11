@@ -18,6 +18,7 @@ import {
   MAX_VOLUME_BOOST_DB,
   PlaybackSourceMode,
 } from '../../../../core/audio/audio-player.service';
+import type { InstrumentStemId } from '../../../../core/audio/audio-player.util';
 import { MelodyGuideSynthService } from '../../../../core/audio/melody-guide-synth.service';
 import { MicPitchService } from '../../../../core/audio/mic-pitch.service';
 import {
@@ -28,7 +29,13 @@ import { resolveSongMidiMelodyChannels } from '../../../../core/api/songs.servic
 import { PlayerControllerService } from '../../data-access/player-controller.service';
 
 export type MixPreset = 'karaoke' | 'guide' | 'original';
-type SliderChannel = 'vocals' | 'backing' | 'instrumental' | 'melody' | 'boost';
+type SliderChannel =
+  | 'vocals'
+  | 'backing'
+  | 'instrumental'
+  | 'melody'
+  | 'boost'
+  | InstrumentStemId;
 
 const PRESET_ORDER: readonly MixPreset[] = ['karaoke', 'guide', 'original'];
 
@@ -70,6 +77,9 @@ export class StemVolumeControl {
 
   readonly draggingChannel = signal<SliderChannel | null>(null);
   readonly instrumentDrawerOpen = signal(false);
+  readonly instrumentsDrawerOpen = signal(false);
+
+  private readonly lastInstrumentStemVols = new Map<InstrumentStemId, number>();
 
   readonly isMidiMode = computed(
     () => (this.controller?.playbackMode() ?? this.audioPlayer.playbackMode()) === 'midi',
@@ -80,6 +90,13 @@ export class StemVolumeControl {
   );
   readonly switchingToMode = computed(() => this.controller?.switchingToMode() ?? null);
   readonly hasBacking = computed(() => !this.isMidiMode() && this.audioPlayer.hasBackingVocals());
+  readonly instrumentStems = computed(() =>
+    this.isMidiMode() ? [] : this.audioPlayer.availableInstrumentStems(),
+  );
+  readonly instrumentStemCustomized = computed(() => {
+    const vols = this.audioPlayer.instrumentStemVolumes();
+    return this.instrumentStems().some((s) => (vols[s.id] ?? 1) < 0.99);
+  });
   readonly hasPlayableMelodyGuide = computed(
     () => !this.isMidiMode() && this.melodyGuide.hasGuide(),
   );
@@ -364,6 +381,41 @@ export class StemVolumeControl {
     const value = Number((event.target as HTMLInputElement).value);
     if (value > 0.01) this.lastInstrumental = value;
     this.audioPlayer.setInstrumentalVolume(value);
+  }
+
+  toggleInstrumentsDrawer(): void {
+    this.instrumentsDrawerOpen.update((open) => !open);
+  }
+
+  instrumentStemVolume(id: InstrumentStemId): number {
+    return this.audioPlayer.instrumentStemVolumes()[id] ?? 1;
+  }
+
+  instrumentStemPercent(id: InstrumentStemId): number {
+    return Math.round(this.instrumentStemVolume(id) * 100);
+  }
+
+  toggleInstrumentStemMute(id: InstrumentStemId): void {
+    this.draggingChannel.set(null);
+    const cur = this.instrumentStemVolume(id);
+    if (cur > 0.01) {
+      this.lastInstrumentStemVols.set(id, cur);
+      this.audioPlayer.setInstrumentStemVolume(id, 0);
+    } else {
+      const prev = this.lastInstrumentStemVols.get(id) ?? 1;
+      this.audioPlayer.setInstrumentStemVolume(id, prev > 0.01 ? prev : 1);
+    }
+  }
+
+  setInstrumentStemVolume(id: InstrumentStemId, event: Event): void {
+    const value = Number((event.target as HTMLInputElement).value);
+    if (value > 0.01) this.lastInstrumentStemVols.set(id, value);
+    this.audioPlayer.setInstrumentStemVolume(id, value);
+  }
+
+  resetInstrumentStems(): void {
+    this.draggingChannel.set(null);
+    this.audioPlayer.resetInstrumentStems();
   }
 
   setMelodyVolume(event: Event): void {

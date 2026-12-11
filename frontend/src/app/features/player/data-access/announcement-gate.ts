@@ -31,6 +31,9 @@ export class AnnouncementGate {
   readonly announcement = signal<SongAnnouncement | null>(null);
   readonly prePlayClock = signal<PrePlayClock | null>(null);
 
+  /** True when an auto-staged first queued track is showing its announcement calmly prior to user interaction. */
+  readonly isStaged = signal(false);
+
   /** True while announcement wait or pre-play lead-in padding is actively running (before audio starts). */
   readonly leadInActive = signal(false);
   /** True when the user explicitly paused during the announcement or pre-play countdown. */
@@ -97,6 +100,7 @@ export class AnnouncementGate {
     payload: Omit<SongAnnouncement, 'id' | 'exiting' | 'durationMs' | 'originRect'>,
   ): { id: number; holdDone: Promise<void> } {
     this.cancel();
+    this.isStaged.set(false);
     const id = ++this.announcementSeq;
     const reducedMotion = this.prefersReducedMotion();
     const durationMs = reducedMotion ? 600 : this.playbackSettings.announcementDurationMs();
@@ -128,6 +132,23 @@ export class AnnouncementGate {
     });
 
     return { id, holdDone };
+  }
+
+  /** Shows an announcement calmly without auto-starting a countdown timer until interacted with or played. */
+  showStaged(
+    payload: Omit<SongAnnouncement, 'id' | 'exiting' | 'durationMs' | 'originRect'>,
+  ): number {
+    this.cancel();
+    const id = ++this.announcementSeq;
+    this.isStaged.set(true);
+    this.announcement.set({
+      ...payload,
+      id,
+      originRect: null,
+      durationMs: 0,
+      exiting: false,
+    });
+    return id;
   }
 
   update(announceId: number, updater: (current: SongAnnouncement) => SongAnnouncement): void {
@@ -242,6 +263,12 @@ export class AnnouncementGate {
       return;
     }
 
+    if (this.isStaged()) {
+      this.isStaged.set(false);
+      void this.finish(active.id);
+      return;
+    }
+
     if (!autoPlay) {
       this.suppressAutoplayAnnouncementId = active.id;
     }
@@ -353,6 +380,7 @@ export class AnnouncementGate {
     resolve?.();
     const waiters = this.unpauseResolvers.splice(0);
     for (const fn of waiters) fn();
+    this.isStaged.set(false);
     this.announcement.set(null);
   }
 

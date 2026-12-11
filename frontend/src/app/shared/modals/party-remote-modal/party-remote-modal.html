@@ -1,0 +1,512 @@
+<app-modal-shell
+  [open]="remote.modalOpen()"
+  maxWidth="36rem"
+  surfaceVariant="queue-glass"
+  ariaLabelledBy="party-remote-modal-title"
+  (closed)="close()"
+>
+  <div class="remote-modal">
+    <header class="modal-header">
+      <div class="header-title-group">
+        <span class="header-icon" [class.is-live]="remote.enabled()" aria-hidden="true">
+          <svg lucideQrCode [size]="18"></svg>
+        </span>
+        <div class="header-copy">
+          <h2 id="party-remote-modal-title">Party Remote</h2>
+          <span class="header-status" [class.is-live]="remote.enabled()">
+            <span class="status-dot" aria-hidden="true"></span>
+            @if (remote.enabled()) {
+              <span class="tabular">{{ guestCountLabel() }}</span>
+            } @else {
+              <span>Off · Local loopback only</span>
+            }
+          </span>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <input
+          class="switch"
+          type="checkbox"
+          role="switch"
+          aria-label="Enable Party Remote"
+          [disabled]="remote.busy()"
+          [checked]="remote.enabled()"
+          (change)="onToggleEnabled($any($event.target).checked)"
+        />
+        <button
+          type="button"
+          class="close-btn"
+          aria-label="Close Party Remote"
+          appTooltip="Close"
+          (click)="close()"
+        >
+          <svg lucideX [size]="16" aria-hidden="true"></svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Compact tab switcher -->
+    <div class="modal-tabs" role="tablist" aria-label="Party Remote sections">
+      <button
+        type="button"
+        role="tab"
+        class="modal-tab-btn"
+        [class.is-active]="activeTab() === 'qr'"
+        [attr.aria-selected]="activeTab() === 'qr'"
+        (click)="activeTab.set('qr')"
+      >
+        <svg lucideQrCode [size]="14" aria-hidden="true"></svg>
+        <span>QR &amp; Host</span>
+      </button>
+      <button
+        type="button"
+        role="tab"
+        class="modal-tab-btn"
+        [class.is-active]="activeTab() === 'permissions'"
+        [attr.aria-selected]="activeTab() === 'permissions'"
+        (click)="activeTab.set('permissions')"
+      >
+        <svg lucideShield [size]="14" aria-hidden="true"></svg>
+        <span>Permissions</span>
+        @if (customUserCount() > 0) {
+          <span class="tab-badge tabular">+{{ customUserCount() }}</span>
+        }
+      </button>
+    </div>
+
+    <div class="modal-body">
+      @if (remote.error(); as err) {
+        <div class="error-banner" role="alert">{{ err }}</div>
+      }
+
+      @if (activeTab() === 'qr') {
+        <!-- Active QR Code Stage -->
+        <div class="collapse-stage" [class.is-open]="remote.enabled()">
+          <div class="collapse-inner">
+            <section class="qr-stage" aria-label="Party Remote QR Code">
+              <div class="qr-column">
+                @if (qrSvg(); as qr) {
+                  <div class="qr-plate" [class.is-rotating]="rotating()">
+                    <svg
+                      class="qr-svg"
+                      [attr.viewBox]="qr.viewBox"
+                      shape-rendering="crispEdges"
+                      role="img"
+                      aria-label="Scan this QR code with your phone to join Kanta Party Remote"
+                    >
+                      <rect
+                        x="0"
+                        y="0"
+                        [attr.width]="qr.viewBoxSize"
+                        [attr.height]="qr.viewBoxSize"
+                        fill="#ffffff"
+                      />
+                      <path [attr.d]="qr.path" fill="#0b0f17" />
+                    </svg>
+                  </div>
+                } @else {
+                  <div class="qr-plate is-empty">
+                    <svg lucideWifi [size]="28" aria-hidden="true"></svg>
+                    <span>No LAN IP detected</span>
+                  </div>
+                }
+              </div>
+
+              <div class="qr-details">
+                <div class="qr-details-head">
+                  <span class="detail-eyebrow">Scan on same Wi-Fi</span>
+                  <app-info-tip
+                    text="Guests open this link in their phone browser—no app install or internet required. On Windows, allow Kanta on Private networks if prompted by Windows Firewall."
+                  />
+                </div>
+
+                <div class="guest-stat-pill">
+                  <svg lucideUsers [size]="14" aria-hidden="true"></svg>
+                  <span class="tabular">{{ guestCountLabel() }}</span>
+                </div>
+
+                @if (remote.qrUrl(); as url) {
+                  <div class="url-box">
+                    <code class="url-text" [title]="url">{{ url }}</code>
+                    <button
+                      type="button"
+                      class="url-copy-btn"
+                      [class.is-copied]="copied()"
+                      [appTooltip]="copied() ? 'Copied' : 'Copy link'"
+                      aria-label="Copy Party Remote link"
+                      (click)="copyUrl()"
+                    >
+                      @if (copied()) {
+                        <svg lucideCheck [size]="14" aria-hidden="true"></svg>
+                      } @else {
+                        <svg lucideCopy [size]="14" aria-hidden="true"></svg>
+                      }
+                    </button>
+                  </div>
+                }
+
+                <div class="qr-action-row">
+                  <button
+                    type="button"
+                    class="pill-btn"
+                    [disabled]="remote.busy()"
+                    appTooltip="Generates a new session token and disconnects existing phones immediately"
+                    (click)="onRotateCode()"
+                  >
+                    <svg lucideRefreshCw [size]="14" aria-hidden="true"></svg>
+                    <span>Rotate code</span>
+                  </button>
+                </div>
+              </div>
+            </section>
+
+            @if (hasMultipleAdapters()) {
+              <div class="adapter-row">
+                <div class="row-label">
+                  <span>Network adapter</span>
+                  <app-info-tip
+                    text="Choose the Wi-Fi or Ethernet adapter shared with your guests' phones if auto-detection picked a secondary network."
+                  />
+                </div>
+                <app-dropdown
+                  label="LAN network adapter"
+                  [options]="adapterOptions()"
+                  [value]="remote.selectedIp()"
+                  (valueChange)="onAdapterChange($event)"
+                />
+              </div>
+            }
+          </div>
+        </div>
+
+        <!-- Idle state when Party Remote is turned off -->
+        <div class="collapse-stage" [class.is-open]="!remote.enabled()">
+          <div class="collapse-inner">
+            <div class="idle-card">
+              <div class="idle-icon" aria-hidden="true">
+                <svg lucideWifi [size]="20"></svg>
+              </div>
+              <div class="idle-copy">
+                <strong>Let guests browse and queue songs from their phones</strong>
+                <p>
+                  Opens a guest-only local Wi-Fi gateway with a private session code. Your settings,
+                  files, and library tools remain locked to this computer.
+                </p>
+              </div>
+              <button
+                type="button"
+                class="cta-btn"
+                [disabled]="remote.busy()"
+                (click)="onToggleEnabled(true)"
+              >
+                <svg lucideQrCode [size]="15" aria-hidden="true"></svg>
+                <span>Turn on Party Remote</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="hairline"></div>
+
+        <!-- Host Identity & Optional Host PIN -->
+        <section class="host-security-card" aria-label="Host admin and PIN security">
+          <div class="setting-row">
+            <div class="row-label-stack">
+              <span class="row-label">
+                <svg lucideCrown [size]="14" class="icon-amber" aria-hidden="true"></svg>
+                <span>Host singer</span>
+                <app-info-tip
+                  text="Optionally designate a household profile as the Host. You can also set this from Settings → Singers & Party."
+                />
+              </span>
+              <small class="row-hint">Shown as Host on connected phones</small>
+            </div>
+            <div class="host-dropdown-wrap">
+              <app-dropdown
+                label="Host singer profile"
+                [options]="hostProfileOptions()"
+                [value]="remote.hostProfileId() ?? ''"
+                (valueChange)="onHostProfileChange($event)"
+              />
+            </div>
+          </div>
+
+          <div class="hairline is-subtle"></div>
+
+          <div class="setting-row">
+            <div class="row-label-stack">
+              <span class="row-label">
+                <svg lucideKeyRound [size]="14" class="icon-amber" aria-hidden="true"></svg>
+                <span>Host PIN</span>
+                <app-info-tip
+                  text="Optional PIN allowing the Host to unlock full admin controls & permission editing from their own phone. Without a PIN, permissions can only be changed on this computer."
+                />
+              </span>
+              <small class="row-hint">
+                @if (remote.hasHostPin()) {
+                  PIN set · Enter PIN on phone to unlock full Host controls
+                } @else {
+                  No PIN set · Permissions can only be changed on this device
+                }
+              </small>
+            </div>
+
+            <div class="pin-actions">
+              @if (!pinEditing()) {
+                <button type="button" class="pill-btn" (click)="startPinEdit()">
+                  <svg lucideLock [size]="13" aria-hidden="true"></svg>
+                  <span>{{ remote.hasHostPin() ? 'Change PIN' : 'Set Host PIN' }}</span>
+                </button>
+                @if (remote.hasHostPin()) {
+                  <button
+                    type="button"
+                    class="pill-btn is-danger"
+                    [disabled]="pinSaving()"
+                    (click)="removeHostPin()"
+                  >
+                    Remove
+                  </button>
+                }
+              }
+            </div>
+          </div>
+
+          <div class="collapse-stage" [class.is-open]="pinEditing()">
+            <div class="collapse-inner">
+              <form class="pin-editor-row" (submit)="$event.preventDefault(); saveHostPin()">
+                <input
+                  type="password"
+                  class="pin-input"
+                  autocomplete="new-password"
+                  placeholder="Enter 4–32 character PIN"
+                  maxlength="32"
+                  [value]="pinInput()"
+                  (input)="pinInput.set($any($event.target).value)"
+                />
+                <button
+                  type="submit"
+                  class="cta-btn is-compact"
+                  [disabled]="pinSaving() || pinInput().trim().length < 4"
+                >
+                  Save
+                </button>
+                <button type="button" class="pill-btn is-compact" (click)="cancelPinEdit()">
+                  Cancel
+                </button>
+              </form>
+            </div>
+          </div>
+        </section>
+      }
+
+      @if (activeTab() === 'permissions') {
+        <section class="settings-list" aria-label="Guest permissions and safeguards">
+          <!-- Permission Preset Selector -->
+          <div class="preset-block">
+            <div class="row-label-stack">
+              <span class="row-label">
+                <svg lucideShield [size]="14" aria-hidden="true"></svg>
+                <span>Default remote preset</span>
+                @if (remote.permissionPreset() === 'custom') {
+                  <span class="custom-pill">Custom</span>
+                }
+              </span>
+              <small class="row-hint">{{ activePresetSummary() }}</small>
+            </div>
+
+            <div class="segmented is-full" role="radiogroup" aria-label="Default permission preset">
+              @for (preset of presetOptions; track preset.id) {
+                <button
+                  type="button"
+                  [class.selected]="remote.permissionPreset() === preset.id"
+                  [attr.aria-checked]="remote.permissionPreset() === preset.id"
+                  role="radio"
+                  (click)="onPresetChange(preset.id)"
+                >
+                  {{ preset.label }}
+                </button>
+              }
+            </div>
+          </div>
+
+          <!-- Per-Guest Queue Limit -->
+          <div class="setting-row">
+            <div class="row-label-stack">
+              <span class="row-label">
+                <span>Queue limit per guest</span>
+                <app-info-tip
+                  text="Caps how many unplayed songs a single phone can hold in the queue at once. PIN-unlocked Hosts bypass this limit."
+                />
+              </span>
+              <small class="row-hint">
+                {{
+                  remote.queueLimit() === 0
+                    ? 'Unlimited unplayed songs per phone'
+                    : 'Max ' + remote.queueLimit() + ' unplayed ' + (remote.queueLimit() === 1 ? 'song' : 'songs') + ' per phone'
+                }}
+              </small>
+            </div>
+
+            <div class="segmented is-compact" role="radiogroup" aria-label="Per-guest queue limit">
+              @for (opt of queueLimitOptions; track opt.value) {
+                <button
+                  type="button"
+                  class="tabular"
+                  [class.selected]="remote.queueLimit() === opt.value"
+                  [attr.aria-checked]="remote.queueLimit() === opt.value"
+                  role="radio"
+                  (click)="onQueueLimit(opt.value)"
+                >
+                  {{ opt.label }}
+                </button>
+              }
+            </div>
+          </div>
+
+          <div class="hairline"></div>
+
+          <!-- Collapsible Granular Permission Switches -->
+          <div class="accordion-card">
+            <button
+              type="button"
+              class="accordion-trigger"
+              [attr.aria-expanded]="granularExpanded()"
+              (click)="granularExpanded.set(!granularExpanded())"
+            >
+              <span class="accordion-title">
+                <svg lucideSlidersHorizontal [size]="15" aria-hidden="true"></svg>
+                <span>Fine-tune granular permissions</span>
+              </span>
+              <svg
+                lucideChevronDown
+                [size]="16"
+                class="chevron"
+                [class.is-open]="granularExpanded()"
+                aria-hidden="true"
+              ></svg>
+            </button>
+
+            <div class="collapse-stage" [class.is-open]="granularExpanded()">
+              <div class="collapse-inner">
+                <div class="granular-groups">
+                  @for (group of permissionGroups; track group.id) {
+                    <div class="perm-group">
+                      <span class="perm-group-title">{{ group.label }}</span>
+                      @for (item of group.items; track item.key) {
+                        <label class="perm-row">
+                          <span class="perm-copy">
+                            <strong>{{ item.label }}</strong>
+                            <small>{{ item.description }}</small>
+                          </span>
+                          <input
+                            class="switch"
+                            type="checkbox"
+                            role="switch"
+                            [checked]="remote.permissions()[item.key]"
+                            (change)="onTogglePermission(item.key, $any($event.target).checked)"
+                          />
+                        </label>
+                      }
+                    </div>
+                  }
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Collapsible Per-Singer Elevated Permissions -->
+          <div class="accordion-card">
+            <button
+              type="button"
+              class="accordion-trigger"
+              [attr.aria-expanded]="perUserExpanded()"
+              (click)="perUserExpanded.set(!perUserExpanded())"
+            >
+              <span class="accordion-title">
+                <svg lucideUserCheck [size]="15" aria-hidden="true"></svg>
+                <span>Per-singer elevated permissions</span>
+                @if (customUserCount() > 0) {
+                  <span class="custom-pill tabular">{{ customUserCount() }} active</span>
+                }
+              </span>
+              <svg
+                lucideChevronDown
+                [size]="16"
+                class="chevron"
+                [class.is-open]="perUserExpanded()"
+                aria-hidden="true"
+              ></svg>
+            </button>
+
+            <div class="collapse-stage" [class.is-open]="perUserExpanded()">
+              <div class="collapse-inner">
+                <div class="per-user-body">
+                  @if (allKnownSingers().length === 0) {
+                    <p class="empty-hint">
+                      Add household profiles or let a guest join first to grant per-singer permissions.
+                    </p>
+                  } @else {
+                    <div class="user-picker-row">
+                      <app-dropdown
+                        label="Choose singer"
+                        [options]="singerOverrideOptions()"
+                        [value]="activeOverrideSingerId()"
+                        (valueChange)="onSelectOverrideUser($event)"
+                      />
+                      @if (activeUserOverride()) {
+                        <button type="button" class="pill-btn is-compact" (click)="clearUserOverride()">
+                          Reset
+                        </button>
+                      }
+                    </div>
+
+                    <div class="user-preset-row">
+                      <button
+                        type="button"
+                        class="mini-chip"
+                        [class.selected]="!activeUserOverride()?.preset"
+                        (click)="onUserPresetChange('default')"
+                      >
+                        Global default
+                      </button>
+                      @for (preset of presetOptions; track preset.id) {
+                        <button
+                          type="button"
+                          class="mini-chip"
+                          [class.selected]="activeUserOverride()?.preset === preset.id"
+                          (click)="onUserPresetChange(preset.id)"
+                        >
+                          {{ preset.label }}
+                        </button>
+                      }
+                    </div>
+
+                    <div class="user-perm-grid">
+                      @for (group of permissionGroups; track group.id) {
+                        @for (item of group.items; track item.key) {
+                          <label class="perm-row is-compact">
+                            <span class="perm-copy">
+                              <strong>{{ item.label }}</strong>
+                            </span>
+                            <input
+                              class="switch"
+                              type="checkbox"
+                              role="switch"
+                              [checked]="userEffectiveValue(item.key)"
+                              (change)="onUserTogglePermission(item.key, $any($event.target).checked)"
+                            />
+                          </label>
+                        }
+                      }
+                    </div>
+                  }
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      }
+    </div>
+  </div>
+</app-modal-shell>

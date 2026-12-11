@@ -59,7 +59,11 @@
     <header class="mix-header">
       <div class="mix-title-group">
         <strong>Audio mix</strong>
-        @if (hasBacking()) {
+        @if (instrumentStems().length > 0 && !isMidiMode()) {
+          <span class="mode-badge" appTooltip="Individual Drums, Bass, Guitar, Piano & Other stems available">
+            Multi-Stem
+          </span>
+        } @else if (hasBacking()) {
           <span class="mode-badge" appTooltip="Independent lead and backing vocal stems active">
             3-Stem
           </span>
@@ -299,6 +303,105 @@
           </div>
         </div>
       </div>
+
+      @if (instrumentStems().length > 0 && !isMidiMode()) {
+        <div class="instruments-section">
+          <div class="instruments-bar">
+            <button
+              type="button"
+              class="instruments-toggle"
+              [class.is-open]="instrumentsDrawerOpen()"
+              [class.is-custom]="instrumentStemCustomized()"
+              [attr.aria-expanded]="instrumentsDrawerOpen()"
+              (click)="toggleInstrumentsDrawer()"
+            >
+              <svg lucideSlidersHorizontal [size]="12" aria-hidden="true"></svg>
+              <span>Instruments ({{ instrumentStems().length }})</span>
+              @if (instrumentStemCustomized()) {
+                <span class="custom-dot" aria-hidden="true"></span>
+              }
+              <svg
+                lucideChevronDown
+                class="chevron-icon"
+                [class.is-rotated]="instrumentsDrawerOpen()"
+                [size]="12"
+                aria-hidden="true"
+              ></svg>
+            </button>
+
+            @if (instrumentStemCustomized()) {
+              <button
+                type="button"
+                class="inst-reset-btn"
+                appTooltip="Reset all instruments to 100%"
+                (click)="resetInstrumentStems()"
+              >
+                <svg lucideRotateCcw [size]="11" aria-hidden="true"></svg>
+                <span>Reset</span>
+              </button>
+            }
+          </div>
+
+          <div
+            class="instrument-collapse"
+            [class.is-open]="instrumentsDrawerOpen()"
+            [attr.aria-hidden]="!instrumentsDrawerOpen()"
+            [attr.inert]="!instrumentsDrawerOpen() ? '' : null"
+          >
+            <div class="instrument-collapse-inner">
+              <div class="instruments-list">
+                @for (inst of instrumentStems(); track inst.id) {
+                  @let pct = instrumentStemPercent(inst.id);
+                  <div
+                    class="channel-row is-sub-stem"
+                    [class.is-muted]="pct === 0"
+                    [class.is-dragging]="draggingChannel() === inst.id"
+                  >
+                    <button
+                      type="button"
+                      class="channel-mute-btn is-sm"
+                      [class.is-muted]="pct === 0"
+                      [attr.aria-label]="(pct === 0 ? 'Unmute ' : 'Mute ') + inst.label"
+                      (click)="toggleInstrumentStemMute(inst.id)"
+                    >
+                      @if (pct === 0) {
+                        <svg lucideVolumeX [size]="13"></svg>
+                      } @else {
+                        <svg lucideGuitar [size]="13"></svg>
+                      }
+                    </button>
+
+                    <div class="channel-body">
+                      <div class="channel-meta">
+                        <span class="channel-name">{{ inst.label }}</span>
+                        <output [class.is-zero]="pct === 0">{{ pct }}%</output>
+                      </div>
+                      <div class="slider-control is-compact" [style.--fill]="instrumentStemVolume(inst.id)">
+                        <span class="slider-track" aria-hidden="true">
+                          <span class="slider-fill"></span>
+                        </span>
+                        <input
+                          type="range"
+                          min="0"
+                          max="1"
+                          step="0.01"
+                          [value]="instrumentStemVolume(inst.id)"
+                          (pointerdown)="startDrag(inst.id)"
+                          (pointerup)="endDrag(inst.id)"
+                          (pointercancel)="endDrag(inst.id)"
+                          (blur)="endDrag(inst.id)"
+                          (input)="setInstrumentStemVolume(inst.id, $event)"
+                          [attr.aria-label]="inst.label + ' volume'"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                }
+              </div>
+            </div>
+          </div>
+        </div>
+      }
     </div>
 
     <!-- Unified Guide Melody Card (Single Switch + Smooth Expandable Controls) -->

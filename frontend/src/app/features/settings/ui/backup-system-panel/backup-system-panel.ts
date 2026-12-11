@@ -176,7 +176,9 @@ export class BackupSystemPanel {
       link.download = `kanta-backup-${stamp}.json`;
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
-      this.toast.success(`Backup exported (${selected.length} categories).`);
+      this.toast.success(`Backup exported (${selected.length} categories).`, undefined, {
+        category: 'error',
+      });
     } catch (error) {
       this.toast.error(this.errorMessage(error, 'Could not export backup.'));
     } finally {
@@ -221,7 +223,7 @@ export class BackupSystemPanel {
       );
       this.backupImported.emit(result);
       this.clearImport();
-      this.toast.success('Backup restored.');
+      this.toast.success('Backup restored.', undefined, { category: 'error' });
     } catch (error) {
       this.importError.set(this.errorMessage(error, 'Could not restore backup.'));
     } finally {
@@ -242,7 +244,7 @@ export class BackupSystemPanel {
       );
       this.resetModalOpen.set(false);
       this.settingsReset.emit(settings);
-      this.toast.success('Settings reset to defaults.');
+      this.toast.success('Settings reset to defaults.', undefined, { category: 'error' });
     } catch (error) {
       this.toast.error(this.errorMessage(error, 'Could not reset settings.'));
     } finally {
