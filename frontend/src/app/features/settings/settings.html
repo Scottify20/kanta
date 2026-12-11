@@ -1106,15 +1106,15 @@
           </app-settings-section>
 
           <app-settings-section
-            [title]="'Categories'"
+            [title]="'Host Activity'"
             [flush]="true"
-            tip="Choose which types of host, catalog, party, and system activity show a toast."
+            tip="Choose which actions on this host screen trigger a toast notification."
           >
             <svg section-icon lucideSlidersHorizontal [size]="19"></svg>
 
             <label class="list-row is-clickable" [class.is-disabled]="!toast.enabled()">
               <div class="row-label-stack">
-                <span class="row-label"><span>Playback &amp; quick toggles</span></span>
+                <span class="row-label"><span>Playback &amp; audio controls</span></span>
                 <small class="row-hint">
                   Key shift, tempo, guide vocals/melody, mic mute/monitor, Voice FX, Auto-Key, lyrics sync, and shortcut pills.
                 </small>
@@ -1131,9 +1131,9 @@
 
             <label class="list-row is-clickable" [class.is-disabled]="!toast.enabled()">
               <div class="row-label-stack">
-                <span class="row-label"><span>Queue &amp; catalog activity</span></span>
+                <span class="row-label"><span>Queue, catalog &amp; playlists</span></span>
                 <small class="row-hint">
-                  Songs queued/removed, separation finishes, imports, metadata/lyrics saves, playlists, and library tools.
+                  Songs queued/removed on host, separation finishes, imports, metadata/lyrics saves, playlists, and library tools.
                 </small>
               </div>
               <input
@@ -1148,9 +1148,9 @@
 
             <label class="list-row is-clickable" [class.is-disabled]="!toast.enabled()">
               <div class="row-label-stack">
-                <span class="row-label"><span>Party, singers &amp; phone remote</span></span>
+                <span class="row-label"><span>Singers &amp; party session</span></span>
                 <small class="row-hint">
-                  Singer profile joins/updates/removals, Party Remote QR &amp; PIN changes, and commands sent from guest phones.
+                  Household singer profile updates, guest joins/removals on host, and Party Remote QR status changes.
                 </small>
               </div>
               <input
@@ -1158,8 +1158,8 @@
                 type="checkbox"
                 role="switch"
                 [disabled]="!toast.enabled()"
-                [checked]="toast.showPartyRemote()"
-                (change)="toast.setShowPartyRemote($any($event.target).checked)"
+                [checked]="toast.showHostParty()"
+                (change)="toast.setShowHostParty($any($event.target).checked)"
               />
             </label>
 
@@ -1179,6 +1179,99 @@
                 (change)="toast.setShowErrors($any($event.target).checked)"
               />
             </label>
+          </app-settings-section>
+
+          <app-settings-section
+            [title]="'Phone Remote Activity'"
+            [flush]="true"
+            tip="Fine-tune toast notifications triggered by guests or co-hosts using QR Party Remote."
+          >
+            <svg section-icon lucideQrCode [size]="19"></svg>
+
+            <label class="list-row is-clickable" [class.is-disabled]="!toast.enabled()">
+              <div class="row-label-stack">
+                <span class="row-label"><span>Show Phone Remote notifications</span></span>
+                <small class="row-hint">
+                  Master switch for actions performed from connected mobile phones.
+                </small>
+              </div>
+              <input
+                class="switch"
+                type="checkbox"
+                role="switch"
+                [disabled]="!toast.enabled()"
+                [checked]="toast.showPartyRemote()"
+                (change)="toast.setShowPartyRemote($any($event.target).checked)"
+              />
+            </label>
+
+            <div
+              class="collapse-block"
+              [class.is-open]="toast.enabled() && toast.showPartyRemote()"
+              [attr.inert]="!toast.enabled() || !toast.showPartyRemote() ? '' : null"
+            >
+              <div class="collapse-inner">
+                <label class="list-row is-sub is-clickable">
+                  <div class="row-label-stack">
+                    <span class="row-label"><span>Playback &amp; stage controls</span></span>
+                    <small class="row-hint">Play/pause, skip, restart/previous, seek, key, tempo, and guide vocal/melody.</small>
+                  </div>
+                  <input
+                    class="switch"
+                    type="checkbox"
+                    role="switch"
+                    [disabled]="!toast.enabled() || !toast.showPartyRemote()"
+                    [checked]="toast.showRemotePlayback()"
+                    (change)="toast.setShowRemotePlayback($any($event.target).checked)"
+                  />
+                </label>
+
+                <label class="list-row is-sub is-clickable">
+                  <div class="row-label-stack">
+                    <span class="row-label"><span>Queue &amp; singer assignments</span></span>
+                    <small class="row-hint">Songs added, removed, reordered, or reassigned from phones.</small>
+                  </div>
+                  <input
+                    class="switch"
+                    type="checkbox"
+                    role="switch"
+                    [disabled]="!toast.enabled() || !toast.showPartyRemote()"
+                    [checked]="toast.showRemoteQueue()"
+                    (change)="toast.setShowRemoteQueue($any($event.target).checked)"
+                  />
+                </label>
+
+                <label class="list-row is-sub is-clickable">
+                  <div class="row-label-stack">
+                    <span class="row-label"><span>Audio mix, mic &amp; Voice FX</span></span>
+                    <small class="row-hint">Stem balances, mic mute/monitor, Voice FX presets, and vocal timbre.</small>
+                  </div>
+                  <input
+                    class="switch"
+                    type="checkbox"
+                    role="switch"
+                    [disabled]="!toast.enabled() || !toast.showPartyRemote()"
+                    [checked]="toast.showRemoteMix()"
+                    (change)="toast.setShowRemoteMix($any($event.target).checked)"
+                  />
+                </label>
+
+                <label class="list-row is-sub is-clickable">
+                  <div class="row-label-stack">
+                    <span class="row-label"><span>Guests, profiles &amp; host admin</span></span>
+                    <small class="row-hint">Guest joins, profile/range/metadata edits, lyrics display, round-robin, Auto-Key, and Host PIN unlocks.</small>
+                  </div>
+                  <input
+                    class="switch"
+                    type="checkbox"
+                    role="switch"
+                    [disabled]="!toast.enabled() || !toast.showPartyRemote()"
+                    [checked]="toast.showRemoteParty()"
+                    (change)="toast.setShowRemoteParty($any($event.target).checked)"
+                  />
+                </label>
+              </div>
+            </div>
           </app-settings-section>
         </div>
       }

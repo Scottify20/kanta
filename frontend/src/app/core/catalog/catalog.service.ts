@@ -567,7 +567,7 @@ export class CatalogService {
       key: `artist:${artist.key}`,
       title: artist.display_artist,
       subtitle: `Artist • ${artist.song_count} ${artist.song_count === 1 ? 'song' : 'songs'}`,
-      coverUrl: artist.cover_url,
+      coverUrl: artist.artist_photo_url || artist.cover_url,
       songs: [],
       songCount: artist.song_count,
       artistRaw: artist.artist,

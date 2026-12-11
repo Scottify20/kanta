@@ -6,7 +6,10 @@ import { TEST_SCHEDULER_PROVIDER } from './_test-helpers.mjs';
 import { AudioPlayerService } from '../src/app/core/audio/audio-player.service.ts';
 import { SettingsService } from '../src/app/core/api/settings.service.ts';
 import { SongsService } from '../src/app/core/api/songs.service.ts';
-import { executeRemotePlaybackCommand } from '../src/app/core/party/party-remote-bridge.service.ts';
+import {
+  executeRemotePlaybackCommand,
+  remoteCommandToastCategory,
+} from '../src/app/core/party/party-remote-bridge.service.ts';
 import { PartySessionService } from '../src/app/core/party/party-session.service.ts';
 
 function makeDeps(overrides = {}) {
@@ -527,6 +530,62 @@ describe('executeRemotePlaybackCommand', () => {
     expect(scaleRes.executed).toBe(true);
     expect(hostScale).toBe(1.35);
     expect(scaleRes.toastText).toContain('135%');
+  });
+
+  it('emits transport toasts immediately before async prep resolves, distinguishes restart vs previous, and maps toast categories', async () => {
+    let resolveNext = () => {};
+    let restarting = true;
+    const prevSpy = vi.fn().mockResolvedValue(undefined);
+    const immediateMessages = [];
+
+    const slowBridge = makeDeps({
+      playNext: vi.fn(
+        () =>
+          new Promise((resolve) => {
+            resolveNext = resolve;
+          }),
+      ),
+      playPrevious: prevSpy,
+      willRestartOnPrevious: () => restarting,
+      hasNext: () => true,
+    });
+    const state = { lastStudioGuideVolume: 0.25 };
+
+    const skipPromise = executeRemotePlaybackCommand(
+      { id: 'sk1', action: 'skip', payload: {}, client_id: 'c1', actor_name: 'Maya', ts_ms: 0 },
+      slowBridge.deps,
+      state,
+      (out) => {
+        if (out.toastText) immediateMessages.push(out.toastText);
+      },
+    );
+    // Toast fired synchronously before playNext() resolved
+    expect(immediateMessages).toEqual(['Maya skipped to next song']);
+    resolveNext();
+    await skipPromise;
+
+    const restartOut = await executeRemotePlaybackCommand(
+      { id: 'pr1', action: 'previous', payload: {}, client_id: 'c1', actor_name: 'Maya', ts_ms: 0 },
+      slowBridge.deps,
+      state,
+    );
+    expect(restartOut.toastText).toBe('Maya restarted current song');
+
+    restarting = false;
+    const prevOut = await executeRemotePlaybackCommand(
+      { id: 'pr2', action: 'previous', payload: {}, client_id: 'c1', actor_name: 'Maya', ts_ms: 0 },
+      slowBridge.deps,
+      state,
+    );
+    expect(prevOut.toastText).toBe('Maya went to previous song');
+    expect(prevSpy).toHaveBeenCalledTimes(2);
+
+    expect(remoteCommandToastCategory('skip')).toBe('remote-playback');
+    expect(remoteCommandToastCategory('previous')).toBe('remote-playback');
+    expect(remoteCommandToastCategory('mix_vocals_volume')).toBe('remote-mix');
+    expect(remoteCommandToastCategory('voice_fx_preset_set')).toBe('remote-mix');
+    expect(remoteCommandToastCategory('party_round_robin_toggle')).toBe('remote-party');
+    expect(remoteCommandToastCategory('host_ui_scale_set')).toBe('remote-party');
   });
 });
 

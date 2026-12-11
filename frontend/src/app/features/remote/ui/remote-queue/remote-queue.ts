@@ -7,6 +7,7 @@ import {
   computed,
   effect,
   inject,
+  input,
   signal,
   untracked,
   viewChildren,
@@ -92,10 +93,9 @@ import { formatDuration } from '../../data-access/remote-voice-fit.util';
         </div>
       } @else {
         <div class="queue-list" [class.is-reordering]="draggingTaskId() !== null" role="list">
-          @let minDragIdx = firstUpcomingIndex();
           @for (item of api.queue(); track item.task_id; let idx = $index) {
             @let isRemoving = api.removingTaskIds().has(item.task_id);
-            @let canDrag = item.can_reorder && idx >= minDragIdx;
+            @let canDrag = item.can_reorder && !item.is_now_playing;
             @let hasMenu = item.can_reassign || item.can_reorder || item.can_remove;
             @let isDragging = draggingTaskId() === item.task_id;
             <article
@@ -117,13 +117,9 @@ import { formatDuration } from '../../data-access/remote-voice-fit.util';
                 >
                   <svg lucideGripVertical [size]="18" aria-hidden="true"></svg>
                 </button>
-              } @else {
-                <span class="pos-col tabular" aria-hidden="true">
-                  @if (item.is_now_playing) {
-                    <svg class="playing-icon" lucideDisc3 [size]="17"></svg>
-                  } @else {
-                    {{ item.position }}
-                  }
+              } @else if (item.is_now_playing) {
+                <span class="pos-col" aria-hidden="true">
+                  <svg class="playing-icon" lucideDisc3 [size]="17"></svg>
                 </span>
               }
 
@@ -450,18 +446,18 @@ import { formatDuration } from '../../data-access/remote-voice-fit.util';
       align-items: center;
       gap: 0.55rem;
       min-height: 4.35rem;
-      padding: 0.55rem 0.55rem 0.55rem 0.45rem;
+      padding: 0.55rem 0.55rem 0.55rem 0.65rem;
       border-radius: 1rem;
-      background: var(--remote-card);
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+      background: var(--remote-row-bg);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.055);
       contain: layout style;
       transition: transform 190ms cubic-bezier(0.22, 1, 0.36, 1), background-color 150ms ease;
 
       &.is-playing {
-        background: rgba(111, 211, 227, 0.12);
+        background: rgba(111, 211, 227, 0.095);
         box-shadow:
-          inset 0 1px 0 rgba(111, 211, 227, 0.3),
-          inset 0 0 0 1px rgba(111, 211, 227, 0.24);
+          inset 0 1px 0 rgba(111, 211, 227, 0.28),
+          inset 0 0 0 1px rgba(111, 211, 227, 0.22);
       }
 
       &.is-dragging {
@@ -893,6 +889,8 @@ export class RemoteQueue {
   private readonly ngZone = inject(NgZone);
   private readonly destroyRef = inject(DestroyRef);
 
+  readonly active = input(false);
+
   readonly activeItem = signal<RemoteQueueItem | null>(null);
   readonly editPrimaryId = signal<string | null>(null);
   readonly editSecondaryId = signal<string | null>(null);
@@ -902,15 +900,11 @@ export class RemoteQueue {
   readonly draggingTaskId = signal<string | null>(null);
   readonly dragDeltaY = signal(0);
   readonly shiftOffsets = signal<ReadonlyMap<string, number>>(new Map());
-  readonly firstUpcomingIndex = computed(() => {
-    const list = this.api.queue();
-    const nowIdx = list.findIndex((q) => q.is_now_playing);
-    return nowIdx >= 0 ? nowIdx + 1 : 0;
-  });
 
   private readonly queueRowEls = viewChildren<ElementRef<HTMLElement>>('queueRowEl');
   private releaseSheetLock: (() => void) | null = null;
   private dragCleanup: (() => void) | null = null;
+  private lastScrolledNowTaskId: string | null = null;
 
   constructor() {
     effect(() => {
@@ -922,6 +916,30 @@ export class RemoteQueue {
           this.releaseSheetLock();
           this.releaseSheetLock = null;
         }
+      });
+    });
+
+    // Auto-scroll the queue list to the currently playing item whenever it changes or Queue becomes active.
+    effect(() => {
+      const isVisible = this.active();
+      const nowTaskId = this.api.nowPlaying()?.task_id ?? null;
+      const rows = this.queueRowEls();
+      const dragging = this.draggingTaskId();
+      if (!nowTaskId) {
+        this.lastScrolledNowTaskId = null;
+        return;
+      }
+      if (!isVisible || dragging || nowTaskId === this.lastScrolledNowTaskId) return;
+      const targetEl = rows.find(
+        (r) => r.nativeElement.getAttribute('data-task-id') === nowTaskId,
+      )?.nativeElement;
+      if (!targetEl) return;
+      this.lastScrolledNowTaskId = nowTaskId;
+      const reduced =
+        typeof window !== 'undefined' &&
+        window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      requestAnimationFrame(() => {
+        targetEl.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'center' });
       });
     });
 
@@ -950,11 +968,8 @@ export class RemoteQueue {
   onGripPointerDown(event: PointerEvent, item: RemoteQueueItem, _rowIdx: number): void {
     if (event.button !== 0 || this.draggingTaskId()) return;
     const list = this.api.queue();
-    const nowIdx = list.findIndex((q) => q.is_now_playing);
-    const minIdx = nowIdx >= 0 ? nowIdx + 1 : 0;
-
     const dragIdx = list.findIndex((q) => q.task_id === item.task_id);
-    if (dragIdx < minIdx) return;
+    if (dragIdx < 0 || item.is_now_playing || !item.can_reorder) return;
 
     event.preventDefault();
     event.stopPropagation();
@@ -973,8 +988,7 @@ export class RemoteQueue {
       if (tid) rowMap.set(tid, ref.nativeElement);
     }
 
-    const movable = list.slice(minIdx);
-    const rects = movable.map((m) => {
+    const rects = list.map((m) => {
       const r = rowMap.get(m.task_id)?.getBoundingClientRect();
       return {
         taskId: m.task_id,
@@ -984,7 +998,7 @@ export class RemoteQueue {
       };
     });
 
-    const dragLocalIdx = dragIdx - minIdx;
+    const dragLocalIdx = dragIdx;
     const pitch =
       rects.length >= 2
         ? Math.abs(rects[1].top - rects[0].top) || rects[dragLocalIdx].height + 8
@@ -1047,11 +1061,10 @@ export class RemoteQueue {
 
           if (targetLocalIdx !== dragLocalIdx) {
             this.haptics.confirm();
-            const upcomingIds = movable.map((m) => m.task_id);
-            const [moved] = upcomingIds.splice(dragLocalIdx, 1);
-            upcomingIds.splice(targetLocalIdx, 0, moved);
-            const prefixIds = list.slice(0, minIdx).map((q) => q.task_id);
-            void this.api.reorderQueue([...prefixIds, ...upcomingIds]);
+            const nextIds = list.map((m) => m.task_id);
+            const [moved] = nextIds.splice(dragLocalIdx, 1);
+            nextIds.splice(targetLocalIdx, 0, moved);
+            void this.api.reorderQueue(nextIds);
           }
         });
       };

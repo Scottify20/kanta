@@ -116,6 +116,32 @@ def _photo_url_with_version(photo_id: str, photo_path: Path, base_url: str) -> s
     return f"{prefix}/api/artists/photo/{photo_id}?v={version}"
 
 
+def cached_artist_photo_info(name: str) -> Optional[tuple[str, int]]:
+    """Fast local-only check returning `(photo_id, mtime_ns)` if an artist portrait is cached on disk."""
+    key = _key(name)
+    if not key or key in ("unknown artist", "various artists"):
+        return None
+    photo_id = _photo_id(name)
+    photo = artist_photo_path(photo_id)
+    if not photo:
+        return None
+    try:
+        version = photo.stat().st_mtime_ns
+    except OSError:
+        version = int(time.time())
+    return photo_id, version
+
+
+def cached_artist_photo_url(name: str, base_url: str = "") -> Optional[str]:
+    """Return the versioned artist photo endpoint URL if cached on disk, else `None`."""
+    info = cached_artist_photo_info(name)
+    if not info:
+        return None
+    photo_id, version = info
+    prefix = base_url.rstrip("/") if base_url else ""
+    return f"{prefix}/api/artists/photo/{photo_id}?v={version}"
+
+
 def _download_photo(url: str) -> tuple[bytes, str]:
     for _ in range(6):
         parsed = urlsplit(url)

@@ -50,6 +50,7 @@ import {
 import {
   canonicalArtistKey,
   metadataValueKey,
+  preferArtistDisplayName,
   splitMetadataValues,
 } from '../../shared/util/metadata-delimiters';
 import { CatalogSelectionService } from './data-access/catalog-selection.service';
@@ -152,12 +153,13 @@ function albumSummaryEntry(item: AlbumSummary): CatalogEntry {
 }
 
 function artistSummaryEntry(item: ArtistSummary): CatalogEntry {
+  const initialCover = item.artist_photo_url || item.cover_url;
   return {
     key: `artist:${item.key}`,
     kind: 'artist',
     title: item.display_artist,
     subtitle: `${item.song_count} ${item.song_count === 1 ? 'song' : 'songs'}`,
-    covers: item.cover_url ? [item.cover_url] : [],
+    covers: initialCover ? [initialCover] : [],
     songs: [],
     added: item.added,
     artist: item.artist,
@@ -860,15 +862,23 @@ export class Catalog implements AfterViewInit {
       this.scrollContainer = null;
     });
 
-    // Request artist photos only for visible artists.
+    // Request artist photos only for visible artists (only pass a folder hint when it matches the artist alone).
     effect(() => {
       const detail = this.detailEntry();
+      const safeFolder = (entry: CatalogEntry): string | undefined => {
+        const targetKey = canonicalArtistKey(entry.title);
+        const candidates = [entry.songs[0]?.artist, entry.artist];
+        for (const cand of candidates) {
+          if (cand && canonicalArtistKey(cand) === targetKey) return cand;
+        }
+        return undefined;
+      };
       if (detail?.kind === 'artist') {
-        this.artistInfo.request(detail.title, detail.songs[0]?.artist || detail.artist);
+        this.artistInfo.request(detail.title, safeFolder(detail));
       } else if (!detail && this.tab() === 'artists') {
         for (const entry of this.renderedEntries()) {
           if (entry.kind === 'artist') {
-            this.artistInfo.request(entry.title, entry.songs[0]?.artist || entry.artist);
+            this.artistInfo.request(entry.title, safeFolder(entry));
           }
         }
       }
@@ -1682,11 +1692,31 @@ export class Catalog implements AfterViewInit {
           songs,
         });
       } else if (kind === 'artist') {
+        const targetKey = canonicalArtistKey(rawKey);
+        const delims = this.settingsService.artistDelimiters();
+        let bestName = '';
+        let soloSong: SongManifest | undefined;
+        for (const s of songs) {
+          const dispArtist = s.display_artist || s.artist;
+          if (!soloSong && canonicalArtistKey(dispArtist) === targetKey) {
+            soloSong = s;
+          }
+          for (const part of splitMetadataValues(dispArtist, delims, 'artist')) {
+            if (canonicalArtistKey(part) === targetKey) {
+              bestName = preferArtistDisplayName(bestName, part);
+            }
+          }
+        }
+        const resolvedTitle =
+          bestName ||
+          (canonicalArtistKey(first.display_artist || first.artist) === targetKey
+            ? first.display_artist || first.artist
+            : rawKey.replace(/\b\w/g, (c) => c.toUpperCase()));
         built = artistEntry({
           key: rawKey,
-          artist: first.artist,
-          displayArtist: first.display_artist || first.artist,
-          coverUrl: first.cover_url ?? null,
+          artist: soloSong ? soloSong.artist : '',
+          displayArtist: resolvedTitle,
+          coverUrl: (soloSong ?? first).cover_url ?? null,
           albums: [],
           songs,
         });

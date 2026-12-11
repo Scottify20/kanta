@@ -198,8 +198,9 @@ function readGuidePref(): 'vocals' | 'melody' {
             </div>
           </div>
 
-          <!-- Progress Bar / Interactive Scrubber when playback_seek permitted -->
-          <div class="progress-block">
+          <!-- Progress Bar / Interactive Scrubber + Inline Timings -->
+          <div class="progress-block is-inline">
+            <span class="time-edge tabular">{{ formatDur(liveSeconds()) }}</span>
             @if (api.hasPermission('playback_seek') && np.duration_seconds > 0 && np.display_title) {
               <input
                 type="range"
@@ -219,10 +220,7 @@ function readGuidePref(): 'vocals' | 'melody' {
                 ></div>
               </div>
             }
-            <div class="time-row tabular">
-              <span>{{ formatDur(liveSeconds()) }}</span>
-              <span>{{ formatDur(np.duration_seconds) }}</span>
-            </div>
+            <span class="time-edge is-end tabular">{{ formatDur(np.duration_seconds) }}</span>
           </div>
         </article>
 
@@ -1469,11 +1467,13 @@ function readGuidePref(): 'vocals' | 'melody' {
 
     .progress-block {
       display: grid;
-      gap: 0.38rem;
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      align-items: center;
+      gap: 0.55rem;
     }
 
     .progress-track {
-      height: 0.32rem;
+      height: 0.34rem;
       border-radius: 99rem;
       background: rgba(255, 255, 255, 0.12);
       overflow: hidden;
@@ -1497,12 +1497,15 @@ function readGuidePref(): 'vocals' | 'melody' {
       cursor: pointer;
     }
 
-    .time-row {
-      display: flex;
-      justify-content: space-between;
-      font-size: 0.76rem;
-      font-weight: 600;
-      color: rgba(255, 255, 255, 0.56);
+    .time-edge {
+      min-width: 2.35rem;
+      font-size: 0.74rem;
+      font-weight: 620;
+      color: rgba(255, 255, 255, 0.58);
+
+      &.is-end {
+        text-align: right;
+      }
     }
 
     .locked-card {

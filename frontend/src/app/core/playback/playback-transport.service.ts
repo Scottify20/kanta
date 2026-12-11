@@ -14,6 +14,7 @@ export interface PlaybackTransportSnapshot {
   hasPrevious: boolean;
   processing: boolean;
   processingPaused: boolean;
+  willRestartOnPrevious?: boolean;
 }
 
 export interface PlaybackTransportHandlers {
@@ -44,6 +45,7 @@ export class PlaybackTransportService {
   private readonly _hasPrevious = signal(false);
   private readonly _processing = signal(false);
   private readonly _processingPaused = signal(false);
+  private readonly _willRestartOnPrevious = signal(false);
 
   private handlers: PlaybackTransportHandlers | null = null;
 
@@ -81,6 +83,9 @@ export class PlaybackTransportService {
   readonly hasPrevious = computed(() => this._hasPrevious());
   readonly processing = computed(() => this._processing());
   readonly processingPaused = computed(() => this._processingPaused());
+  readonly willRestartOnPrevious = computed(() =>
+    this.bound() ? this._willRestartOnPrevious() : this.audioPlayer.currentTime() > 3,
+  );
 
   bind(handlers: PlaybackTransportHandlers): () => void {
     this.handlers = handlers;
@@ -118,6 +123,10 @@ export class PlaybackTransportService {
     if (this._processing() !== snapshot.processing) this._processing.set(snapshot.processing);
     if (this._processingPaused() !== snapshot.processingPaused) {
       this._processingPaused.set(snapshot.processingPaused);
+    }
+    const nextRestart = Boolean(snapshot.willRestartOnPrevious);
+    if (this._willRestartOnPrevious() !== nextRestart) {
+      this._willRestartOnPrevious.set(nextRestart);
     }
   }
 

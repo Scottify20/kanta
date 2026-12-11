@@ -152,7 +152,7 @@
       </div>
 
       <div #queuePanel class="tab-panel" [hidden]="activeTab() !== 'queue'">
-        <app-remote-queue />
+        <app-remote-queue [active]="activeTab() === 'queue'" />
       </div>
 
       <div #controlsPanel class="tab-panel" [hidden]="activeTab() !== 'controls'">

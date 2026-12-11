@@ -373,7 +373,7 @@ export class SingerProfilesPanel implements OnDestroy {
       this.error.set('');
       this.toast.notify({
         slotKey: `singer:${profile.id}`,
-        category: 'remote',
+        category: 'party',
         kind: 'success',
         eyebrow: 'Singer added',
         message: profile.name,
@@ -496,7 +496,7 @@ export class SingerProfilesPanel implements OnDestroy {
       this.error.set('');
       this.toast.notify({
         slotKey: `singer:${updated.id}`,
-        category: 'remote',
+        category: 'party',
         kind: 'success',
         compact: true,
         message: `Updated ${updated.name}`,
@@ -546,7 +546,7 @@ export class SingerProfilesPanel implements OnDestroy {
     if (target) {
       this.toast.notify({
         slotKey: `singer:${target.id}`,
-        category: 'remote',
+        category: 'party',
         kind: 'info',
         compact: true,
         message: `Deleted ${target.name}`,
@@ -570,7 +570,7 @@ export class SingerProfilesPanel implements OnDestroy {
       if (guest) {
         this.toast.notify({
           slotKey: `singer:${guest.id}`,
-          category: 'remote',
+          category: 'party',
           kind: 'success',
           eyebrow: 'Profile saved',
           message: guest.name,

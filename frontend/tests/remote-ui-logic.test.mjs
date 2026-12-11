@@ -1,12 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import { createProfileFromPreset } from '../src/app/core/party/vocal-classification.ts';
 import {
+  DEFAULT_ARTIST_DELIMITER_LIST,
+  splitMetadataValues,
+} from '../src/app/shared/util/metadata-delimiters.ts';
+import {
   applyOptimisticCommandToNowPlaying,
   computeRemoteVoiceFitBadge,
   extractPlainLyricsLines,
   formatDuration,
   interpolatePlaybackSeconds,
 } from '../src/app/features/remote/data-access/remote-voice-fit.util.ts';
+import {
+  isNearScrollBottom,
+  stepBrowseChromeScroll,
+} from '../src/app/features/remote/data-access/remote-browse-scroll.util.ts';
 
 describe('remote mobile voice fit & playback helpers', () => {
   it('computes personal Voice Fit badges matching Kanta vocal-fit rules', () => {
@@ -269,5 +277,92 @@ describe('remote mobile voice fit & playback helpers', () => {
       'ttml',
     );
     expect(ttmlLines).toEqual(['Line one & two', 'Line three']);
+  });
+
+  it('splits dotless ft/feat/featuring artist delimiters without splitting inside words or protected bands', () => {
+    expect(
+      splitMetadataValues('Lady Gaga ft Elton John', DEFAULT_ARTIST_DELIMITER_LIST, 'artist'),
+    ).toEqual(['Lady Gaga', 'Elton John']);
+    expect(
+      splitMetadataValues('Bruno Mars feat Cardi B', DEFAULT_ARTIST_DELIMITER_LIST, 'artist'),
+    ).toEqual(['Bruno Mars', 'Cardi B']);
+    expect(
+      splitMetadataValues('Artist featuring Guest', DEFAULT_ARTIST_DELIMITER_LIST, 'artist'),
+    ).toEqual(['Artist', 'Guest']);
+    expect(
+      splitMetadataValues('Taylor Swift', DEFAULT_ARTIST_DELIMITER_LIST, 'artist'),
+    ).toEqual(['Taylor Swift']);
+    expect(
+      splitMetadataValues('After', DEFAULT_ARTIST_DELIMITER_LIST, 'artist'),
+    ).toEqual(['After']);
+    expect(
+      splitMetadataValues('Ben&Ben', DEFAULT_ARTIST_DELIMITER_LIST, 'artist'),
+    ).toEqual(['Ben&Ben']);
+  });
+
+  it('steps sticky browse chrome visibility without hiding in the top slot or jittering on short/bounced lists', () => {
+    const baseInput = {
+      clientHeight: 700,
+      scrollHeight: 2400,
+      chromeHeight: 116,
+      forceVisible: false,
+    };
+
+    // Stays visible inside the top flow slot (y <= chromeHeight) and before directional threshold
+    let state = { hidden: false, lastScrollY: 0, scrollAccum: 0 };
+    state = stepBrowseChromeScroll(state, { ...baseInput, rawScrollTop: 110 });
+    expect(state.hidden).toBe(false);
+
+    // Passes chromeHeight + 24 (140) with downward delta >= 36 -> hides
+    state = stepBrowseChromeScroll(state, { ...baseInput, rawScrollTop: 180 });
+    expect(state.hidden).toBe(true);
+    expect(state.scrollAccum).toBe(0);
+
+    // Small downward wiggle keeps it hidden
+    state = stepBrowseChromeScroll(state, { ...baseInput, rawScrollTop: 220 });
+    expect(state.hidden).toBe(true);
+
+    // iOS rubber-band bounce at the bottom edge does NOT flicker chrome back on
+    state = stepBrowseChromeScroll(
+      { hidden: true, lastScrollY: 1700, scrollAccum: 0 },
+      { ...baseInput, rawScrollTop: 1697 },
+    );
+    expect(state.hidden).toBe(true);
+
+    // Clear upward scroll reveals chrome
+    state = stepBrowseChromeScroll(
+      { hidden: true, lastScrollY: 500, scrollAccum: 0 },
+      { ...baseInput, rawScrollTop: 468 },
+    );
+    expect(state.hidden).toBe(false);
+
+    // Scrolling back inside <= chromeHeight always reveals chrome
+    state = stepBrowseChromeScroll(
+      { hidden: true, lastScrollY: 200, scrollAccum: 0 },
+      { ...baseInput, rawScrollTop: 90 },
+    );
+    expect(state.hidden).toBe(false);
+
+    // Short list never hides chrome
+    state = stepBrowseChromeScroll(
+      { hidden: false, lastScrollY: 0, scrollAccum: 0 },
+      { clientHeight: 700, scrollHeight: 850, chromeHeight: 116, forceVisible: false, rawScrollTop: 150 },
+    );
+    expect(state.hidden).toBe(false);
+
+    // forceVisible (open filter, search focus/query, group view) forces visible
+    state = stepBrowseChromeScroll(
+      { hidden: true, lastScrollY: 400, scrollAccum: 0 },
+      { ...baseInput, forceVisible: true, rawScrollTop: 450 },
+    );
+    expect(state.hidden).toBe(false);
+  });
+
+  it('detects near-bottom scroll positions and ignores hidden tab panels', () => {
+    expect(isNearScrollBottom(0, 0, 2000)).toBe(false);
+    expect(isNearScrollBottom(0, 700, 0)).toBe(false);
+    expect(isNearScrollBottom(200, 700, 2400, 400)).toBe(false);
+    expect(isNearScrollBottom(1300, 700, 2400, 400)).toBe(true);
+    expect(isNearScrollBottom(1750, 700, 2400, 400)).toBe(true);
   });
 });

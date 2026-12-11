@@ -23,6 +23,7 @@ from app.services.catalog.db.queries import (
     query_tokens,
 )
 from app.services.catalog.db.writes import rebuild_facets_if_delimiters_changed
+from app.services.media.artist_info import cached_artist_photo_url
 
 
 def _fts_relaxed_query_string(raw_q: str) -> str:
@@ -499,8 +500,14 @@ def search_fts(
                 SELECT
                     sa.artist_key,
                     MIN(sa.display_artist) AS display_artist,
-                    MIN(s.artist) AS artist_raw,
-                    MAX(s.cover_url) AS cover_url,
+                    COALESCE(
+                        MIN(CASE WHEN LOWER(s.display_artist) = sa.artist_key OR LOWER(s.artist) = sa.artist_key THEN s.artist END),
+                        MIN(s.artist)
+                    ) AS artist_raw,
+                    COALESCE(
+                        MAX(CASE WHEN (LOWER(s.display_artist) = sa.artist_key OR LOWER(s.artist) = sa.artist_key) AND s.cover_url IS NOT NULL AND s.cover_url != '' THEN s.cover_url END),
+                        MAX(s.cover_url)
+                    ) AS cover_url,
                     COUNT(*) AS song_count,
                     COUNT(DISTINCT CASE WHEN s.album_norm != 'midi karaoke' THEN s.album_norm END) AS album_count
                 FROM song_artists sa
@@ -532,17 +539,21 @@ def search_fts(
             pref_names = resolve_preferred_artist_names(
                 conn, [str(r["artist_key"]) for r in ranked_artists]
             )
-            artists_out = [
-                {
-                    "key": r["artist_key"],
-                    "artist": r["artist_raw"],
-                    "display_artist": pref_names.get(str(r["artist_key"]), r["display_artist"]),
-                    "cover_url": r["cover_url"],
-                    "song_count": int(r["song_count"]),
-                    "album_count": int(r["album_count"]),
-                }
-                for r in ranked_artists
-            ]
+            artists_out = []
+            for r in ranked_artists:
+                ak = str(r["artist_key"])
+                disp = pref_names.get(ak, r["display_artist"])
+                artists_out.append(
+                    {
+                        "key": ak,
+                        "artist": r["artist_raw"],
+                        "display_artist": disp,
+                        "artist_photo_url": cached_artist_photo_url(disp),
+                        "cover_url": r["cover_url"],
+                        "song_count": int(r["song_count"]),
+                        "album_count": int(r["album_count"]),
+                    }
+                )
 
     return {
         "songs": matched_songs,

@@ -33,6 +33,11 @@ import {
 } from '@lucide/angular';
 
 import { describeDuetParts } from '../../../../core/party/vocal-fit';
+import {
+  DEFAULT_ARTIST_DELIMITER_LIST,
+  canonicalArtistKey,
+  splitMetadataValues,
+} from '../../../../shared/util/metadata-delimiters';
 import { RemoteApiService } from '../../data-access/remote-api.service';
 import { RemoteHapticsService } from '../../data-access/remote-haptics.service';
 import { RemoteSheetLockService } from '../../data-access/remote-sheet-lock.service';
@@ -53,6 +58,11 @@ import {
   computeRemoteVoiceFitBadge,
   formatDuration,
 } from '../../data-access/remote-voice-fit.util';
+import {
+  BrowseChromeScrollState,
+  isNearScrollBottom,
+  stepBrowseChromeScroll,
+} from '../../data-access/remote-browse-scroll.util';
 import { RemoteSelect, RemoteSelectOption } from '../remote-select/remote-select';
 
 const PAGE_SIZE = 40;
@@ -149,7 +159,11 @@ interface GroupSelection {
   template: `
     <section class="browse-view" aria-label="Browse and search catalog">
       <!-- Sticky Auto-Hiding Search + Scope + Sort/Filter Toolbar -->
-      <div class="sticky-chrome" [class.is-toolbar-hidden]="toolbarHidden() && !selectedGroup()">
+      <div
+        #stickyChrome
+        class="sticky-chrome"
+        [class.is-toolbar-hidden]="toolbarHidden() && !selectedGroup()"
+      >
         @if (selectedGroup(); as grp) {
           <div class="search-bar">
             <svg class="search-icon" lucideSearch [size]="18" aria-hidden="true"></svg>
@@ -192,101 +206,97 @@ interface GroupSelection {
             <span class="total-count tabular">{{ groupSongs().length }}</span>
           </div>
         } @else {
-          <div class="auto-hide-collapse" [class.is-hidden]="toolbarHidden()">
-            <div class="auto-hide-inner">
-              <!-- Search + Category Dropdown Side by Side -->
-              <div class="search-row">
-                <div class="search-bar">
-                  <svg class="search-icon" lucideSearch [size]="18" aria-hidden="true"></svg>
-                  <input
-                    type="search"
-                    enterkeyhint="search"
-                    autocomplete="off"
-                    autocapitalize="off"
-                    spellcheck="false"
-                    [placeholder]="searchPlaceholder()"
-                    aria-label="Search karaoke catalog"
-                    [value]="query()"
-                    (focus)="onSearchFocus()"
-                    (blur)="searchFocused.set(false)"
-                    (input)="onSearchInput($any($event.target).value)"
-                  />
-                  @if (query()) {
-                    <button
-                      type="button"
-                      class="clear-btn"
-                      aria-label="Clear search"
-                      (click)="clearSearch()"
-                    >
-                      <svg lucideX [size]="16" aria-hidden="true"></svg>
-                    </button>
-                  }
-                </div>
-
-                <app-remote-select
-                  label="Browse category"
-                  [compact]="true"
-                  [options]="browseViewOptions"
-                  [value]="view()"
-                  (openChange)="onToolbarOverlayChange($event)"
-                  (valueChange)="setView($event)"
-                />
-              </div>
-
-              <!-- Sort + Best Fit + Filter Sheet Trigger -->
-              <div class="toolbar-row">
-                <div class="chip-scroll" role="group" aria-label="Sort and filter controls">
-                  @if (view() === 'songs' && hasCalibratedSinger()) {
-                    <button
-                      type="button"
-                      class="filter-chip"
-                      [class.is-active]="isBestFit()"
-                      (click)="toggleBestFitSort()"
-                    >
-                      <svg lucideSparkles [size]="14" aria-hidden="true"></svg>
-                      <span>Best fit</span>
-                    </button>
-                  }
-
-                  <app-remote-select
-                    label="Sort order"
-                    [compact]="true"
-                    [options]="currentSortOptions()"
-                    [value]="effectiveSortForSelect()"
-                    (openChange)="onToolbarOverlayChange($event)"
-                    (valueChange)="onSortChange($event)"
-                  >
-                    <svg select-icon lucideArrowUpDown [size]="14" aria-hidden="true"></svg>
-                  </app-remote-select>
-
-                  @if (view() === 'songs') {
-                    <button
-                      type="button"
-                      class="filter-chip"
-                      [class.is-active]="filtersOpen() || activeFilterCount() > 0"
-                      [attr.aria-expanded]="filtersOpen()"
-                      (click)="openFilters()"
-                    >
-                      <svg lucideSlidersHorizontal [size]="14" aria-hidden="true"></svg>
-                      <span>Filters</span>
-                      @if (activeFilterCount() > 0) {
-                        <span class="filter-count tabular">{{ activeFilterCount() }}</span>
-                      }
-                      <svg
-                        lucideChevronDown
-                        [size]="14"
-                        class="filter-chev"
-                        [class.is-open]="filtersOpen()"
-                        aria-hidden="true"
-                      ></svg>
-                    </button>
-                  }
-                </div>
-                @if (!coldLoading()) {
-                  <span class="total-count tabular">{{ total() }}</span>
-                }
-              </div>
+          <!-- Search + Category Dropdown Side by Side -->
+          <div class="search-row">
+            <div class="search-bar">
+              <svg class="search-icon" lucideSearch [size]="18" aria-hidden="true"></svg>
+              <input
+                type="search"
+                enterkeyhint="search"
+                autocomplete="off"
+                autocapitalize="off"
+                spellcheck="false"
+                [placeholder]="searchPlaceholder()"
+                aria-label="Search karaoke catalog"
+                [value]="query()"
+                (focus)="onSearchFocus()"
+                (blur)="searchFocused.set(false)"
+                (input)="onSearchInput($any($event.target).value)"
+              />
+              @if (query()) {
+                <button
+                  type="button"
+                  class="clear-btn"
+                  aria-label="Clear search"
+                  (click)="clearSearch()"
+                >
+                  <svg lucideX [size]="16" aria-hidden="true"></svg>
+                </button>
+              }
             </div>
+
+            <app-remote-select
+              label="Browse category"
+              [compact]="true"
+              [options]="browseViewOptions"
+              [value]="view()"
+              (openChange)="onToolbarOverlayChange($event)"
+              (valueChange)="setView($event)"
+            />
+          </div>
+
+          <!-- Sort + Best Fit + Filter Sheet Trigger -->
+          <div class="toolbar-row">
+            <div class="chip-scroll" role="group" aria-label="Sort and filter controls">
+              @if (view() === 'songs' && hasCalibratedSinger()) {
+                <button
+                  type="button"
+                  class="filter-chip"
+                  [class.is-active]="isBestFit()"
+                  (click)="toggleBestFitSort()"
+                >
+                  <svg lucideSparkles [size]="14" aria-hidden="true"></svg>
+                  <span>Best fit</span>
+                </button>
+              }
+
+              <app-remote-select
+                label="Sort order"
+                [compact]="true"
+                [options]="currentSortOptions()"
+                [value]="effectiveSortForSelect()"
+                (openChange)="onToolbarOverlayChange($event)"
+                (valueChange)="onSortChange($event)"
+              >
+                <svg select-icon lucideArrowUpDown [size]="14" aria-hidden="true"></svg>
+              </app-remote-select>
+
+              @if (view() === 'songs') {
+                <button
+                  type="button"
+                  class="filter-chip"
+                  [class.is-active]="filtersOpen() || activeFilterCount() > 0"
+                  [attr.aria-expanded]="filtersOpen()"
+                  (click)="openFilters()"
+                >
+                  <svg lucideSlidersHorizontal [size]="14" aria-hidden="true"></svg>
+                  <span>Filters</span>
+                  @if (activeFilterCount() > 0) {
+                    <span class="filter-count tabular">{{ activeFilterCount() }}</span>
+                  }
+                  <svg
+                    lucideChevronDown
+                    [size]="14"
+                    class="filter-chev"
+                    [class.is-open]="filtersOpen()"
+                    aria-hidden="true"
+                  ></svg>
+                </button>
+              }
+            </div>
+            @if (!coldLoading()) {
+              <span class="total-count tabular">{{ total() }}</span>
+            }
           </div>
         }
       </div>
@@ -790,10 +800,20 @@ interface GroupSelection {
               </button>
             }
 
-            <button type="button" class="sheet-act-btn" (click)="goToArtistFromMenu(mSong)">
-              <svg lucideUsers [size]="18" aria-hidden="true"></svg>
-              <span>Go to artist</span>
-            </button>
+            @let artistTargets = artistsForSong(mSong);
+            @if (artistTargets.length > 1) {
+              @for (artName of artistTargets; track artName) {
+                <button type="button" class="sheet-act-btn" (click)="goToArtistFromMenu(mSong, artName)">
+                  <svg lucideUsers [size]="18" aria-hidden="true"></svg>
+                  <span>Go to {{ artName }}</span>
+                </button>
+              }
+            } @else {
+              <button type="button" class="sheet-act-btn" (click)="goToArtistFromMenu(mSong, artistTargets[0])">
+                <svg lucideUsers [size]="18" aria-hidden="true"></svg>
+                <span>Go to artist</span>
+              </button>
+            }
 
             @if (mSong.album) {
               <button type="button" class="sheet-act-btn" (click)="goToAlbumFromMenu(mSong)">
@@ -923,7 +943,7 @@ interface GroupSelection {
       overflow-anchor: none;
     }
 
-    /* Sticky glass toolbar inside scrollable browse tab panel; auto-hides on downward scroll */
+    /* Sticky glass toolbar inside scrollable browse tab panel; compositor-only auto-hide keeps flow height constant */
     .sticky-chrome {
       position: sticky;
       top: 0;
@@ -933,17 +953,19 @@ interface GroupSelection {
       gap: 0.52rem;
       margin: 0 -0.9rem 0.1rem;
       padding: 0.55rem 0.9rem 0.45rem;
-      background: rgba(18, 22, 29, 0.9);
-      backdrop-filter: blur(16px) saturate(150%);
-      -webkit-backdrop-filter: blur(16px) saturate(150%);
+      background: var(--remote-chrome, rgba(18, 22, 29, 0.9));
+      backdrop-filter: var(--remote-chrome-blur);
+      -webkit-backdrop-filter: var(--remote-chrome-blur);
       border-bottom: 1px solid rgba(255, 255, 255, 0.06);
       overflow-anchor: none;
-      transition: transform 200ms var(--ease-out), opacity 160ms var(--ease-out);
+      transform: translate3d(0, 0, 0);
+      opacity: 1;
+      transition: transform 220ms var(--ease-out), opacity 170ms var(--ease-out);
 
       &.is-toolbar-hidden {
-        padding-top: 0;
-        padding-bottom: 0;
-        border-bottom-color: transparent;
+        transform: translate3d(0, calc(-100% - 2px), 0);
+        opacity: 0;
+        pointer-events: none;
       }
     }
 
@@ -1007,28 +1029,6 @@ interface GroupSelection {
       background: transparent;
       color: rgba(255, 255, 255, 0.7);
       cursor: pointer;
-    }
-
-    .auto-hide-collapse {
-      display: grid;
-      grid-template-rows: 1fr;
-      opacity: 1;
-      transition:
-        grid-template-rows 220ms var(--ease-spring-soft),
-        opacity 170ms var(--ease-out);
-
-      &.is-hidden {
-        grid-template-rows: 0fr;
-        opacity: 0;
-        pointer-events: none;
-      }
-    }
-
-    .auto-hide-inner {
-      overflow: hidden;
-      display: flex;
-      flex-direction: column;
-      gap: 0.5rem;
     }
 
     .view-strip {
@@ -1384,8 +1384,8 @@ interface GroupSelection {
       min-height: 4.25rem;
       padding: 0.55rem 0.5rem 0.55rem 0.65rem;
       border-radius: 1rem;
-      background: var(--remote-card);
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+      background: var(--remote-row-bg);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.055);
       contain: layout style;
     }
 
@@ -2052,6 +2052,7 @@ export class RemoteBrowse {
   readonly scrollContainer = input<HTMLElement | null>(null);
 
   private readonly sentinelEl = viewChild<ElementRef<HTMLElement>>('sentinel');
+  private readonly stickyChromeEl = viewChild<ElementRef<HTMLElement>>('stickyChrome');
   private observer: IntersectionObserver | null = null;
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
   private activeController: AbortController | null = null;
@@ -2059,9 +2060,13 @@ export class RemoteBrowse {
   private languagesLoaded = false;
   private releaseMenuLock: (() => void) | null = null;
   private savedCollectionScrollTop = 0;
-  private lastScrollY = 0;
-  private scrollAccum = 0;
+  private chromeScrollState: BrowseChromeScrollState = {
+    hidden: false,
+    lastScrollY: 0,
+    scrollAccum: 0,
+  };
   private ignoreScrollUntil = 0;
+  private nearBottomRafId: number | null = null;
 
   private readonly getScrollTop = (): number => {
     const el = this.scrollContainer();
@@ -2078,67 +2083,104 @@ export class RemoteBrowse {
     }
   };
 
+  private getChromeHeight(): number {
+    return this.stickyChromeEl()?.nativeElement.offsetHeight || 116;
+  }
+
+  private checkNearBottomAndLoadMore(): void {
+    if (
+      this.loadingMore() ||
+      this.coldLoading() ||
+      this.refreshing() ||
+      !this.hasMore() ||
+      this.selectedGroup()
+    ) {
+      return;
+    }
+    const el = this.scrollContainer();
+    let nearBottom = false;
+    if (el) {
+      nearBottom = isNearScrollBottom(el.scrollTop, el.clientHeight, el.scrollHeight, 400);
+    } else if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+      nearBottom = isNearScrollBottom(
+        window.scrollY,
+        window.innerHeight,
+        document.documentElement.scrollHeight,
+        400,
+      );
+    }
+    if (nearBottom) {
+      void this.loadMore();
+    }
+  }
+
+  private scheduleNearBottomCheck(): void {
+    if (typeof requestAnimationFrame !== 'function') {
+      this.checkNearBottomAndLoadMore();
+      return;
+    }
+    if (this.nearBottomRafId !== null) {
+      cancelAnimationFrame(this.nearBottomRafId);
+    }
+    this.nearBottomRafId = requestAnimationFrame(() => {
+      this.nearBottomRafId = null;
+      this.checkNearBottomAndLoadMore();
+    });
+  }
+
   private readonly onViewportResize = (): void => {
-    this.ignoreScrollUntil = performance.now() + 350;
-    this.lastScrollY = this.getScrollTop();
-    this.scrollAccum = 0;
+    this.ignoreScrollUntil = performance.now() + 260;
+    this.chromeScrollState = {
+      hidden: this.toolbarHidden(),
+      lastScrollY: Math.max(0, this.getScrollTop()),
+      scrollAccum: 0,
+    };
+    this.scheduleNearBottomCheck();
   };
 
   private readonly onWindowScroll = (): void => {
     if (typeof document === 'undefined' || document.documentElement.classList.contains('remote-sheet-open')) {
       return;
     }
-    if (
-      this.filtersOpen() ||
-      this.sortDropdownOpen() ||
-      this.selectedGroup() ||
-      this.searchFocused() ||
-      this.query().trim().length > 0
-    ) {
-      if (this.toolbarHidden()) {
-        this.ngZone.run(() => this.toolbarHidden.set(false));
-      }
-      this.lastScrollY = this.getScrollTop();
-      this.scrollAccum = 0;
-      return;
-    }
 
-    const y = Math.max(0, this.getScrollTop());
+    this.checkNearBottomAndLoadMore();
+
+    const rawScrollTop = this.getScrollTop();
     const now = performance.now();
     if (now < this.ignoreScrollUntil) {
-      this.lastScrollY = y;
-      this.scrollAccum = 0;
+      this.chromeScrollState = {
+        hidden: this.toolbarHidden(),
+        lastScrollY: Math.max(0, rawScrollTop),
+        scrollAccum: 0,
+      };
       return;
     }
 
-    if (y < 36) {
-      this.lastScrollY = y;
-      this.scrollAccum = 0;
-      if (this.toolbarHidden()) {
-        this.ignoreScrollUntil = now + 360;
-        this.ngZone.run(() => this.toolbarHidden.set(false));
-      }
-      return;
-    }
+    const el = this.scrollContainer();
+    const clientHeight = el ? el.clientHeight : typeof window !== 'undefined' ? window.innerHeight : 0;
+    const scrollHeight = el
+      ? el.scrollHeight
+      : typeof document !== 'undefined'
+        ? document.documentElement.scrollHeight
+        : 0;
+    const forceVisible = Boolean(
+      this.filtersOpen() ||
+        this.sortDropdownOpen() ||
+        this.selectedGroup() ||
+        this.searchFocused() ||
+        this.query().trim().length > 0,
+    );
 
-    const delta = y - this.lastScrollY;
-    this.lastScrollY = y;
-    if (Math.abs(delta) < 1) return;
-
-    if ((delta > 0 && this.scrollAccum < 0) || (delta < 0 && this.scrollAccum > 0)) {
-      this.scrollAccum = delta;
-    } else {
-      this.scrollAccum += delta;
-    }
-
-    if (this.scrollAccum >= 48 && y > 120 && !this.toolbarHidden()) {
-      this.scrollAccum = 0;
-      this.ignoreScrollUntil = now + 360;
-      this.ngZone.run(() => this.toolbarHidden.set(true));
-    } else if (this.scrollAccum <= -28 && this.toolbarHidden()) {
-      this.scrollAccum = 0;
-      this.ignoreScrollUntil = now + 360;
-      this.ngZone.run(() => this.toolbarHidden.set(false));
+    const next = stepBrowseChromeScroll(this.chromeScrollState, {
+      rawScrollTop,
+      clientHeight,
+      scrollHeight,
+      chromeHeight: this.getChromeHeight(),
+      forceVisible,
+    });
+    this.chromeScrollState = next;
+    if (next.hidden !== this.toolbarHidden()) {
+      this.ngZone.run(() => this.toolbarHidden.set(next.hidden));
     }
   };
 
@@ -2205,12 +2247,18 @@ export class RemoteBrowse {
         this.observer = new IntersectionObserver(
           (entries) => {
             if (entries.some((e) => e.isIntersecting)) {
-              if (!this.loadingMore() && this.hasMore()) {
+              if (
+                !this.loadingMore() &&
+                !this.coldLoading() &&
+                !this.refreshing() &&
+                this.hasMore() &&
+                !this.selectedGroup()
+              ) {
                 void this.loadMore();
               }
             }
           },
-          { root: rootEl, rootMargin: '240px 0px' },
+          { root: rootEl, rootMargin: '400px 0px' },
         );
         this.observer.observe(el);
       });
@@ -2226,7 +2274,11 @@ export class RemoteBrowse {
       const target: EventTarget | null =
         container ?? (typeof window !== 'undefined' ? window : null);
       if (!target) return;
-      this.lastScrollY = this.getScrollTop();
+      this.chromeScrollState = {
+        hidden: this.toolbarHidden(),
+        lastScrollY: Math.max(0, this.getScrollTop()),
+        scrollAccum: 0,
+      };
       this.ngZone.runOutsideAngular(() => {
         target.addEventListener('scroll', this.onWindowScroll, { passive: true });
       });
@@ -2243,6 +2295,9 @@ export class RemoteBrowse {
 
     this.destroyRef.onDestroy(() => {
       if (this.debounceTimer) clearTimeout(this.debounceTimer);
+      if (this.nearBottomRafId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(this.nearBottomRafId);
+      }
       this.activeController?.abort();
       this.observer?.disconnect();
       this.releaseMenuLock?.();
@@ -2318,8 +2373,12 @@ export class RemoteBrowse {
   }
 
   revealChrome(): void {
-    this.ignoreScrollUntil = performance.now() + 420;
-    this.scrollAccum = 0;
+    this.ignoreScrollUntil = performance.now() + 300;
+    this.chromeScrollState = {
+      hidden: false,
+      lastScrollY: Math.max(0, this.getScrollTop()),
+      scrollAccum: 0,
+    };
     this.toolbarHidden.set(false);
   }
 
@@ -2419,8 +2478,8 @@ export class RemoteBrowse {
   exitGroup(): void {
     const restoreY = this.savedCollectionScrollTop;
     this.savedCollectionScrollTop = 0;
-    this.ignoreScrollUntil = performance.now() + 420;
-    this.scrollAccum = 0;
+    this.ignoreScrollUntil = performance.now() + 300;
+    this.chromeScrollState = { hidden: false, lastScrollY: restoreY, scrollAccum: 0 };
     this.toolbarHidden.set(false);
     this.selectedGroup.set(null);
     this.groupSongs.set([]);
@@ -2428,11 +2487,11 @@ export class RemoteBrowse {
     if (typeof requestAnimationFrame === 'function') {
       requestAnimationFrame(() => {
         this.setScrollTop(restoreY);
-        this.lastScrollY = restoreY;
+        this.chromeScrollState = { hidden: false, lastScrollY: restoreY, scrollAccum: 0 };
       });
     } else {
       this.setScrollTop(restoreY);
-      this.lastScrollY = restoreY;
+      this.chromeScrollState = { hidden: false, lastScrollY: restoreY, scrollAccum: 0 };
     }
   }
 
@@ -2444,13 +2503,12 @@ export class RemoteBrowse {
     if (!this.selectedGroup()) {
       this.savedCollectionScrollTop = this.getScrollTop();
     }
-    this.ignoreScrollUntil = performance.now() + 420;
-    this.scrollAccum = 0;
+    this.ignoreScrollUntil = performance.now() + 300;
+    this.chromeScrollState = { hidden: false, lastScrollY: 0, scrollAccum: 0 };
     this.toolbarHidden.set(false);
     this.query.set('');
     this.selectedGroup.set(group);
     this.setScrollTop(0);
-    this.lastScrollY = 0;
     this.groupLoading.set(true);
     try {
       const items = await this.api.fetchGroupSongs(group.kind, group.key, lookupOpts);
@@ -2468,7 +2526,15 @@ export class RemoteBrowse {
   }
 
   async loadMore(): Promise<void> {
-    if (this.loadingMore() || !this.hasMore() || this.selectedGroup()) return;
+    if (
+      this.loadingMore() ||
+      this.coldLoading() ||
+      this.refreshing() ||
+      !this.hasMore() ||
+      this.selectedGroup()
+    ) {
+      return;
+    }
     await this.fetchPage(this.currentLoadedLength(), true);
   }
 
@@ -2525,18 +2591,26 @@ export class RemoteBrowse {
     this.api.openMetadataEditor(song, 'lyrics');
   }
 
-  async goToArtistFromMenu(song: RemoteSongItem): Promise<void> {
+  artistsForSong(song: RemoteSongItem): string[] {
+    const raw = (song.display_artist || song.artist || '').trim();
+    if (!raw) return [];
+    const split = splitMetadataValues(raw, DEFAULT_ARTIST_DELIMITER_LIST, 'artist');
+    return split.length ? split : [raw];
+  }
+
+  async goToArtistFromMenu(song: RemoteSongItem, explicitArtist?: string): Promise<void> {
     this.menuSong.set(null);
-    const artistLabel = (song.display_artist || song.artist).trim();
-    if (!artistLabel) return;
+    const chosen = (explicitArtist || this.artistsForSong(song)[0] || song.display_artist || song.artist).trim();
+    if (!chosen) return;
+    const key = canonicalArtistKey(chosen) || chosen;
     await this.openGroup(
       {
         kind: 'artist',
-        key: artistLabel,
-        title: artistLabel,
+        key,
+        title: chosen,
         subtitle: 'Artist',
       },
-      { artist: artistLabel },
+      { artist: chosen },
     );
   }
 
@@ -2587,7 +2661,12 @@ export class RemoteBrowse {
 
   private async fetchPage(offset: number, append: boolean): Promise<void> {
     if (!append) {
+      if (this.nearBottomRafId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(this.nearBottomRafId);
+        this.nearBottomRafId = null;
+      }
       this.activeController?.abort();
+      this.loadingMore.set(false);
     }
     const controller = new AbortController();
     this.activeController = controller;
@@ -2601,6 +2680,7 @@ export class RemoteBrowse {
     }
     this.errorMessage.set('');
 
+    let fetchedCount = 0;
     try {
       const currentView = this.view();
       if (currentView === 'artists') {
@@ -2609,6 +2689,7 @@ export class RemoteBrowse {
           controller.signal,
         );
         if (controller.signal.aborted) return;
+        fetchedCount = page.items.length;
         this.total.set(page.total);
         this.artists.update((prev) => (append ? [...prev, ...page.items] : page.items));
       } else if (currentView === 'albums') {
@@ -2617,6 +2698,7 @@ export class RemoteBrowse {
           controller.signal,
         );
         if (controller.signal.aborted) return;
+        fetchedCount = page.items.length;
         this.total.set(page.total);
         this.albums.update((prev) => (append ? [...prev, ...page.items] : page.items));
       } else if (currentView === 'genres') {
@@ -2625,6 +2707,7 @@ export class RemoteBrowse {
           controller.signal,
         );
         if (controller.signal.aborted) return;
+        fetchedCount = page.items.length;
         this.total.set(page.total);
         this.genres.update((prev) => (append ? [...prev, ...page.items] : page.items));
       } else {
@@ -2642,6 +2725,7 @@ export class RemoteBrowse {
           controller.signal,
         );
         if (controller.signal.aborted) return;
+        fetchedCount = page.items.length;
         this.total.set(page.total);
         this.songs.update((prev) => (append ? [...prev, ...page.items] : page.items));
       }
@@ -2655,6 +2739,9 @@ export class RemoteBrowse {
         this.coldLoading.set(false);
         this.refreshing.set(false);
         this.loadingMore.set(false);
+        if (!controller.signal.aborted && fetchedCount > 0 && this.hasMore() && !this.selectedGroup()) {
+          this.scheduleNearBottomCheck();
+        }
       }
     }
   }

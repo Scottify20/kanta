@@ -140,8 +140,13 @@ def rewrite_cover_url(raw_url: Optional[str], width: int = 128) -> Optional[str]
     scope: Optional[str] = None
     rel: Optional[str] = None
 
-    if path.startswith("/rapi/cover/"):
+    if path.startswith(("/rapi/cover/", "/rapi/artist-photo/")):
         base_out = path
+    elif path.startswith("/api/artists/photo/"):
+        photo_id = path[len("/api/artists/photo/") :].strip("/")
+        if not photo_id:
+            return None
+        base_out = f"/rapi/artist-photo/{photo_id}"
     else:
         if path.startswith("/media/"):
             scope = "default"
@@ -680,7 +685,10 @@ def create_remote_app() -> FastAPI:
                 "key": item.get("key") or "",
                 "artist": item.get("artist") or "",
                 "display_artist": item.get("display_artist") or item.get("artist") or "",
-                "cover_url": rewrite_cover_url(item.get("cover_url"), 384),
+                "cover_url": rewrite_cover_url(
+                    item.get("artist_photo_url") or item.get("cover_url"),
+                    384,
+                ),
                 "song_count": int(item.get("song_count") or 0),
                 "album_count": int(item.get("album_count") or 0),
                 "year": int(item.get("year") or 0),
@@ -783,7 +791,37 @@ def create_remote_app() -> FastAPI:
         if not resolved_key:
             raise HTTPException(status_code=400, detail="A group key (or artist/album) is required.")
         records = await asyncio.to_thread(library.get_group_songs, "", kind=kind, key=resolved_key)
-        return {"items": [_sanitize_song_for_guest(r) for r in records]}
+        display_name: Optional[str] = None
+        if kind == "artist":
+            from app.services.catalog.db.core import (
+                canonical_artist_key,
+                get_conn,
+                resolve_preferred_artist_names,
+                split_metadata_values,
+            )
+            from app.services.config.settings import get_artist_delimiters, get_protected_names
+
+            def _resolve_artist_name() -> Optional[str]:
+                conn = get_conn()
+                cand_keys = [canonical_artist_key(resolved_key)]
+                split_parts = split_metadata_values(
+                    resolved_key,
+                    get_artist_delimiters(),
+                    mode="artist",
+                    extra_protected=get_protected_names(),
+                )
+                for p in split_parts:
+                    ck = canonical_artist_key(p)
+                    if ck and ck not in cand_keys:
+                        cand_keys.append(ck)
+                pref = resolve_preferred_artist_names(conn, cand_keys)
+                for ck in cand_keys:
+                    if ck in pref:
+                        return pref[ck]
+                return split_parts[0] if split_parts else None
+
+            display_name = await asyncio.to_thread(_resolve_artist_name)
+        return {"items": [_sanitize_song_for_guest(r) for r in records], "display_name": display_name}
 
     @remote.get("/rapi/cover-preview")
     async def rapi_cover_preview(
@@ -1208,6 +1246,40 @@ def create_remote_app() -> FastAPI:
         }
         return FileResponse(target, media_type=media_type, headers=headers)
 
+    @remote.get("/rapi/artist-photo/{photo_id}")
+    async def rapi_artist_photo(
+        photo_id: str,
+        request: Request,
+        w: Optional[int] = Query(default=256, ge=32, le=512),
+    ) -> FileResponse:
+        _require_token(request)
+        from app.services.media.artist_info import artist_photo_path
+
+        photo = await asyncio.to_thread(artist_photo_path, photo_id)
+        if photo is None or not is_optimizable_image(photo):
+            raise HTTPException(status_code=404, detail="Artist photo not found")
+
+        clamped_w = _clamp_cover_width(w)
+        prefer_webp = "image/webp" in request.headers.get("accept", "").lower()
+        loop = asyncio.get_running_loop()
+        target, media_type = await loop.run_in_executor(
+            _image_executor,
+            get_optimized_image,
+            photo,
+            clamped_w,
+            prefer_webp,
+        )
+        has_version = bool(request.query_params.get("v"))
+        headers = {
+            "Vary": "Accept",
+            "Cache-Control": (
+                "private, max-age=31536000, immutable"
+                if has_version
+                else "private, max-age=3600"
+            ),
+        }
+        return FileResponse(target, media_type=media_type, headers=headers)
+
     @remote.post("/rapi/queue", status_code=202)
     async def rapi_queue_add(request: Request, body: RemoteQueueAddRequest) -> dict[str, Any]:
         _require_token(request)
@@ -1372,19 +1444,29 @@ def create_remote_app() -> FastAPI:
             raise HTTPException(status_code=404, detail="Queued song not found")
 
         now_id = party_hub.now_playing.get("task_id")
-        locked_end = (task_ids.index(now_id) + 1) if (now_id and now_id in task_ids) else 0
-        idx = task_ids.index(task_id)
-        if idx < locked_end:
+        if now_id and task_id == now_id:
             raise HTTPException(status_code=409, detail="Cannot reorder the currently playing song")
 
+        idx = task_ids.index(task_id)
         new_ids = list(task_ids)
         if body.direction == "play_next":
             new_ids.pop(idx)
-            new_ids.insert(locked_end, task_id)
-        elif body.direction == "up" and idx > locked_end:
-            new_ids[idx - 1], new_ids[idx] = new_ids[idx], new_ids[idx - 1]
+            insert_at = (new_ids.index(now_id) + 1) if (now_id and now_id in new_ids) else 0
+            new_ids.insert(insert_at, task_id)
+        elif body.direction == "up" and idx > 0:
+            swap_idx = idx - 1
+            if now_id and new_ids[swap_idx] == now_id:
+                swap_idx -= 1
+            if swap_idx >= 0:
+                moved = new_ids.pop(idx)
+                new_ids.insert(swap_idx, moved)
         elif body.direction == "down" and idx < len(new_ids) - 1:
-            new_ids[idx + 1], new_ids[idx] = new_ids[idx], new_ids[idx + 1]
+            swap_idx = idx + 1
+            if now_id and new_ids[swap_idx] == now_id:
+                swap_idx += 1
+            if swap_idx < len(new_ids):
+                moved = new_ids.pop(idx)
+                new_ids.insert(swap_idx, moved)
 
         if new_ids != task_ids:
             await queue_manager.reorder_karaoke(new_ids)
@@ -1415,26 +1497,21 @@ def create_remote_app() -> FastAPI:
         q_snap = await queue_manager.get_queue_snapshot()
         items = q_snap.get("karaoke_queue") or []
         task_ids = [i["task_id"] for i in items]
-        now_id = party_hub.now_playing.get("task_id")
-        locked_end = (task_ids.index(now_id) + 1) if (now_id and now_id in task_ids) else 0
-        locked_prefix = task_ids[:locked_end]
-        upcoming_existing = task_ids[locked_end:]
-        upcoming_set = set(upcoming_existing)
+        existing_set = set(task_ids)
 
-        requested_upcoming = [tid for tid in body.task_ids if tid in upcoming_set]
+        requested = [tid for tid in body.task_ids if tid in existing_set]
         seen: set[str] = set()
-        deduped: list[str] = []
-        for tid in requested_upcoming:
+        final_ids: list[str] = []
+        for tid in requested:
             if tid not in seen:
                 seen.add(tid)
-                deduped.append(tid)
+                final_ids.append(tid)
         # Preserve any newly queued items not yet in client's snapshot at the end
-        for tid in upcoming_existing:
+        for tid in task_ids:
             if tid not in seen:
                 seen.add(tid)
-                deduped.append(tid)
+                final_ids.append(tid)
 
-        final_ids = locked_prefix + deduped
         if final_ids != task_ids:
             await queue_manager.reorder_karaoke(final_ids)
             await party_hub.notify_queue_reordered(

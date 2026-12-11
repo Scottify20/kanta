@@ -143,14 +143,15 @@
                   </div>
                 }
 
-                <span
-                  #announcementProgress
-                  class="announcement-progress"
-                  [class.is-indeterminate]="!intro.durationMs || intro.durationMs <= 0"
-                  aria-hidden="true"
-                >
-                  <span #announcementProgressFill class="announcement-progress-fill"></span>
-                </span>
+                @if (!controller.isAnnouncementStaged() && intro.durationMs > 0) {
+                  <span
+                    #announcementProgress
+                    class="announcement-progress"
+                    aria-hidden="true"
+                  >
+                    <span #announcementProgressFill class="announcement-progress-fill"></span>
+                  </span>
+                }
               </div>
             </section>
           }

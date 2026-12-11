@@ -1196,7 +1196,7 @@ export class PartyHeaderStrip {
       this.party.promoteGuest(profile.id);
       this.toast.notify({
         slotKey: `singer:${profile.id}`,
-        category: 'remote',
+        category: 'party',
         kind: 'success',
         eyebrow: 'Profile saved',
         message: profile.name,
@@ -1240,7 +1240,7 @@ export class PartyHeaderStrip {
       }
       this.toast.notify({
         slotKey: `singer:${singerId}`,
-        category: 'remote',
+        category: 'party',
         kind: 'info',
         eyebrow: 'Removed from party',
         message: singer?.name ?? 'Singer',
@@ -1252,7 +1252,7 @@ export class PartyHeaderStrip {
     } else if (songs.length > 0) {
       this.toast.notify({
         slotKey: `singer:${singerId}`,
-        category: 'remote',
+        category: 'party',
         kind: 'info',
         eyebrow: 'Removed from party',
         message: singer?.name ?? 'Singer',
@@ -1263,7 +1263,7 @@ export class PartyHeaderStrip {
     } else {
       this.toast.notify({
         slotKey: `singer:${singerId}`,
-        category: 'remote',
+        category: 'party',
         kind: 'info',
         compact: true,
         message: `Removed ${singer?.name ?? 'singer'}`,

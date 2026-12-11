@@ -177,13 +177,15 @@ export class PlayerControllerService {
       (this.selectedTrackProcessing() && this.queueSnapshot().processing_paused === true),
   );
 
-  /** Unified Play/Pause button state covering both active media playback and unpaused announcement lead-in. */
+  /** Unified Play/Pause button state covering active media playback and unpaused timed announcement lead-in (never staged autoloads). */
   readonly isTransportPlaying = computed(
     () =>
       this.audioPlayer.isPlaying() ||
       (this.leadInActive() && !this.leadInPaused()) ||
-      (this.announcement() !== null && !this.leadInPaused()),
+      (this.announcement() !== null && !this.gate.isStaged() && !this.leadInPaused()),
   );
+
+  readonly isAnnouncementStaged = this.gate.isStaged;
 
   /** MIDI-extracted or inverse-warped MIDI TTML is already locked to the MIDI timeline with zero offset. */
   readonly activeLyricsOffsetMs = computed(() =>
@@ -276,6 +278,10 @@ export class PlayerControllerService {
     );
   });
 
+  readonly willRestartOnPrevious = computed(
+    () => this.audioPlayer.currentTime() > 3 || this.currentQueueIndex() <= 0,
+  );
+
   readonly hasPrevious = computed(
     () => this.currentQueueIndex() > 0 || this.currentSecondsWhole() > 3,
   );
@@ -317,7 +323,7 @@ export class PlayerControllerService {
         transitioning:
           this.audioPlayer.transitioning() || this.preparingTrack() || this.switchingMode(),
         leadInActive: this.leadInActive(),
-        announcementActive: this.announcement() !== null,
+        announcementActive: this.announcement() !== null && !this.gate.isStaged(),
         progressRatio: this.timelineProgressRatio(),
         currentSeconds: this.displayCurrentSeconds(),
         durationSeconds: this.displayDurationSeconds(),
@@ -325,6 +331,7 @@ export class PlayerControllerService {
         hasPrevious: this.hasPrevious(),
         processing: this.selectedTrackProcessing(),
         processingPaused: this.selectedTrackPaused(),
+        willRestartOnPrevious: this.willRestartOnPrevious(),
       });
     });
 
@@ -1094,6 +1101,10 @@ export class PlayerControllerService {
   }
 
   private stageTrackWithoutPlay(track: QueueItem): void {
+    if (this.audioPlayer.isPlaying()) {
+      this.audioPlayer.pause();
+    }
+    this.audioPlayer.seek(0);
     this.selectedTrack.set(track);
     this.queuedAutoplayTaskId = null;
     this.stagedTrackPendingPlay = true;

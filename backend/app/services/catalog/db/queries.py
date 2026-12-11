@@ -10,18 +10,23 @@ from typing import Any, Iterable, Optional
 from app.services.catalog.db.core import (
     _CODE_QUERY_RE,
     canonical_artist_key,
+    compact_search_text,
     compute_album_group_key,
     get_catalog_revision,
     get_conn,
     hz_to_midi_opt,
     is_fts5_available,
     meta_value_key,
+    norm_text,
+    prefix_upper_bound,
     resolve_preferred_artist_names,
     root_filter_sql,
     search_fold_text,
+    split_metadata_values,
 )
 from app.services.catalog.db.writes import rebuild_facets_if_delimiters_changed
-from app.services.config.settings import get_artist_delimiters
+from app.services.config.settings import get_artist_delimiters, get_protected_names
+from app.services.media.artist_info import cached_artist_photo_url
 
 _query_cache_lock = threading.Lock()
 _query_cache_rev = -1
@@ -504,15 +509,28 @@ def query_albums_page(
 ) -> tuple[list[dict[str, Any]], int]:
     rebuild_facets_if_delimiters_changed()
     w_roots, params = root_filter_sql(available_roots)
-    q_norm = query.strip().casefold()
+    q_norm = norm_text(query)
+    q_fold = search_fold_text(query)
     album_where = (
         f"{w_roots} AND s.album_norm != 'midi karaoke' "
         "AND NOT (s.is_midi_only = 1 AND s.album_norm IN ('unknown album', ''))"
     )
+    join_sql = ""
+    q_params: list[Any] = []
     if q_norm:
-        like = f"%{q_norm}%"
-        album_where += " AND (LOWER(s.display_album) LIKE ? OR LOWER(s.display_artist) LIKE ?)"
-        params.extend([like, like])
+        q_tokens = query_tokens(q_fold or q_norm)
+        if is_fts5_available() and q_tokens:
+            join_sql = "JOIN songs_fts f ON f.path = s.path"
+            alb_fts_q = " AND ".join(
+                f'(album_norm:"{tok}"* OR artist_norm:"{tok}"*)' for tok in q_tokens
+            )
+            album_where += " AND songs_fts MATCH ?"
+            q_params.append(alb_fts_q)
+        else:
+            like = f"%{q_norm}%"
+            album_where += " AND (s.album_norm LIKE ? OR s.artist_norm LIKE ?)"
+            q_params.extend([like, like])
+
     order_map = {
         "az": "is_unknown ASC, album_norm ASC, LOWER(display_artist) ASC",
         "za": "is_unknown ASC, album_norm DESC, LOWER(display_artist) ASC",
@@ -522,17 +540,42 @@ def query_albums_page(
         "recent": "is_unknown ASC, max_added DESC, album_norm ASC",
         "most-songs": "is_unknown ASC, song_count DESC, album_norm ASC",
     }
-    order_sql = order_map.get(sort, order_map["az"])
-    conn = get_conn()
+    base_order_sql = order_map.get(sort, order_map["az"])
+    order_params: list[Any] = []
+    if q_norm:
+        prefix_like = f"{q_norm}%"
+        word_like = f"% {q_norm}%"
+        order_sql = (
+            "CASE "
+            "WHEN album_norm = ? THEN 0 "
+            "WHEN album_norm LIKE ? THEN 1 "
+            "WHEN album_norm LIKE ? THEN 2 "
+            "ELSE 3 END ASC, "
+            f"{base_order_sql}"
+        )
+        order_params = [q_norm, prefix_like, word_like]
+    else:
+        order_sql = base_order_sql
 
-    count_key = ("albums", tuple(available_roots), q_norm)
+    conn = get_conn()
+    # MATCH predicates run cleanly alongside root filters in the FTS5 join
+    where_params = [q_params[0], *params] if (join_sql and q_params) else [*params, *q_params]
+    if join_sql and q_params:
+        album_where_sql = (
+            f"songs_fts MATCH ? AND {w_roots} AND s.album_norm != 'midi karaoke' "
+            "AND NOT (s.is_midi_only = 1 AND s.album_norm IN ('unknown album', ''))"
+        )
+    else:
+        album_where_sql = album_where
+
+    count_key = ("albums", tuple(available_roots), q_fold or q_norm)
     cached_total = _get_cached_count(count_key)
     if cached_total is not None:
         total = cached_total
     else:
         total_row = conn.execute(
-            f"SELECT COUNT(*) FROM (SELECT 1 FROM songs s WHERE {album_where} GROUP BY s.album_group_key)",
-            params,
+            f"SELECT COUNT(*) FROM (SELECT 1 FROM songs s {join_sql} WHERE {album_where_sql} GROUP BY s.album_group_key)",
+            where_params,
         ).fetchone()
         total = int(total_row[0]) if total_row else 0
         _set_cached_count(count_key, total)
@@ -562,13 +605,13 @@ def query_albums_page(
             MAX(s.year) AS max_year,
             SUM(s.duration_seconds) AS total_duration,
             MAX(s.date_added) AS max_added
-        FROM songs s
-        WHERE {album_where}
+        FROM songs s {join_sql}
+        WHERE {album_where_sql}
         GROUP BY s.album_group_key
         ORDER BY {order_sql}
         LIMIT ? OFFSET ?
         """,
-        [*params, limit, offset],
+        [*where_params, *order_params, limit, offset],
     ).fetchall()
     return [
         {
@@ -596,23 +639,59 @@ def query_artists_page(
     query: str = "",
 ) -> tuple[list[dict[str, Any]], int]:
     rebuild_facets_if_delimiters_changed()
-    w_roots, params = root_filter_sql(available_roots)
-    q_norm = query.strip().casefold()
-    where_sql = w_roots
-    if q_norm:
-        like = f"%{q_norm}%"
-        where_sql += " AND (LOWER(sa.display_artist) LIKE ? OR sa.artist_key LIKE ?)"
-        params.extend([like, like])
+    w_roots, root_params = root_filter_sql(available_roots)
+    q_fold = search_fold_text(query)
+    canon_q = canonical_artist_key(query)
+    conn = get_conn()
+
+    fts_sql = ""
+    where_parts: list[str] = [w_roots]
+    where_params: list[Any] = list(root_params)
+
+    if canon_q:
+        q_tokens = query_tokens(canon_q)
+        like = f"%{canon_q}%"
+        if is_fts5_available() and q_tokens:
+            fts_sql = "JOIN songs_fts f ON f.path = s.path"
+            art_fts_q = " AND ".join(f'artist_norm:"{tok}"*' for tok in q_tokens)
+            where_parts.insert(0, "songs_fts MATCH ?")
+            where_params.insert(0, art_fts_q)
+            if len(q_tokens) == 1:
+                where_parts.append("sa.artist_key LIKE ?")
+                where_params.append(like)
+            else:
+                token_clauses = " AND ".join("sa.artist_key LIKE ?" for _ in q_tokens)
+                where_parts.append(f"(sa.artist_key LIKE ? OR ({token_clauses}))")
+                where_params.extend([like, *(f"%{tok}%" for tok in q_tokens)])
+        else:
+            where_parts.append("(sa.artist_key LIKE ? OR LOWER(sa.display_artist) LIKE ?)")
+            where_params.extend([like, like])
+
+    where_sql = " AND ".join(where_parts)
     order_map = {
         "az": "is_unknown ASC, sa.artist_key ASC",
         "za": "is_unknown ASC, sa.artist_key DESC",
         "most-songs": "is_unknown ASC, song_count DESC, sa.artist_key ASC",
         "recent": "is_unknown ASC, max_added DESC, sa.artist_key ASC",
     }
-    order_sql = order_map.get(sort, order_map["az"])
-    conn = get_conn()
+    base_order_sql = order_map.get(sort, order_map["az"])
+    order_params: list[Any] = []
+    if canon_q:
+        prefix_like = f"{canon_q}%"
+        word_like = f"% {canon_q}%"
+        order_sql = (
+            "CASE "
+            "WHEN sa.artist_key = ? THEN 0 "
+            "WHEN sa.artist_key LIKE ? THEN 1 "
+            "WHEN sa.artist_key LIKE ? THEN 2 "
+            "ELSE 3 END ASC, "
+            f"{base_order_sql}"
+        )
+        order_params = [canon_q, prefix_like, word_like]
+    else:
+        order_sql = base_order_sql
 
-    count_key = ("artists", tuple(available_roots), q_norm)
+    count_key = ("artists", tuple(available_roots), q_fold or canon_q)
     cached_total = _get_cached_count(count_key)
     if cached_total is not None:
         total = cached_total
@@ -622,9 +701,10 @@ def query_artists_page(
             SELECT COUNT(DISTINCT sa.artist_key)
             FROM song_artists sa
             JOIN songs s ON s.path = sa.song_path
+            {fts_sql}
             WHERE {where_sql}
             """,
-            params,
+            where_params,
         ).fetchone()
         total = int(total_row[0]) if total_row else 0
         _set_cached_count(count_key, total)
@@ -638,8 +718,14 @@ def query_artists_page(
             sa.artist_key,
             CASE WHEN sa.artist_key = 'unknown artist' THEN 1 ELSE 0 END AS is_unknown,
             MIN(sa.display_artist) AS display_artist,
-            MIN(s.artist) AS artist_raw,
-            MAX(s.cover_url) AS cover_url,
+            COALESCE(
+                MIN(CASE WHEN LOWER(s.display_artist) = sa.artist_key OR LOWER(s.artist) = sa.artist_key THEN s.artist END),
+                MIN(s.artist)
+            ) AS artist_raw,
+            COALESCE(
+                MAX(CASE WHEN (LOWER(s.display_artist) = sa.artist_key OR LOWER(s.artist) = sa.artist_key) AND s.cover_url IS NOT NULL AND s.cover_url != '' THEN s.cover_url END),
+                MAX(s.cover_url)
+            ) AS cover_url,
             COUNT(*) AS song_count,
             COUNT(DISTINCT CASE WHEN s.album_norm != 'midi karaoke' THEN s.album_norm END) AS album_count,
             MAX(s.year) AS max_year,
@@ -647,29 +733,35 @@ def query_artists_page(
             MAX(s.date_added) AS max_added
         FROM song_artists sa
         JOIN songs s ON s.path = sa.song_path
+        {fts_sql}
         WHERE {where_sql}
         GROUP BY sa.artist_key
         ORDER BY {order_sql}
         LIMIT ? OFFSET ?
         """,
-        [*params, limit, offset],
+        [*where_params, *order_params, limit, offset],
     ).fetchall()
 
     preferred_names = resolve_preferred_artist_names(conn, [str(r["artist_key"]) for r in rows])
-    return [
-        {
-            "key": r["artist_key"],
-            "artist": r["artist_raw"],
-            "display_artist": preferred_names.get(str(r["artist_key"]), r["display_artist"]),
-            "cover_url": r["cover_url"],
-            "song_count": int(r["song_count"]),
-            "album_count": int(r["album_count"]),
-            "year": int(r["max_year"]) if r["max_year"] is not None else 0,
-            "duration": round(float(r["total_duration"] or 0), 2),
-            "added": float(r["max_added"] or 0),
-        }
-        for r in rows
-    ], total
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        ak = str(r["artist_key"])
+        disp = preferred_names.get(ak, r["display_artist"])
+        items.append(
+            {
+                "key": ak,
+                "artist": r["artist_raw"],
+                "display_artist": disp,
+                "artist_photo_url": cached_artist_photo_url(disp),
+                "cover_url": r["cover_url"],
+                "song_count": int(r["song_count"]),
+                "album_count": int(r["album_count"]),
+                "year": int(r["max_year"]) if r["max_year"] is not None else 0,
+                "duration": round(float(r["total_duration"] or 0), 2),
+                "added": float(r["max_added"] or 0),
+            }
+        )
+    return items, total
 
 
 def query_genres_page(
@@ -682,7 +774,7 @@ def query_genres_page(
 ) -> tuple[list[dict[str, Any]], int]:
     rebuild_facets_if_delimiters_changed()
     w_roots, params = root_filter_sql(available_roots)
-    q_norm = query.strip().casefold()
+    q_norm = meta_value_key(query)
     where_sql = w_roots
     if q_norm:
         like = f"%{q_norm}%"
@@ -698,7 +790,19 @@ def query_genres_page(
         "longest": "is_unknown ASC, total_duration DESC, sg.genre_key ASC",
         "shortest": "is_unknown ASC, total_duration ASC, sg.genre_key ASC",
     }
-    order_sql = order_map.get(sort, order_map["az"])
+    base_order_sql = order_map.get(sort, order_map["az"])
+    order_params: list[Any] = []
+    if q_norm:
+        order_sql = (
+            "CASE "
+            "WHEN sg.genre_key = ? THEN 0 "
+            "WHEN sg.genre_key LIKE ? THEN 1 "
+            "ELSE 2 END ASC, "
+            f"{base_order_sql}"
+        )
+        order_params = [q_norm, f"{q_norm}%"]
+    else:
+        order_sql = base_order_sql
     conn = get_conn()
 
     count_key = ("genres", tuple(available_roots), q_norm)
@@ -738,7 +842,7 @@ def query_genres_page(
         ORDER BY {order_sql}
         LIMIT ? OFFSET ?
         """,
-        [*params, limit, offset],
+        [*params, *order_params, limit, offset],
     ).fetchall()
 
     genre_keys = [str(r["genre_key"]) for r in rows]
@@ -832,6 +936,31 @@ def query_group_songs(
             """,
             [*r_params, key, canon_key],
         ).fetchall()
+        if not rows:
+            split_parts = split_metadata_values(
+                key,
+                get_artist_delimiters(),
+                mode="artist",
+                extra_protected=get_protected_names(),
+            )
+            fallback_keys = [
+                canonical_artist_key(p) for p in split_parts if canonical_artist_key(p)
+            ]
+            if fallback_keys:
+                rows = conn.execute(
+                    f"""
+                    SELECT s.record_json FROM song_artists sa
+                    JOIN songs s ON s.path = sa.song_path
+                    WHERE {w_roots} AND sa.artist_key = ?
+                    ORDER BY
+                        CASE WHEN s.album_norm IN ('unknown album', 'midi karaoke') THEN 1 ELSE 0 END ASC,
+                        s.album_norm ASC,
+                        COALESCE(s.disc_number, 1) ASC,
+                        COALESCE(s.track_number, 0) ASC,
+                        s.title_norm ASC
+                    """,
+                    [*r_params, fallback_keys[0]],
+                ).fetchall()
         return [json.loads(r[0]) for r in rows]
 
     if kind == "genre":

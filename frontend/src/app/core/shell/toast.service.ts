@@ -9,7 +9,16 @@ import {
 
 export type ToastKind = 'success' | 'error' | 'info' | 'warning';
 export type ToastSource = 'local' | 'remote';
-export type ToastCategory = 'playback' | 'queue' | 'remote' | 'error';
+export type ToastCategory =
+  | 'playback'
+  | 'queue'
+  | 'party'
+  | 'remote'
+  | 'remote-playback'
+  | 'remote-queue'
+  | 'remote-mix'
+  | 'remote-party'
+  | 'error';
 
 export type ToastIconName =
   | 'check'
@@ -103,7 +112,12 @@ interface StoredToastPrefs {
   enabled: boolean;
   playbackToggles: boolean;
   queueCatalog: boolean;
+  hostParty: boolean;
   partyRemote: boolean;
+  remotePlayback: boolean;
+  remoteQueue: boolean;
+  remoteMix: boolean;
+  remoteParty: boolean;
   errors: boolean;
   duration: ToastDurationPreset;
   position: ToastPosition;
@@ -113,7 +127,12 @@ const DEFAULT_TOAST_PREFS: StoredToastPrefs = {
   enabled: true,
   playbackToggles: true,
   queueCatalog: true,
+  hostParty: true,
   partyRemote: true,
+  remotePlayback: true,
+  remoteQueue: true,
+  remoteMix: true,
+  remoteParty: true,
   errors: true,
   duration: 'normal',
   position: 'top',
@@ -135,7 +154,12 @@ function readToastPrefs(): StoredToastPrefs {
       playbackToggles:
         typeof parsed.playbackToggles === 'boolean' ? parsed.playbackToggles : true,
       queueCatalog: typeof parsed.queueCatalog === 'boolean' ? parsed.queueCatalog : true,
+      hostParty: typeof parsed.hostParty === 'boolean' ? parsed.hostParty : true,
       partyRemote: typeof parsed.partyRemote === 'boolean' ? parsed.partyRemote : true,
+      remotePlayback: typeof parsed.remotePlayback === 'boolean' ? parsed.remotePlayback : true,
+      remoteQueue: typeof parsed.remoteQueue === 'boolean' ? parsed.remoteQueue : true,
+      remoteMix: typeof parsed.remoteMix === 'boolean' ? parsed.remoteMix : true,
+      remoteParty: typeof parsed.remoteParty === 'boolean' ? parsed.remoteParty : true,
       errors: typeof parsed.errors === 'boolean' ? parsed.errors : true,
       duration:
         parsed.duration === 'short' || parsed.duration === 'long' ? parsed.duration : 'normal',
@@ -170,7 +194,12 @@ export class ToastService {
   readonly enabled = signal(this.initialPrefs.enabled);
   readonly showPlaybackToggles = signal(this.initialPrefs.playbackToggles);
   readonly showQueueCatalog = signal(this.initialPrefs.queueCatalog);
+  readonly showHostParty = signal(this.initialPrefs.hostParty);
   readonly showPartyRemote = signal(this.initialPrefs.partyRemote);
+  readonly showRemotePlayback = signal(this.initialPrefs.remotePlayback);
+  readonly showRemoteQueue = signal(this.initialPrefs.remoteQueue);
+  readonly showRemoteMix = signal(this.initialPrefs.remoteMix);
+  readonly showRemoteParty = signal(this.initialPrefs.remoteParty);
   readonly showErrors = signal(this.initialPrefs.errors);
   readonly duration = signal<ToastDurationPreset>(this.initialPrefs.duration);
   readonly position = signal<ToastPosition>(this.initialPrefs.position);
@@ -201,8 +230,23 @@ export class ToastService {
     if (typeof ui.toast_queue_catalog === 'boolean') {
       this.showQueueCatalog.set(ui.toast_queue_catalog);
     }
+    if (typeof ui.toast_host_party === 'boolean') {
+      this.showHostParty.set(ui.toast_host_party);
+    }
     if (typeof ui.toast_party_remote === 'boolean') {
       this.showPartyRemote.set(ui.toast_party_remote);
+    }
+    if (typeof ui.toast_remote_playback === 'boolean') {
+      this.showRemotePlayback.set(ui.toast_remote_playback);
+    }
+    if (typeof ui.toast_remote_queue === 'boolean') {
+      this.showRemoteQueue.set(ui.toast_remote_queue);
+    }
+    if (typeof ui.toast_remote_mix === 'boolean') {
+      this.showRemoteMix.set(ui.toast_remote_mix);
+    }
+    if (typeof ui.toast_remote_party === 'boolean') {
+      this.showRemoteParty.set(ui.toast_remote_party);
     }
     if (typeof ui.toast_errors === 'boolean') this.showErrors.set(ui.toast_errors);
     if (
@@ -237,10 +281,40 @@ export class ToastService {
     this.queueSync({ toast_queue_catalog: enabled });
   }
 
+  setShowHostParty(enabled: boolean): void {
+    this.showHostParty.set(enabled);
+    this.persistPrefs();
+    this.queueSync({ toast_host_party: enabled });
+  }
+
   setShowPartyRemote(enabled: boolean): void {
     this.showPartyRemote.set(enabled);
     this.persistPrefs();
     this.queueSync({ toast_party_remote: enabled });
+  }
+
+  setShowRemotePlayback(enabled: boolean): void {
+    this.showRemotePlayback.set(enabled);
+    this.persistPrefs();
+    this.queueSync({ toast_remote_playback: enabled });
+  }
+
+  setShowRemoteQueue(enabled: boolean): void {
+    this.showRemoteQueue.set(enabled);
+    this.persistPrefs();
+    this.queueSync({ toast_remote_queue: enabled });
+  }
+
+  setShowRemoteMix(enabled: boolean): void {
+    this.showRemoteMix.set(enabled);
+    this.persistPrefs();
+    this.queueSync({ toast_remote_mix: enabled });
+  }
+
+  setShowRemoteParty(enabled: boolean): void {
+    this.showRemoteParty.set(enabled);
+    this.persistPrefs();
+    this.queueSync({ toast_remote_party: enabled });
   }
 
   setShowErrors(enabled: boolean): void {
@@ -295,7 +369,12 @@ export class ToastService {
         enabled: this.enabled(),
         playbackToggles: this.showPlaybackToggles(),
         queueCatalog: this.showQueueCatalog(),
+        hostParty: this.showHostParty(),
         partyRemote: this.showPartyRemote(),
+        remotePlayback: this.showRemotePlayback(),
+        remoteQueue: this.showRemoteQueue(),
+        remoteMix: this.showRemoteMix(),
+        remoteParty: this.showRemoteParty(),
         errors: this.showErrors(),
         duration: this.duration(),
         position: this.position(),
@@ -313,8 +392,18 @@ export class ToastService {
         return this.showPlaybackToggles();
       case 'queue':
         return this.showQueueCatalog();
+      case 'party':
+        return this.showHostParty();
       case 'remote':
         return this.showPartyRemote();
+      case 'remote-playback':
+        return this.showPartyRemote() && this.showRemotePlayback();
+      case 'remote-queue':
+        return this.showPartyRemote() && this.showRemoteQueue();
+      case 'remote-mix':
+        return this.showPartyRemote() && this.showRemoteMix();
+      case 'remote-party':
+        return this.showPartyRemote() && this.showRemoteParty();
       case 'error':
         return this.showErrors();
     }

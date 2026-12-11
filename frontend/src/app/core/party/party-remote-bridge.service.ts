@@ -33,7 +33,7 @@ import { PlaybackActions, findPlaybackStems } from '../playback/playback-actions
 import type { VocalTimbreMode } from '../playback/playback-settings.service';
 import { PlaybackTransportService } from '../playback/playback-transport.service';
 import { LayoutService } from '../shell/layout.service';
-import { ToastIconName, ToastService } from '../shell/toast.service';
+import { ToastCategory, ToastIconName, ToastService } from '../shell/toast.service';
 import { PartySessionService } from './party-session.service';
 import { PartyRemoteService } from './party-remote.service';
 import { HostNowPlayingPayload, RemoteHostCommand } from './party-remote.models';
@@ -63,7 +63,9 @@ export interface RemoteCommandExecutorDeps {
   togglePlayback: () => Promise<void>;
   playCurrentSong: () => void;
   playFirstQueued?: () => Promise<boolean>;
+  hasNext?: () => boolean;
   playNext: () => Promise<void>;
+  willRestartOnPrevious?: () => boolean;
   playPrevious?: () => Promise<void>;
   seek?: (seconds: number) => void;
   semitoneShift: () => number;
@@ -127,6 +129,31 @@ export interface RemoteCommandExecutionOutcome {
   toastIcon: ToastIconName;
   accentColor: string;
   slotKey?: string;
+  toastCategory?: ToastCategory;
+}
+
+export function remoteCommandToastCategory(action: string): ToastCategory {
+  if (
+    action === 'play_pause' ||
+    action === 'skip' ||
+    action === 'previous' ||
+    action === 'seek' ||
+    action === 'playback_mode_set' ||
+    action.startsWith('key_') ||
+    action.startsWith('tempo_') ||
+    action.startsWith('guide_') ||
+    action.startsWith('melody_')
+  ) {
+    return 'remote-playback';
+  }
+  if (
+    action.startsWith('lyrics_') ||
+    action.startsWith('party_') ||
+    action === 'host_ui_scale_set'
+  ) {
+    return 'remote-party';
+  }
+  return 'remote-mix';
 }
 
 /**
@@ -136,32 +163,43 @@ export async function executeRemotePlaybackCommand(
   cmd: RemoteHostCommand,
   deps: RemoteCommandExecutorDeps,
   state: { lastStudioGuideVolume: number },
+  onImmediateToast?: (outcome: RemoteCommandExecutionOutcome) => void,
 ): Promise<RemoteCommandExecutionOutcome> {
   const actor = (cmd.actor_name || 'Guest').trim() || 'Guest';
   const payload = cmd.payload ?? {};
+  const emitNow = (outcome: RemoteCommandExecutionOutcome): RemoteCommandExecutionOutcome => {
+    if (outcome.executed && outcome.toastText && onImmediateToast) {
+      onImmediateToast(outcome);
+    }
+    return outcome;
+  };
 
   switch (cmd.action) {
     case 'play_pause': {
       if (deps.hasMedia()) {
         const wasPlaying = deps.isPlaying();
-        await deps.togglePlayback();
-        return {
+        const outcome: RemoteCommandExecutionOutcome = {
           executed: true,
           toastText: wasPlaying ? `${actor} paused playback` : `${actor} resumed playback`,
           toastIcon: 'disc',
           accentColor: '#6fd3e3',
           slotKey: 'party-remote-transport',
         };
+        emitNow(outcome);
+        await deps.togglePlayback();
+        return outcome;
       }
       if (deps.hasCurrentSong()) {
-        deps.playCurrentSong();
-        return {
+        const outcome: RemoteCommandExecutionOutcome = {
           executed: true,
           toastText: `${actor} started playback`,
           toastIcon: 'disc',
           accentColor: '#6fd3e3',
           slotKey: 'party-remote-transport',
         };
+        emitNow(outcome);
+        deps.playCurrentSong();
+        return outcome;
       }
       if (deps.playFirstQueued && (await deps.playFirstQueued())) {
         return {
@@ -183,8 +221,7 @@ export async function executeRemotePlaybackCommand(
       if (deps.canSwitchPlaybackMode && !deps.canSwitchPlaybackMode()) {
         return { executed: false, toastText: null, toastIcon: 'disc', accentColor: '#94a3b8' };
       }
-      await deps.setPlaybackMode(mode);
-      return {
+      const outcome: RemoteCommandExecutionOutcome = {
         executed: true,
         toastText:
           mode === 'midi'
@@ -194,31 +231,57 @@ export async function executeRemotePlaybackCommand(
         accentColor: mode === 'midi' ? '#f5c26b' : '#6fd3e3',
         slotKey: 'party-remote-mode',
       };
+      emitNow(outcome);
+      await deps.setPlaybackMode(mode);
+      return outcome;
     }
 
     case 'skip': {
-      await deps.playNext();
-      return {
+      if (deps.hasNext && !deps.hasNext()) {
+        await deps.playNext();
+        return {
+          executed: true,
+          toastText: `${actor} ended queue playback`,
+          toastIcon: 'queue',
+          accentColor: '#94a3b8',
+          slotKey: 'party-remote-transport',
+        };
+      }
+      const outcome: RemoteCommandExecutionOutcome = {
         executed: true,
         toastText: `${actor} skipped to next song`,
         toastIcon: 'queue',
         accentColor: '#b6a8e6',
         slotKey: 'party-remote-transport',
       };
+      emitNow(outcome);
+      await deps.playNext();
+      return outcome;
     }
 
     case 'previous': {
       if (!deps.playPrevious) {
         return { executed: false, toastText: null, toastIcon: 'queue', accentColor: '#94a3b8' };
       }
+      const restarting = deps.willRestartOnPrevious ? deps.willRestartOnPrevious() : false;
+      const outcome: RemoteCommandExecutionOutcome = restarting
+        ? {
+            executed: true,
+            toastText: `${actor} restarted current song`,
+            toastIcon: 'refresh',
+            accentColor: '#6fd3e3',
+            slotKey: 'party-remote-transport',
+          }
+        : {
+            executed: true,
+            toastText: `${actor} went to previous song`,
+            toastIcon: 'queue',
+            accentColor: '#b6a8e6',
+            slotKey: 'party-remote-transport',
+          };
+      emitNow(outcome);
       await deps.playPrevious();
-      return {
-        executed: true,
-        toastText: `${actor} went to previous song`,
-        toastIcon: 'queue',
-        accentColor: '#b6a8e6',
-        slotKey: 'party-remote-transport',
-      };
+      return outcome;
     }
 
     case 'seek': {
@@ -255,17 +318,19 @@ export async function executeRemotePlaybackCommand(
       } else {
         target = clampSemitoneShift(current + (cmd.action === 'key_up' ? 1 : -1));
       }
-      if (target !== current) {
-        await deps.setSemitoneShift(target);
-      }
       const label = target === 0 ? 'original key' : `${target > 0 ? '+' : ''}${target} st`;
-      return {
+      const keyOutcome: RemoteCommandExecutionOutcome = {
         executed: true,
         toastText: `${actor} set key to ${label}`,
         toastIcon: 'sliders',
         accentColor: '#6fd3e3',
         slotKey: 'party-remote-key',
       };
+      emitNow(keyOutcome);
+      if (target !== current) {
+        await deps.setSemitoneShift(target);
+      }
+      return keyOutcome;
     }
 
     case 'tempo_set':
@@ -1115,6 +1180,18 @@ export class PartyRemoteBridgeService {
       return;
     }
     try {
+      let immediateShown = false;
+      const category = remoteCommandToastCategory(cmd.action);
+      const showOutcomeToast = (out: RemoteCommandExecutionOutcome): void => {
+        if (!out.toastText) return;
+        this.toast.toggle(out.slotKey ?? 'party-remote-cmd', out.toastText, {
+          category: out.toastCategory ?? category,
+          icon: out.toastIcon,
+          accentColor: out.accentColor,
+          source: 'remote',
+        });
+      };
+
       const outcome = await executeRemotePlaybackCommand(
         cmd,
         {
@@ -1130,7 +1207,9 @@ export class PartyRemoteBridgeService {
             }
           },
           playFirstQueued: () => this.transport.playFirstQueued(),
+          hasNext: () => this.transport.hasNext(),
           playNext: () => this.transport.playNext(),
+          willRestartOnPrevious: () => this.transport.willRestartOnPrevious(),
           playPrevious: () => this.transport.playPrevious(),
           seek: (sec) => this.audioPlayer.seek(sec),
           semitoneShift: () => this.audioPlayer.effectiveSemitones(),
@@ -1195,18 +1274,17 @@ export class PartyRemoteBridgeService {
           setAutoAdjustKey: (en) => this.partySession.setAutoAdjustKey(en),
         },
         this.guideState,
+        (out) => {
+          immediateShown = true;
+          showOutcomeToast(out);
+        },
       );
 
       if (outcome.executed) {
         this.scheduleNowPlayingPush();
       }
-      if (outcome.toastText) {
-        this.toast.toggle(outcome.slotKey ?? 'party-remote-cmd', outcome.toastText, {
-          category: 'remote',
-          icon: outcome.toastIcon,
-          accentColor: outcome.accentColor,
-          source: 'remote',
-        });
+      if (!immediateShown && outcome.toastText) {
+        showOutcomeToast(outcome);
       }
     } catch (error) {
       console.error('Could not execute Party Remote command:', cmd.action, error);

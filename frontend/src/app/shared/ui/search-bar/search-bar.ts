@@ -44,6 +44,7 @@ import { SongManifest, songArtist, songTitle } from '../../../core/api/songs.ser
 import { Tooltip } from '../../directives/tooltip.directive';
 import { setQueueItemDragImage, writeDragPayload } from '../../util/drag-payload';
 import { sizedImageUrl } from '../../util/image-url';
+import { canonicalArtistKey } from '../../util/metadata-delimiters';
 import { SongChip, buildSongChips } from '../../util/song-chips';
 import { Dropdown, DropdownOption } from '../dropdown/dropdown';
 import { EntryAction, EntryMenu } from '../entry-menu/entry-menu';
@@ -459,7 +460,9 @@ export class SearchBar {
       if (!this.open()) return;
       for (const hit of this.hits()) {
         if (hit.kind === 'artist') {
-          this.artistInfo.request(hit.title, hit.artistRaw ?? hit.songs[0]?.artist);
+          const cand = hit.artistRaw ?? hit.songs[0]?.artist;
+          const folder = cand && canonicalArtistKey(cand) === canonicalArtistKey(hit.title) ? cand : undefined;
+          this.artistInfo.request(hit.title, folder);
         }
       }
     });

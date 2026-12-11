@@ -892,7 +892,7 @@ class PartyRemoteSecurityAndFlowTests(unittest.TestCase):
             self.assertFalse(ok_promote.json()["singer"]["isGuest"])
             self.assertTrue(mock_up.called)
 
-        # Drag-and-drop reorder preserves locked playing item
+        # Drag-and-drop reorder updates upcoming order and locks playing item against /move
         queue_manager.karaoke_queue = [
             QueueItem(
                 task_id="t1", artist="A", album="B", title="Song 1",
@@ -915,10 +915,16 @@ class PartyRemoteSecurityAndFlowTests(unittest.TestCase):
             reord = self.client.patch(
                 "/rapi/queue/reorder",
                 headers=guest_headers,
-                json={"task_ids": ["t3", "t1", "t2"]},
+                json={"task_ids": ["t1", "t3", "t2"]},
             )
             self.assertEqual(reord.status_code, 200)
             self.assertEqual([q.task_id for q in queue_manager.karaoke_queue], ["t1", "t3", "t2"])
+            mv_playing = self.client.post(
+                "/rapi/queue/t1/move",
+                headers=guest_headers,
+                json={"direction": "down"},
+            )
+            self.assertEqual(mv_playing.status_code, 409)
 
         # Metadata editing permission check: basic blocks (403), Host allows
         with patch("app.services.party.state.settings_service.update_ui_settings"):
@@ -1214,8 +1220,8 @@ class PartyGatewayLifecycleTests(unittest.TestCase):
                 self.assertEqual(a3.task_id, "dup-3")
                 self.assertEqual(len(queue_manager.karaoke_queue), 3)
 
-                # Mark middle item (dup-2) as now playing so dup-1 is played, dup-2 is locked,
-                # and only dup-3 is upcoming -> reordering preserves [dup-1, dup-2] prefix.
+                # Mark middle item (dup-2) as now playing. Previously played item (dup-1) can still be
+                # reordered after dup-2 so it plays again, while dup-2 itself cannot be moved via /move.
                 await party_hub.update_now_playing({"task_id": "dup-2", "is_playing": True})
 
             with patch.object(queue_manager, "_save_state"):
@@ -1224,13 +1230,38 @@ class PartyGatewayLifecycleTests(unittest.TestCase):
                 res = client.patch(
                     "/rapi/queue/reorder",
                     headers=headers,
-                    json={"task_ids": ["dup-3", "dup-1", "dup-2"]},
+                    json={"task_ids": ["dup-2", "dup-1", "dup-3"]},
                 )
                 self.assertEqual(res.status_code, 200)
                 self.assertEqual(
                     [q.task_id for q in queue_manager.karaoke_queue],
-                    ["dup-1", "dup-2", "dup-3"],
+                    ["dup-2", "dup-1", "dup-3"],
                 )
+
+                # Moving previously played dup-1 back to top after playing dup-2 succeeds via /move play_next
+                mv_reset = client.patch(
+                    "/rapi/queue/reorder",
+                    headers=headers,
+                    json={"task_ids": ["dup-1", "dup-2", "dup-3"]},
+                )
+                self.assertEqual(mv_reset.status_code, 200)
+                mv_played = client.post(
+                    "/rapi/queue/dup-1/move",
+                    headers=headers,
+                    json={"direction": "play_next", "actor_name": "Host"},
+                )
+                self.assertEqual(mv_played.status_code, 200)
+                self.assertEqual(
+                    [q.task_id for q in queue_manager.karaoke_queue],
+                    ["dup-2", "dup-1", "dup-3"],
+                )
+                # Currently playing item itself stays locked against /move
+                mv_now = client.post(
+                    "/rapi/queue/dup-2/move",
+                    headers=headers,
+                    json={"direction": "down", "actor_name": "Host"},
+                )
+                self.assertEqual(mv_now.status_code, 409)
 
                 # Test guide_source_set and lyrics_color_mode_set permissions in full preset
                 r_guide = client.post(
@@ -1345,6 +1376,71 @@ class PartyGatewayLifecycleTests(unittest.TestCase):
             css_text = css_file.read_text(encoding="utf-8")
             self.assertNotIn("https://", css_text)
             self.assertNotIn("http://", css_text)
+
+    def test_artist_delimiters_artist_photo_rewrite_and_toast_settings(self):
+        from app.services.catalog.db.core import split_metadata_values
+        from app.services.config.settings import sanitize_ui_patch
+        from app.services.party.gateway import rewrite_cover_url
+
+        delims = ["&", ",", ";", "/", "+", "feat.", "ft."]
+        self.assertEqual(
+            split_metadata_values("Lady Gaga ft Elton John", delims, mode="artist"),
+            ["Lady Gaga", "Elton John"],
+        )
+        self.assertEqual(
+            split_metadata_values("Bruno Mars feat Cardi B", delims, mode="artist"),
+            ["Bruno Mars", "Cardi B"],
+        )
+        self.assertEqual(
+            split_metadata_values("Artist featuring Guest", delims, mode="artist"),
+            ["Artist", "Guest"],
+        )
+        # Word-boundary & protected-name guards must stay intact
+        self.assertEqual(split_metadata_values("Taylor Swift", delims, mode="artist"), ["Taylor Swift"])
+        self.assertEqual(split_metadata_values("After", delims, mode="artist"), ["After"])
+        self.assertEqual(split_metadata_values("Ben&Ben", delims, mode="artist"), ["Ben&Ben"])
+
+        # Artist photo URL rewriting and invalid/missing photo rejection on LAN gateway
+        photo_id = "a" * 64
+        self.assertEqual(
+            rewrite_cover_url(f"http://127.0.0.1:8004/api/artists/photo/{photo_id}?v=123", 384),
+            f"/rapi/artist-photo/{photo_id}?w=384&v=123",
+        )
+        asyncio.run(party_hub.activate(8040, selected_ip="192.168.1.25"))
+        client = TestClient(create_remote_app())
+        headers = {"X-Party-Token": party_hub.token}
+        self.assertEqual(client.get(f"/rapi/artist-photo/{photo_id}", headers=headers).status_code, 404)
+        self.assertEqual(client.get("/rapi/artist-photo/bad-id", headers=headers).status_code, 404)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            from PIL import Image
+
+            fake_photo = Path(tmpdir) / f"{photo_id}.jpg"
+            Image.new("RGB", (64, 64), (111, 211, 227)).save(fake_photo, format="JPEG")
+            with patch("app.services.media.artist_info.artist_photo_path", return_value=fake_photo):
+                ok_photo = client.get(f"/rapi/artist-photo/{photo_id}?w=256&v=1", headers=headers)
+                self.assertEqual(ok_photo.status_code, 200)
+                self.assertTrue(ok_photo.headers.get("content-type", "").startswith("image/"))
+
+        cleaned = sanitize_ui_patch(
+            {
+                "toast_host_party": False,
+                "toast_remote_playback": False,
+                "toast_remote_queue": True,
+                "toast_remote_mix": False,
+                "toast_remote_party": True,
+            }
+        )
+        self.assertEqual(
+            cleaned,
+            {
+                "toast_host_party": False,
+                "toast_remote_playback": False,
+                "toast_remote_queue": True,
+                "toast_remote_mix": False,
+                "toast_remote_party": True,
+            },
+        )
 
 
 if __name__ == "__main__":

@@ -135,6 +135,7 @@ export interface ArtistSummary {
   key: string;
   artist: string;
   display_artist: string;
+  artist_photo_url?: string | null;
   cover_url: string | null;
   song_count: number;
   album_count: number;
@@ -175,6 +176,7 @@ export interface ServerSearchArtistHit {
   key: string;
   artist: string;
   display_artist: string;
+  artist_photo_url?: string | null;
   cover_url: string | null;
   song_count: number;
   album_count: number;

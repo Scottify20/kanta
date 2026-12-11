@@ -33,6 +33,9 @@
     "app:build": "node scripts/kanta.mjs bundle",
     "app:build:cuda": "node scripts/kanta.mjs bundle --cuda=cu132",
     "app:build:cuda:zip": "node scripts/kanta.mjs portable --cuda=cu132",
+    "release": "node scripts/kanta.mjs release",
+    "release:cpu": "node scripts/kanta.mjs release --cpu",
+    "release:cuda": "node scripts/kanta.mjs release --cuda=cu132",
     "clean": "node scripts/kanta.mjs clean",
     "clean:all": "node scripts/kanta.mjs clean --all"
   },

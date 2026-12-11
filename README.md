@@ -10,6 +10,7 @@ Kanta is a local-first desktop karaoke and vocal practice app built with FastAPI
 - **Lyrics & metadata:** Word-synced TTML and line-synced LRC rendering, audio-aligned lyrics auto-sync, Romanization/transliteration, multi-provider lyrics/metadata/cover search, and single or batch tag editing.
 - **Singers, voice fit & live mic:** Calibrated singer profiles with a vocal range studio, unison key recommendations, round-robin party queueing, low-latency native WASAPI mic monitoring on Windows (Rust/Tauri) with Web Audio fallback, feedback protection, and live Voice FX.
 - **Large-library catalog:** SQLite FTS5 search and automatic server-side windowed paging for libraries over 2,000 tracks.
+- **QR Party Remote:** On-demand LAN gateway serving a zero-install mobile web app for guest browsing, voice-fit matching, queueing, and host-gated remote playback controls.
 
 ## Repository layout
 

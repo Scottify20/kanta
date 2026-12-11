@@ -173,15 +173,30 @@ export function splitMetadataValues(
         ? delimiters.split(/\r?\n/).map((token) => token.trim()).filter(Boolean)
         : [...delimiters];
 
-  const regexParts = [...new Set(tokens)]
+  const tokenSet = new Set(tokens);
+  if (
+    [...tokenSet].some((t) => {
+      const low = t.toLowerCase().replace(/\.$/, '');
+      return low === 'feat' || low === 'ft';
+    }) &&
+    ![...tokenSet].some((t) => t.toLowerCase() === 'featuring')
+  ) {
+    tokenSet.add('featuring');
+  }
+
+  const regexParts = [...tokenSet]
     .sort((a, b) => b.length - a.length)
     .map((token) => {
-      const esc = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       if (/^[A-Za-z]/.test(token)) {
-        // Word-bounded alphabetic delimiters (e.g. "feat.", "ft.", "and", "vs.") never split inside words.
-        const trail = /\.$/.test(token) ? '(?=\\s|$)' : '(?=\\s|$|[.,;)])';
-        return `(?:^|\\s)${esc}${trail}`;
+        // Word-bounded alphabetic delimiters (e.g. "feat."/"feat", "ft."/"ft", "and", "vs.") never split inside words.
+        if (token.endsWith('.')) {
+          const stem = token.slice(0, -1).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          return `(?:^|\\s)${stem}(?:\\.(?=\\s|$)|(?=\\s))`;
+        }
+        const esc = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        return `(?:^|\\s)${esc}(?:\\.(?=\\s|$)|(?=\\s|[.,;)]))`;
       }
+      const esc = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       return `\\s*${esc}\\s*`;
     });
 

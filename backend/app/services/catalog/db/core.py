@@ -18,8 +18,8 @@ from app.services.config.settings import get_artist_delimiters, get_protected_na
 logger = logging.getLogger("uvicorn")
 
 DB_PATH = DATA_DIR / "kanta.db"
-SCHEMA_VERSION = 6
-DELIMITERS_LOGIC_VERSION = 3
+SCHEMA_VERSION = 7
+DELIMITERS_LOGIC_VERSION = 4
 MIDI_PARSE_CACHE_VERSION = 4
 
 _write_lock = threading.RLock()
@@ -296,13 +296,23 @@ def split_metadata_values(
     if not cleaned_delims:
         return [text]
 
+    delim_set = set(cleaned_delims)
+    if any(d.lower().rstrip(".") in ("feat", "ft") for d in delim_set) and not any(
+        d.lower() == "featuring" for d in delim_set
+    ):
+        delim_set.add("featuring")
+
     parts: list[str] = []
-    for d in sorted(set(cleaned_delims), key=len, reverse=True):
-        esc = re.escape(d)
+    for d in sorted(delim_set, key=len, reverse=True):
         if re.match(r"^[A-Za-z]", d):
-            trail = r"(?=\s|$)" if d.endswith(".") else r"(?=\s|$|[.,;)])"
-            parts.append(rf"(?:^|\s){esc}{trail}")
+            if d.endswith("."):
+                stem = re.escape(d[:-1])
+                parts.append(rf"(?:^|\s){stem}(?:\.(?=\s|$)|(?=\s))")
+            else:
+                esc = re.escape(d)
+                parts.append(rf"(?:^|\s){esc}(?:\.(?=\s|$)|(?=\s|[.,;)]))")
         else:
+            esc = re.escape(d)
             parts.append(rf"\s*{esc}\s*")
     pattern = re.compile("|".join(parts), re.IGNORECASE)
 
@@ -563,6 +573,21 @@ def _init_schema(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_songs_karaoke_code ON songs(karaoke_code)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_songs_language ON songs(language)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_songs_album_group_key ON songs(album_group_key)")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_songs_root_title ON songs(root_path, title_norm, artist_norm)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_songs_root_added ON songs(root_path, date_added DESC, title_norm)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_songs_root_album_group ON songs(root_path, album_group_key, album_norm, is_midi_only)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_song_artists_key_path ON song_artists(artist_key, song_path, display_artist)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_song_genres_key_path ON song_genres(genre_key, song_path, display_genre)"
+    )
 
     if prev_ver < 5:
         _backfill_album_group_keys(conn)

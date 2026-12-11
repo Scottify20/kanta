@@ -51,7 +51,15 @@ def run_fts_search(
     )
 
     def _with_cover(entry: dict[str, Any]) -> dict[str, Any]:
-        return {**entry, "cover_url": base + entry["cover_url"] if entry.get("cover_url") else None}
+        out = {
+            **entry,
+            "cover_url": base + entry["cover_url"] if entry.get("cover_url") else None,
+        }
+        if "artist_photo_url" in entry:
+            out["artist_photo_url"] = (
+                base + entry["artist_photo_url"] if entry.get("artist_photo_url") else None
+            )
+        return out
 
     return {
         "songs": [absolutize_slim(r, base) for r in raw["songs"]],

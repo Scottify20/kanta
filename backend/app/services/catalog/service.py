@@ -655,7 +655,13 @@ def get_artists_page(
     )
     return {
         "items": [
-            {**item, "cover_url": base + item["cover_url"] if item.get("cover_url") else None}
+            {
+                **item,
+                "cover_url": base + item["cover_url"] if item.get("cover_url") else None,
+                "artist_photo_url": (
+                    base + item["artist_photo_url"] if item.get("artist_photo_url") else None
+                ),
+            }
             for item in items
         ],
         "total": total,

@@ -182,13 +182,13 @@ export class PartyRemoteService {
       if (enabled) {
         await this.flushHostPartyStateNow();
         this.toast.toggle('party-remote-toggle', 'Party Remote ready · Scan QR to join', {
-          category: 'remote',
+          category: 'party',
           icon: 'users',
           accentColor: '#71cfa9',
         });
       } else {
         this.toast.toggle('party-remote-toggle', 'Party Remote turned off', {
-          category: 'remote',
+          category: 'party',
           icon: 'users',
           accentColor: '#94a3b8',
         });
@@ -220,7 +220,7 @@ export class PartyRemoteService {
         'party-remote-rotate',
         'New QR code generated · Previous guests disconnected',
         {
-          category: 'remote',
+          category: 'party',
           icon: 'refresh',
           accentColor: '#6fd3e3',
         },
@@ -432,10 +432,17 @@ export class PartyRemoteService {
 
     const resolvedCover = this.resolveHostCoverUrl(activity.cover_url);
     const covers = resolvedCover ? [resolvedCover] : undefined;
+    const category =
+      activity.kind === 'song_queued' ||
+      activity.kind === 'song_removed' ||
+      activity.kind === 'song_reassigned' ||
+      activity.kind === 'queue_reordered'
+        ? ('remote-queue' as const)
+        : ('remote-party' as const);
 
     if (slotKey && !covers && !avatar) {
       this.toast.toggle(slotKey, message, {
-        category: 'remote',
+        category,
         icon,
         accentColor,
         source: 'remote',
@@ -443,7 +450,7 @@ export class PartyRemoteService {
     } else {
       this.toast.notify({
         slotKey,
-        category: 'remote',
+        category,
         kind: 'info',
         message,
         icon,

@@ -11,10 +11,12 @@
 //   dev                   Run backend + `tauri dev` desktop app concurrently with clean shutdown.
 //   sidecar [--cuda[=...]] [--onedir] [--bundle-ffmpeg]
 //                         PyInstaller build for this OS (onedir for CUDA; onefile for CPU/DirectML).
-//   bundle [--cuda[=...]] [--skip-sidecar] [--bundle-ffmpeg]
-//                         Pre-validates frontend, compiles sidecar, and builds Tauri installer.
-//   portable [--cuda[=...] | --cpu] [--skip-sidecar] [--bundle-ffmpeg]
-//                         Self-contained package (Windows: zip with 1.9 GB split support; Linux: tar.gz).
+//   bundle [--cuda[=...]] [--skip-sidecar] [--bundle-ffmpeg] [--no-export]
+//                         Pre-validates frontend, compiles sidecar, builds Tauri installer, and copies output to /builds.
+//   portable [--cuda[=...] | --cpu] [--skip-sidecar] [--bundle-ffmpeg] [--no-export]
+//                         Self-contained package (Windows: zip with 1.9 GB split support; Linux: tar.gz), exported to /builds.
+//   release [--cpu | --cuda[=...]] [--bundle-ffmpeg]
+//                         Full release pipeline: cleans temp artifacts, runs setup + build (CPU .exe and/or CUDA portable .zip), exports to /builds, and cleans again.
 //   clean [--all]         Remove build artifacts; --all drops Rust target/ & Angular .angular/ cache.
 //   fetch [models|ffmpeg] [--mode basic|karaoke|full] [--quality fast|balanced|studio]
 //                         Download runtime assets into the Kanta data directory.
@@ -34,7 +36,9 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const backend = resolve(root, '..', 'backend');
+const repoRoot = resolve(root, '..');
+const backend = join(repoRoot, 'backend');
+const buildsDir = join(repoRoot, 'builds');
 const platform = process.platform;
 const win = platform === 'win32';
 const mac = platform === 'darwin';
@@ -896,6 +900,88 @@ function buildSidecar(flags = []) {
   console.log(`  ${target}`);
 }
 
+function exportBundleArtifacts(destDir = buildsDir) {
+  mkdirSync(destDir, { recursive: true });
+  const bundleRoot = join(root, 'src-tauri', 'target', 'release', 'bundle');
+  const candidates = [];
+  if (win) {
+    const nsisDir = join(bundleRoot, 'nsis');
+    if (existsSync(nsisDir)) {
+      for (const name of readdirSync(nsisDir)) {
+        if (name.toLowerCase().endsWith('.exe')) candidates.push(join(nsisDir, name));
+      }
+    }
+  } else if (mac) {
+    const dmgDir = join(bundleRoot, 'dmg');
+    if (existsSync(dmgDir)) {
+      for (const name of readdirSync(dmgDir)) {
+        if (name.toLowerCase().endsWith('.dmg')) candidates.push(join(dmgDir, name));
+      }
+    }
+  } else if (linux) {
+    for (const [sub, ext] of [
+      ['deb', '.deb'],
+      ['appimage', '.appimage'],
+    ]) {
+      const subDir = join(bundleRoot, sub);
+      if (!existsSync(subDir)) continue;
+      for (const name of readdirSync(subDir)) {
+        if (name.toLowerCase().endsWith(ext)) candidates.push(join(subDir, name));
+      }
+    }
+  }
+
+  if (!candidates.length) {
+    fail(`No packaged installer artifacts found under ${bundleRoot}.`);
+  }
+
+  const exported = [];
+  for (const src of candidates) {
+    const fileName = src.split(/[\\/]/).pop();
+    const dst = join(destDir, fileName);
+    copyFileSync(src, dst);
+    exported.push(dst);
+  }
+  return exported;
+}
+
+function exportPortableArtifacts(destDir = buildsDir, variant = 'cuda') {
+  mkdirSync(destDir, { recursive: true });
+  const outDir = join(root, 'dist', 'portable');
+  const baseName = win
+    ? `kanta-windows-${variant}-portable.zip`
+    : `kanta-linux-${variant}-portable.tar.gz`;
+  const isArchiveFile = (name) => name === baseName || name.startsWith(`${baseName}.`);
+
+  // Clear stale prior matching archives or split parts before copying new build output
+  if (existsSync(destDir)) {
+    for (const existing of readdirSync(destDir)) {
+      if (isArchiveFile(existing)) {
+        rmSync(join(destDir, existing), { force: true });
+      }
+    }
+  }
+
+  const sources = existsSync(outDir)
+    ? readdirSync(outDir)
+        .filter(isArchiveFile)
+        .sort()
+        .map((name) => join(outDir, name))
+    : [];
+  if (!sources.length) {
+    fail(`No portable archive (${baseName}*) found under ${outDir}.`);
+  }
+
+  const exported = [];
+  for (const src of sources) {
+    const fileName = src.split(/[\\/]/).pop();
+    const dst = join(destDir, fileName);
+    copyFileSync(src, dst);
+    exported.push(dst);
+  }
+  return exported;
+}
+
 function buildBundle(flags = []) {
   if (win && (flags.includes('--cuda') || parseCudaFlag(flags))) {
     fail('The Windows CUDA PyTorch distribution exceeds NSIS installer limits. Use `npm run app:build:cuda:zip` for the portable package.');
@@ -918,6 +1004,13 @@ function buildBundle(flags = []) {
   logStep(3, 3, 'Packaging Tauri native bundle');
   const tauriBuildCmd = resolveNodeTool('tauri', ['build', '--config', `src-tauri/${config}`]);
   run(tauriBuildCmd.cmd, tauriBuildCmd.args, { cwd: root });
+
+  if (!flags.includes('--no-export')) {
+    const exported = exportBundleArtifacts(buildsDir);
+    for (const dst of exported) {
+      logOk(`Exported ${dst} (${formatBytes(statSync(dst).size)})`);
+    }
+  }
   logOk('Bundle build complete');
 }
 
@@ -988,7 +1081,80 @@ function buildPortable(flags = []) {
     run('tar', ['-czf', archiveName, 'kanta'], { cwd: outDir });
   }
 
+  if (!flags.includes('--no-export')) {
+    const exported = exportPortableArtifacts(buildsDir, variant);
+    for (const dst of exported) {
+      logOk(`Exported ${dst} (${formatBytes(statSync(dst).size)})`);
+    }
+  }
   logOk(`Portable distribution packaged in ${outDir}`);
+}
+
+function release(flags = []) {
+  const explicitCpu = flags.includes('--cpu');
+  const explicitCuda = parseCudaFlag(flags);
+  const wantExplicitCuda = explicitCuda !== null || flags.includes('--cuda');
+  if (explicitCpu && wantExplicitCuda) {
+    fail('Pass either `--cpu`, `--cuda[=...]`, or neither to build both CPU and CUDA releases.');
+  }
+
+  const runCpu = explicitCpu || (!explicitCpu && !wantExplicitCuda);
+  const runCuda = wantExplicitCuda || (!explicitCpu && !wantExplicitCuda);
+  const cudaTarget = explicitCuda || DEFAULT_CUDA_TARGET;
+  const extraBuildFlags = flags.includes('--bundle-ffmpeg') ? ['--bundle-ffmpeg'] : [];
+
+  console.log(`\n${c.bold}=== Kanta Release Pipeline ===${c.reset}`);
+  console.log(`  Output folder: ${buildsDir}`);
+  if (runCpu && runCuda) {
+    console.log(`  Targets:       CPU installer (.exe) + CUDA (${cudaTarget}) portable archive`);
+  } else if (runCpu) {
+    console.log('  Target:        CPU installer (.exe)');
+  } else {
+    console.log(`  Target:        CUDA (${cudaTarget}) portable archive`);
+  }
+
+  if (runCpu) {
+    console.log(`\n${c.bold}${c.cyan}>>> Phase: CPU Release Build${c.reset}`);
+    clean();
+    setup(['--cpu']);
+    buildBundle(extraBuildFlags);
+  }
+
+  if (runCuda) {
+    console.log(`\n${c.bold}${c.cyan}>>> Phase: CUDA (${cudaTarget}) Release Build${c.reset}`);
+    clean();
+    setup([`--cuda=${cudaTarget}`]);
+    if (win) {
+      buildPortable([`--cuda=${cudaTarget}`, ...extraBuildFlags]);
+    } else {
+      buildBundle([`--cuda=${cudaTarget}`, ...extraBuildFlags]);
+    }
+  }
+
+  console.log(`\n${c.bold}${c.cyan}>>> Final Cleanup${c.reset}`);
+  clean();
+
+  const finalFiles = existsSync(buildsDir)
+    ? readdirSync(buildsDir)
+        .filter((name) => {
+          const low = name.toLowerCase();
+          return (
+            low.endsWith('.exe') ||
+            low.endsWith('.zip') ||
+            /\.zip\.\d+$/.test(low) ||
+            low.endsWith('.tar.gz') ||
+            low.endsWith('.dmg') ||
+            low.endsWith('.deb') ||
+            low.endsWith('.appimage')
+          );
+        })
+        .sort()
+    : [];
+  console.log(`\n${c.green}${c.bold}✔ Release artifacts ready in ${buildsDir}:${c.reset}`);
+  for (const name of finalFiles) {
+    const full = join(buildsDir, name);
+    console.log(`  - ${name} (${formatBytes(statSync(full).size)})`);
+  }
 }
 
 function clean(flags = []) {
@@ -1059,6 +1225,7 @@ const commands = {
   sidecar: () => buildSidecar(rest),
   bundle: () => buildBundle(rest),
   portable: () => buildPortable(rest),
+  release: () => release(rest),
   clean: () => clean(rest),
   fetch: () => fetchAssets(rest),
 };
@@ -1081,9 +1248,12 @@ ${c.bold}Development:${c.reset}
 ${c.bold}Packaging:${c.reset}
   npm run backend:build             Compile PyInstaller CPU/DirectML sidecar executable
   npm run backend:build:cuda        Compile PyInstaller CUDA onedir distribution
-  npm run app:build                 Build native Tauri installer (NSIS / deb / app)
-  npm run app:build:cuda:zip        Build portable self-contained archive (Windows zip / Linux tar.gz)
-  npm run clean                     Remove build artifacts
+  npm run app:build                 Build native Tauri installer (NSIS / deb / app) & copy to /builds
+  npm run app:build:cuda:zip        Build portable CUDA archive & copy to /builds
+  npm run release                   Clean, build CPU installer + CUDA portable archive into /builds, then clean
+  npm run release:cpu               Clean, setup CPU, build CPU installer into /builds, then clean
+  npm run release:cuda              Clean, setup CUDA, build CUDA portable archive into /builds, then clean
+  npm run clean                     Remove build artifacts (keeps /builds and backend/venv)
   npm run clean:all                 Remove build artifacts, Rust target/ and Angular cache
 
 ${c.bold}Assets:${c.reset}

@@ -44,7 +44,12 @@ export interface UiDefaults {
   toast_enabled?: boolean;
   toast_playback_toggles?: boolean;
   toast_queue_catalog?: boolean;
+  toast_host_party?: boolean;
   toast_party_remote?: boolean;
+  toast_remote_playback?: boolean;
+  toast_remote_queue?: boolean;
+  toast_remote_mix?: boolean;
+  toast_remote_party?: boolean;
   toast_errors?: boolean;
   toast_duration?: ToastDurationPreset;
   toast_position?: ToastPosition;

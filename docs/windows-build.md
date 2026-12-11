@@ -9,9 +9,9 @@ Cross-compiling the Python sidecar is not supported—build on the target OS.
 - **`frontend/src-tauri/src/lib.rs`** — Spawns the `kanta-backend` sidecar in release builds, passes `KANTA_PARENT_PID` and `KANTA_DESKTOP_PORT_DISCOVERY=1`, discovers the bound loopback port, and terminates the sidecar on exit.
 - **`frontend/src-tauri/tauri.bundle*.conf.json`** — Platform bundle configs (`tauri.bundle.conf.json`, `tauri.bundle.linux.conf.json`, `tauri.bundle.macos.conf.json`) keep `bundle.externalBin` and installer settings separate so `tauri dev` works without a prebuilt sidecar.
 - **`frontend/src-tauri/capabilities/default.json`** — Grants sidecar execution, native file/folder dialogs, and window fullscreen permissions. Desktop fullscreen uses the Tauri window API (WebView2/WKWebView DOM fullscreen is unreliable) with a DOM fallback in browsers.
-- **`backend/run_server.py` & `backend/kanta-backend.spec`** — Frozen backend entrypoint and PyInstaller spec. On Windows frozen builds, `run_server.py` registers `torch/lib`, `onnxruntime/capi`, and PEP 420 `nvidia/*` DLL directories before importing PyTorch, pre-imports PyTorch on the main thread, watches `KANTA_PARENT_PID`, and redirects missing stdout/stderr streams to `<data dir>/logs/backend.log`.
+- **`backend/run_server.py` & `backend/kanta-backend.spec`** — Frozen backend entrypoint and PyInstaller spec. On Windows frozen builds, `run_server.py` registers `torch/lib`, `onnxruntime/capi`, and PEP 420 `nvidia/*` DLL directories before importing PyTorch, pre-imports PyTorch on the main thread, watches `KANTA_PARENT_PID`, and redirects missing stdout/stderr streams to `<data dir>/logs/backend.log`. Also bundles the compiled Party Remote mobile web app (`frontend/dist/remote/browser` → `remote_web/`).
 - **`frontend/src/main.ts`** — In Tauri mode, polls `backend_port` and `GET /health` before bootstrapping Angular.
-- **`backend/app/services/paths.py` & `backend/requirements.txt`** — Cross-platform data directory resolution, FFmpeg lookup, Windows-safe filenames, and per-OS ONNX Runtime markers.
+- **`backend/app/services/core/paths.py` & `backend/requirements.txt`** — Cross-platform data directory resolution, FFmpeg lookup, Windows-safe filenames, and per-OS ONNX Runtime markers.
 
 ## Prerequisites
 
@@ -67,11 +67,29 @@ npm run dev:backend      # FastAPI backend only on http://127.0.0.1:8004
 ~~~
 
 - **Desktop ports:** Packaged builds prefer `http://127.0.0.1:8004`. If busy, `run_server.py` binds exclusively to an available ephemeral loopback port and prints `KANTA_BACKEND_PORT=<port>`.
-- **Browser dev ports:** Standalone dev servers use `--port` or `KANTA_PORT` (default `8004`), matching `API_URL` in `frontend/src/app/app.config.ts`.
+- **Browser dev ports:** Standalone dev servers use `--port` or `KANTA_PORT` (default `8004`), matching `API_URL` in `frontend/src/app/core/api/api-config.ts`.
 
 ## Production Builds
 
 AI models and FFmpeg are **not** bundled by default so installers stay compact.
+
+### All-in-One Release Pipeline (Recommended)
+
+From `frontend/`, run one command to clean temporary build directories, build **both** the CPU NSIS installer (`.exe`) and the CUDA portable archive (`.zip` / split `.zip.001+`), copy both deliverables into the root `/builds/` folder, and run `clean` afterward:
+
+~~~powershell
+cd frontend
+npm run release          # Clean -> CPU .exe -> CUDA portable .zip -> copy to /builds/ -> clean
+~~~
+
+Or run either release target individually (also exports to `/builds/` and cleans afterward):
+
+~~~powershell
+npm run release:cpu      # Clean -> setup:cpu -> app:build (.exe in /builds/) -> clean
+npm run release:cuda     # Clean -> setup:cuda -> app:build:cuda:zip (.zip in /builds/) -> clean
+~~~
+
+### Manual Individual Builds
 
 ### Windows — Standard Installer (CPU / DirectML)
 
@@ -80,7 +98,7 @@ cd frontend
 npm run app:build
 ~~~
 
-Builds the PyInstaller sidecar into `frontend/src-tauri/binaries/` and creates an NSIS installer under `frontend/src-tauri/target/release/bundle/nsis/`.
+Builds the Angular desktop + Party Remote bundles, compiles the PyInstaller sidecar into `frontend/src-tauri/binaries/`, creates an NSIS installer under `frontend/src-tauri/target/release/bundle/nsis/`, and copies the `.exe` to `/builds/`.
 
 ### Windows — Portable CUDA Build (NVIDIA GPU)
 
@@ -92,7 +110,7 @@ npm run setup:cuda
 npm run app:build:cuda:zip
 ~~~
 
-Outputs `kanta.exe` + `backend/` into `dist/portable/`. If `7z` is on `PATH`, the archive is split into `<1.9 GB` volumes for GitHub Releases; otherwise `tar` produces a single `.zip`. Users extract and run `kanta.exe`.
+Outputs `kanta.exe` + `backend/` into `frontend/dist/portable/`, compresses with `7z` (`<1.9 GB` split volumes when `7z` is on `PATH`, or single `.zip` via `tar`), and copies the archive(s) into `/builds/`. Users extract and run `kanta.exe`.
 
 ### macOS & Linux
 
@@ -137,9 +155,12 @@ In VS Code, these actions are also exposed under **Terminal → Run Task**.
 | `npm run dev:backend` | Runs FastAPI backend only on `127.0.0.1:8004` |
 | `npm run backend:build` | Builds PyInstaller sidecar into `src-tauri/binaries/` |
 | `npm run backend:build:cuda` | Builds CUDA PyInstaller sidecar (fails if venv lacks CUDA) |
-| `npm run app:build` | Builds sidecar and OS installer (`nsis`, `dmg`, `deb`, `appimage`) |
-| `npm run app:build:cuda` | Builds CUDA sidecar and native bundle (non-Windows) |
-| `npm run app:build:cuda:zip` | Windows only: builds portable one-folder CUDA release in `dist/portable/` |
+| `npm run app:build` | Builds sidecar + OS installer and exports `.exe` / package to `/builds/` |
+| `npm run app:build:cuda` | Builds CUDA sidecar and native bundle (non-Windows) and exports to `/builds/` |
+| `npm run app:build:cuda:zip` | Windows only: builds portable one-folder CUDA release and exports `.zip` to `/builds/` |
+| `npm run release` | Full pipeline: `clean` → CPU `.exe` + CUDA portable `.zip` into `/builds/` → `clean` |
+| `npm run release:cpu` | Runs `clean` → `setup:cpu` → `app:build` → exports `.exe` to `/builds/` → `clean` |
+| `npm run release:cuda` | Runs `clean` → `setup:cuda` → `app:build:cuda:zip` → exports `.zip` to `/builds/` → `clean` |
 | `npm run assets:fetch` | Downloads models and FFmpeg (`assets:models` / `assets:ffmpeg` individually) |
-| `npm run clean` | Removes build outputs (`backend/build`, `backend/dist`, `frontend/dist`, `src-tauri/binaries/*`, bundles) |
-| `npm run clean:all` | Same as `clean`, plus `src-tauri/target` and `.angular` (keeps `backend/venv` and user data) |
+| `npm run clean` | Removes build outputs (`backend/build`, `backend/dist`, `frontend/dist`, `src-tauri/binaries/*`, bundles; keeps `/builds/` and `backend/venv`) |
+| `npm run clean:all` | Same as `clean`, plus `src-tauri/target` and `.angular` (keeps `/builds/`, `backend/venv`, and user data) |

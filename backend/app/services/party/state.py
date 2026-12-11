@@ -1660,7 +1660,9 @@ class PartyStateHub:
                     bool(effective_perms.get("queue_manage_all"))
                     or (bool(effective_perms.get("queue_remove_own")) and is_mine)
                 )
-                can_reorder = not is_played_or_playing and bool(effective_perms.get("queue_manage_all"))
+                can_reorder = (not (now_id and tid == now_id)) and bool(
+                    effective_perms.get("queue_manage_all")
+                )
                 can_reassign = bool(effective_perms.get("queue_reassign"))
 
                 raw_cover = item.get("cover_url")
