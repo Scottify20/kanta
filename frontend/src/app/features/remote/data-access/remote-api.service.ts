@@ -34,6 +34,7 @@ import {
   remoteSongKey,
 } from './remote.models';
 import { applyOptimisticCommandToNowPlaying } from './remote-voice-fit.util';
+import { parsePartyRemoteQrPayload } from './remote-qr-scan.util';
 import { RemoteHapticsService } from './remote-haptics.service';
 
 const TOKEN_STORAGE_KEY = 'kanta.partyRemote.token';
@@ -130,6 +131,7 @@ export class RemoteApiService {
   readonly hostSheetOpen = signal(false);
   readonly rangeEditorOpen = signal(false);
   readonly profileEditorOpen = signal(false);
+  readonly qrScannerOpen = signal(false);
   readonly metadataEditorSong = signal<RemoteSongItem | null>(null);
   readonly metadataEditorInitialTab = signal<'metadata' | 'lyrics'>('metadata');
   readonly toast = signal<RemoteToastState | null>(null);
@@ -267,6 +269,62 @@ export class RemoteApiService {
   async retryConnection(): Promise<void> {
     this.reconnectAttempt = 0;
     await this.init();
+  }
+
+  openQrScanner(): void {
+    this.qrScannerOpen.set(true);
+  }
+
+  closeQrScanner(): void {
+    this.qrScannerOpen.set(false);
+  }
+
+  async reconnectWithToken(newToken: string): Promise<boolean> {
+    const cleanToken = newToken.trim();
+    if (!cleanToken) return false;
+
+    this.closeStream();
+    this.reconnectAttempt = 0;
+    this.token = cleanToken;
+    writeStorage('session', TOKEN_STORAGE_KEY, cleanToken);
+
+    await this.init();
+    const ok = this.connectionState() === 'ready';
+    if (ok) {
+      this.qrScannerOpen.set(false);
+    }
+    return ok;
+  }
+
+  async applyScannedQrPayload(raw: string): Promise<{ ok: boolean; error?: string }> {
+    const currentOrigin = typeof window !== 'undefined' ? window.location.origin : undefined;
+    const parsed = parsePartyRemoteQrPayload(raw, currentOrigin);
+    if (!parsed) {
+      return {
+        ok: false,
+        error: 'That QR code is not a Kanta Party Remote link. Scan the QR code shown in Kanta.',
+      };
+    }
+
+    if (parsed.sameOrigin || parsed.targetUrl === null) {
+      const ok = await this.reconnectWithToken(parsed.token);
+      if (ok) {
+        this.haptics.confirm();
+        this.showToast('Reconnected to Kanta', 'success');
+        return { ok: true };
+      }
+      return {
+        ok: false,
+        error:
+          'Could not connect with that code. Make sure Party Remote is on and scan the latest QR code.',
+      };
+    }
+
+    this.qrScannerOpen.set(false);
+    if (typeof window !== 'undefined') {
+      window.location.assign(parsed.targetUrl);
+    }
+    return { ok: true };
   }
 
   coverSrc(url: string | null | undefined): string | null {

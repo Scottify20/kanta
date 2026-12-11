@@ -1,3 +1,5 @@
+import { encodeQR } from 'qr';
+import { decodeQR } from 'qr/decode.js';
 import { describe, expect, it } from 'vitest';
 import { createProfileFromPreset } from '../src/app/core/party/vocal-classification.ts';
 import {
@@ -15,6 +17,7 @@ import {
   isNearScrollBottom,
   stepBrowseChromeScroll,
 } from '../src/app/features/remote/data-access/remote-browse-scroll.util.ts';
+import { parsePartyRemoteQrPayload } from '../src/app/features/remote/data-access/remote-qr-scan.util.ts';
 
 describe('remote mobile voice fit & playback helpers', () => {
   it('computes personal Voice Fit badges matching Kanta vocal-fit rules', () => {
@@ -364,5 +367,83 @@ describe('remote mobile voice fit & playback helpers', () => {
     expect(isNearScrollBottom(200, 700, 2400, 400)).toBe(false);
     expect(isNearScrollBottom(1300, 700, 2400, 400)).toBe(true);
     expect(isNearScrollBottom(1750, 700, 2400, 400)).toBe(true);
+  });
+
+  it('parses valid Kanta Party Remote QR links and bare tokens while rejecting unsafe/unrelated payloads', () => {
+    expect(
+      parsePartyRemoteQrPayload(
+        'http://192.168.1.42:8040/remote?t=abc123XYZ_9876',
+        'http://192.168.1.42:8040',
+      ),
+    ).toEqual({
+      token: 'abc123XYZ_9876',
+      origin: 'http://192.168.1.42:8040',
+      targetUrl: 'http://192.168.1.42:8040/remote?t=abc123XYZ_9876',
+      sameOrigin: true,
+    });
+
+    // Host IP or port changed -> cross-origin navigation
+    expect(
+      parsePartyRemoteQrPayload(
+        'http://192.168.1.55:8041/remote?t=newToken_998877',
+        'http://192.168.1.42:8040',
+      ),
+    ).toEqual({
+      token: 'newToken_998877',
+      origin: 'http://192.168.1.55:8041',
+      targetUrl: 'http://192.168.1.55:8041/remote?t=newToken_998877',
+      sameOrigin: false,
+    });
+
+    // Bare token accepted as same-origin
+    expect(parsePartyRemoteQrPayload('kanta_token_123456')).toEqual({
+      token: 'kanta_token_123456',
+      origin: null,
+      targetUrl: null,
+      sameOrigin: true,
+    });
+
+    // Unsafe schemes, missing token, or unrelated QR codes rejected
+    expect(parsePartyRemoteQrPayload('javascript:alert(1)?t=abcdef123456')).toBeNull();
+    expect(parsePartyRemoteQrPayload('data:text/html,hi?t=abcdef123456')).toBeNull();
+    expect(parsePartyRemoteQrPayload('http://192.168.1.42:8040/remote')).toBeNull();
+    expect(parsePartyRemoteQrPayload('WIFI:S:HomeNet;T:WPA;P:secret;;')).toBeNull();
+    expect(parsePartyRemoteQrPayload('short')).toBeNull();
+  });
+
+  it('decodes a generated Kanta Party Remote QR image round-trip offline', () => {
+    const url = 'http://192.168.1.42:8040/remote?t=QrRoundTripToken_42';
+    const matrix = encodeQR(url, 'raw', { ecc: 'medium' });
+    const border = 4;
+    const scale = 4;
+    const size = (matrix.length + border * 2) * scale;
+    const rgba = new Uint8ClampedArray(size * size * 4);
+    rgba.fill(255);
+
+    for (let y = 0; y < matrix.length; y++) {
+      for (let x = 0; x < matrix[y].length; x++) {
+        if (!matrix[y][x]) continue;
+        for (let dy = 0; dy < scale; dy++) {
+          for (let dx = 0; dx < scale; dx++) {
+            const px = (x + border) * scale + dx;
+            const py = (y + border) * scale + dy;
+            const idx = (py * size + px) * 4;
+            rgba[idx] = 0;
+            rgba[idx + 1] = 0;
+            rgba[idx + 2] = 0;
+            rgba[idx + 3] = 255;
+          }
+        }
+      }
+    }
+
+    const decoded = decodeQR({ width: size, height: size, data: rgba }, { format: 'RGBA' });
+    expect(decoded).toBe(url);
+    expect(parsePartyRemoteQrPayload(decoded, 'http://192.168.1.42:8040')).toEqual({
+      token: 'QrRoundTripToken_42',
+      origin: 'http://192.168.1.42:8040',
+      targetUrl: url,
+      sameOrigin: true,
+    });
   });
 });

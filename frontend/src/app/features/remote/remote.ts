@@ -38,6 +38,7 @@ import { RemoteHostSheet } from './ui/remote-host-sheet/remote-host-sheet';
 import { RemoteMetadataEditor } from './ui/remote-metadata-editor/remote-metadata-editor';
 import { RemoteOnboarding } from './ui/remote-onboarding/remote-onboarding';
 import { RemoteProfileEditor } from './ui/remote-profile-editor/remote-profile-editor';
+import { RemoteQrScanner } from './ui/remote-qr-scanner/remote-qr-scanner';
 import { RemoteQueue } from './ui/remote-queue/remote-queue';
 import { RemoteSelectHost } from './ui/remote-select/remote-select-host';
 import { RemoteVocalRange } from './ui/remote-vocal-range/remote-vocal-range';
@@ -59,6 +60,7 @@ const REMOTE_TABS: readonly { id: RemoteTabId; label: string }[] = [
     RemoteHostSheet,
     RemoteVocalRange,
     RemoteProfileEditor,
+    RemoteQrScanner,
     RemoteMetadataEditor,
     RemoteSelectHost,
     LucideAlertCircle,
@@ -266,6 +268,11 @@ export class RemoteApp {
   openSingerSwitch(): void {
     this.haptics.tap();
     this.api.openSingerPicker();
+  }
+
+  openQrScanner(): void {
+    this.haptics.tap();
+    this.api.openQrScanner();
   }
 
   async toggleFullscreen(): Promise<void> {

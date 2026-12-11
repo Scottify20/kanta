@@ -40,18 +40,33 @@
           The host rotated the QR code or turned off Party Remote. Scan the new QR code on the
           Kanta screen to rejoin.
         </p>
+        <div class="recovery-actions">
+          <button type="button" class="recovery-btn" (click)="openQrScanner()">
+            <svg lucideQrCode [size]="16" aria-hidden="true"></svg>
+            <span>Rescan QR code</span>
+          </button>
+          <button type="button" class="recovery-btn recovery-btn-secondary" (click)="api.retryConnection()">
+            <svg lucideRefreshCw [size]="16" aria-hidden="true"></svg>
+            <span>Try reconnecting</span>
+          </button>
+        </div>
       } @else {
         <h1>Can’t reach Kanta</h1>
         <p>
           Make sure your phone is connected to the same Wi-Fi network as the host computer and that
           Party Remote is turned on.
         </p>
+        <div class="recovery-actions">
+          <button type="button" class="recovery-btn" (click)="api.retryConnection()">
+            <svg lucideRefreshCw [size]="16" aria-hidden="true"></svg>
+            <span>Try reconnecting</span>
+          </button>
+          <button type="button" class="recovery-btn recovery-btn-secondary" (click)="openQrScanner()">
+            <svg lucideQrCode [size]="16" aria-hidden="true"></svg>
+            <span>Rescan QR code</span>
+          </button>
+        </div>
       }
-
-      <button type="button" class="recovery-btn" (click)="api.retryConnection()">
-        <svg lucideRefreshCw [size]="16" aria-hidden="true"></svg>
-        <span>Try reconnecting</span>
-      </button>
     </div>
   </main>
 } @else {
@@ -92,6 +107,17 @@
         </div>
 
         <div class="top-actions">
+          @if (api.connectionState() === 'reconnecting') {
+            <button
+              type="button"
+              class="icon-top-btn"
+              aria-label="Rescan QR code"
+              (click)="openQrScanner()"
+            >
+              <svg lucideQrCode [size]="17" aria-hidden="true"></svg>
+            </button>
+          }
+
           @if (fullscreenSupported()) {
             <button
               type="button"
@@ -224,18 +250,30 @@
     @if (api.onboardingOpen()) {
       <app-remote-onboarding class="rsheet-host" animate.enter="rsheet-enter" animate.leave="rsheet-leave" />
     }
-    @if (api.hostSheetOpen()) {
-      <app-remote-host-sheet class="rsheet-host" animate.enter="rsheet-enter" animate.leave="rsheet-leave" />
+    @defer (when api.hostSheetOpen()) {
+      @if (api.hostSheetOpen()) {
+        <app-remote-host-sheet class="rsheet-host" animate.enter="rsheet-enter" animate.leave="rsheet-leave" />
+      }
     }
-    @if (api.rangeEditorOpen()) {
-      <app-remote-vocal-range />
+    @defer (when api.rangeEditorOpen()) {
+      @if (api.rangeEditorOpen()) {
+        <app-remote-vocal-range />
+      }
     }
-    @if (api.profileEditorOpen()) {
-      <app-remote-profile-editor class="rsheet-host" animate.enter="rsheet-enter" animate.leave="rsheet-leave" />
+    @defer (when api.profileEditorOpen()) {
+      @if (api.profileEditorOpen()) {
+        <app-remote-profile-editor class="rsheet-host" animate.enter="rsheet-enter" animate.leave="rsheet-leave" />
+      }
     }
-    @if (api.metadataEditorSong()) {
-      <app-remote-metadata-editor />
+    @defer (when api.metadataEditorSong()) {
+      @if (api.metadataEditorSong()) {
+        <app-remote-metadata-editor />
+      }
     }
     <app-remote-select-host />
   </div>
+}
+
+@if (api.qrScannerOpen()) {
+  <app-remote-qr-scanner class="rsheet-host" animate.enter="rsheet-enter" animate.leave="rsheet-leave" />
 }
