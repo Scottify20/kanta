@@ -26,18 +26,13 @@
     <header class="catalog-header">
       <div class="header-left">
         @if (detail()) {
-          <button
-            class="back-pill"
-            type="button"
-            aria-label="Back to catalog"
-            (click)="back()"
-          >
+          <button class="back-pill" type="button" aria-label="Back to catalog" (click)="back()">
             <svg lucideChevronLeft [size]="20"></svg>
-            <span>Catalog</span>
+            <span class="page-title">Catalog</span>
           </button>
         } @else {
           <div class="title-block">
-            <h1>Catalog</h1>
+            <h1 class="page-title">Catalog</h1>
             @if (resultSummary(); as summary) {
               <span class="title-meta">{{ summary }}</span>
             }
@@ -128,7 +123,10 @@
                   >
                     <svg lucideChevronDown [size]="19" [class.collapsed]="collapsed"></svg>
                     <span>{{ entry.album }}</span>
-                    <small>{{ group.entries.length }} {{ group.entries.length === 1 ? 'song' : 'songs' }}</small>
+                    <small
+                      >{{ group.entries.length }}
+                      {{ group.entries.length === 1 ? 'song' : 'songs' }}</small
+                    >
                   </button>
                 </h2>
 
@@ -157,7 +155,11 @@
             }
           </div>
         } @else if (detailLoading()) {
-          <div class="entries list skeleton-entries" role="status" aria-label="Loading artist songs">
+          <div
+            class="entries list skeleton-entries"
+            role="status"
+            aria-label="Loading artist songs"
+          >
             <div class="skeleton-heading-bar" aria-hidden="true"></div>
             @for (slot of skeletonSlots(); track slot) {
               <ng-container [ngTemplateOutlet]="listSkeletonRow" />
@@ -186,7 +188,10 @@
             @for (entry of displayedEntries(); track entry.key; let i = $index) {
               <ng-container
                 [ngTemplateOutlet]="entryTemplate"
-                [ngTemplateOutletContext]="{ $implicit: entry, index: vr.active ? vr.start + i : i }"
+                [ngTemplateOutletContext]="{
+                  $implicit: entry,
+                  index: vr.active ? vr.start + i : i,
+                }"
               />
             }
           } @else if (showVirtualWindowSkeletons()) {
@@ -312,7 +317,9 @@
   <!-- Floating Liquid-Glass Selection Pill -->
   @if (catalogSelection.selection().size > 1) {
     <div class="library-floating-pill" role="status" aria-live="polite">
-      <span class="pill-bold">{{ catalogSelection.selection().size.toLocaleString() }} selected</span>
+      <span class="pill-bold"
+        >{{ catalogSelection.selection().size.toLocaleString() }} selected</span
+      >
       <span class="pill-sep">·</span>
       <span class="pill-text">drag to queue</span>
       <span class="pill-sep">·</span>

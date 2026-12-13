@@ -196,9 +196,13 @@ export class LyricsFilesPanel {
   private syncedSongKey = '';
   private searchAbort: AbortController | null = null;
   private searchSeq = 0;
+  private destroyed = false;
 
   constructor() {
-    this.destroyRef.onDestroy(() => this.abortSearch());
+    this.destroyRef.onDestroy(() => {
+      this.destroyed = true;
+      this.abortSearch();
+    });
 
     effect(() => {
       this.busyChange.emit(
@@ -251,14 +255,16 @@ export class LyricsFilesPanel {
   }
 
   async remove(): Promise<void> {
-    if (this.busy()) return;
+    if (this.busy() || this.destroyed) return;
     this.error.set('');
     try {
       const updated = await this.tasks.deleteLyrics(this.song());
+      if (this.destroyed) return;
       this.candidates.set([]);
       this.expandedKey.set(null);
       this.changed.emit(updated);
     } catch (err) {
+      if (this.destroyed) return;
       this.error.set(this.extractError(err, 'Could not remove lyrics.'));
     }
   }
@@ -354,7 +360,7 @@ export class LyricsFilesPanel {
   }
 
   async applyCandidate(cand: RankedCandidate): Promise<void> {
-    if (!cand.content || !cand.format || this.busy()) return;
+    if (!cand.content || !cand.format || this.busy() || this.destroyed) return;
     this.abortSearch();
     this.searching.set(false);
     this.applyingKey.set(cand._key);
@@ -366,13 +372,15 @@ export class LyricsFilesPanel {
         cand.content,
         cand.provider,
       );
+      if (this.destroyed) return;
       this.candidates.set([]);
       this.expandedKey.set(null);
       this.changed.emit(updated);
     } catch (err) {
+      if (this.destroyed) return;
       this.error.set(this.extractError(err, 'Could not apply lyrics.'));
     } finally {
-      this.applyingKey.set(null);
+      if (!this.destroyed) this.applyingKey.set(null);
     }
   }
 
@@ -387,29 +395,45 @@ export class LyricsFilesPanel {
   }
 
   async autoSync(): Promise<void> {
-    if (!this.canAutoSync() || this.autoSyncing() || this.savingOffset() || this.reconcilingMidi()) {
+    if (
+      !this.canAutoSync() ||
+      this.autoSyncing() ||
+      this.savingOffset() ||
+      this.reconcilingMidi() ||
+      this.destroyed
+    ) {
       return;
     }
     this.error.set('');
     try {
       const res = await this.tasks.autoSyncLyrics(this.song());
+      if (this.destroyed) return;
       if (res.applied) {
         this.changed.emit(res.song ?? null);
       }
     } catch (err) {
+      if (this.destroyed) return;
       this.error.set(this.extractError(err, 'Could not auto-sync lyrics.'));
     }
   }
 
   async reconcileMidiLyrics(): Promise<void> {
-    if (!this.hasMidiKaraoke() || this.reconcilingMidi() || this.busy() || this.autoSyncing()) {
+    if (
+      !this.hasMidiKaraoke() ||
+      this.reconcilingMidi() ||
+      this.busy() ||
+      this.autoSyncing() ||
+      this.destroyed
+    ) {
       return;
     }
     this.error.set('');
     try {
       const res = await this.tasks.reconcileMidiLyrics(this.song());
+      if (this.destroyed) return;
       this.changed.emit(res.song ?? null);
     } catch (err) {
+      if (this.destroyed) return;
       this.error.set(this.extractError(err, 'Could not align MIDI lyrics.'));
     }
   }
@@ -423,21 +447,23 @@ export class LyricsFilesPanel {
   }
 
   private async saveOffset(targetMs: number): Promise<void> {
-    if (this.savingOffset()) return;
+    if (this.savingOffset() || this.destroyed) return;
     this.savingOffset.set(true);
     this.error.set('');
     try {
       const res = await firstValueFrom(this.songsService.saveLyricsTiming(this.song(), targetMs));
+      if (this.destroyed) return;
       this.changed.emit(res.song ?? null);
     } catch (err) {
+      if (this.destroyed) return;
       this.error.set(this.extractError(err, 'Could not update lyrics timing.'));
     } finally {
-      this.savingOffset.set(false);
+      if (!this.destroyed) this.savingOffset.set(false);
     }
   }
 
   private async uploadFile(file: File): Promise<void> {
-    if (this.busy()) return;
+    if (this.busy() || this.destroyed) return;
     if (!ALLOWED_EXT.test(file.name)) {
       this.error.set('Upload a .lrc, .ttml, .srt, or .vtt file.');
       return;
@@ -450,10 +476,12 @@ export class LyricsFilesPanel {
     this.error.set('');
     try {
       const updated = await this.tasks.uploadLyricsFile(this.song(), file);
+      if (this.destroyed) return;
       this.candidates.set([]);
       this.expandedKey.set(null);
       this.changed.emit(updated);
     } catch (err) {
+      if (this.destroyed) return;
       this.error.set(this.extractError(err, 'Could not upload lyrics.'));
     }
   }

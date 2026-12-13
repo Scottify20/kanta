@@ -1,11 +1,13 @@
 """FastAPI application entrypoint, lifespan management, middleware, and router registration."""
 import asyncio
 from contextlib import asynccontextmanager
+import logging
 import mimetypes
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import JSONResponse
 
 from app.routes.artists import router as artists_router
 from app.routes.logs import router as logs_router
@@ -96,6 +98,21 @@ class StreamSafeGZipMiddleware:
 
 
 app = FastAPI(title="Kanta API", lifespan=lifespan)
+_sys_logger = logging.getLogger("uvicorn")
+
+
+@app.exception_handler(PermissionError)
+async def _permission_error_handler(_request: Request, exc: PermissionError):
+    _sys_logger.warning("[FS] Permission denied: %s", exc.filename or exc)
+    return JSONResponse(
+        status_code=403,
+        content={
+            "detail": (
+                f"Permission denied writing {exc.filename or 'file'}. "
+                "Check file or folder permissions."
+            )
+        },
+    )
 
 app.add_middleware(
     CORSMiddleware,

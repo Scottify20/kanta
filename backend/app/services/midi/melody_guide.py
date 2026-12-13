@@ -6,7 +6,7 @@ import struct
 from pathlib import Path
 from typing import Any, Optional
 
-from app.services.core.fsutil import atomic_write_json
+from app.services.core.fsutil import atomic_write_json, ensure_marker_file
 
 MELODY_SCHEMA_VERSION = 4
 MELODY_DIR_NAME = "melody"
@@ -50,7 +50,7 @@ def save_melody_guide(song_dir: Path, guide: dict[str, Any], *, lock: bool = Fal
     target = target_dir / MELODY_JSON_NAME
     atomic_write_json(target, guide, indent=None)
     if lock:
-        (target_dir / MELODY_LOCK_NAME).write_text("", encoding="utf-8")
+        ensure_marker_file(target_dir / MELODY_LOCK_NAME)
     return target
 
 

@@ -8,7 +8,7 @@ import threading
 from typing import Any, Iterator, Optional
 import xml.etree.ElementTree as ET
 
-from app.services.core.fsutil import replace_with_retry
+from app.services.core.fsutil import atomic_write_json, replace_with_retry, write_text_atomic
 from app.services.lyrics.providers import (
     PROVIDERS_BY_ID,
     LyricsProvider,
@@ -52,10 +52,7 @@ def max_offset_ms_for_duration(duration_seconds: Optional[float]) -> int:
 
 def save_lyrics_offset_ms(lyrics_dir: Path, offset_ms: int) -> int:
     lyrics_dir.mkdir(parents=True, exist_ok=True)
-    (lyrics_dir / "timing.json").write_text(
-        json.dumps({"offset_ms": offset_ms}, indent=2) + "\n",
-        encoding="utf-8",
-    )
+    atomic_write_json(lyrics_dir / "timing.json", {"offset_ms": offset_ms})
     return offset_ms
 
 
@@ -503,7 +500,7 @@ def save_lyrics_result(
 ) -> Optional[dict[str, Optional[str]]]:
     if ttml and classify_ttml_content(ttml) == "word":
         target = lyrics_dir / f"{save_filename}.ttml"
-        target.write_text(ttml, encoding="utf-8")
+        write_text_atomic(target, ttml)
         for pattern in ("*.ttml", "*.lrc"):
             for existing in lyrics_dir.glob(pattern):
                 if existing != target:
@@ -513,7 +510,7 @@ def save_lyrics_result(
     line_lyrics = lrc or (_ttml_lines_to_lrc(ttml) if ttml else None)
     if line_lyrics:
         target = lyrics_dir / f"{save_filename}.lrc"
-        target.write_text(line_lyrics, encoding="utf-8")
+        write_text_atomic(target, line_lyrics)
         for pattern in ("*.ttml", "*.lrc"):
             for existing in lyrics_dir.glob(pattern):
                 if existing != target:

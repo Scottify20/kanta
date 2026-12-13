@@ -2,6 +2,7 @@ import { HttpErrorResponse } from '@angular/common/http';
 import {
   ChangeDetectionStrategy,
   Component,
+  DestroyRef,
   computed,
   effect,
   inject,
@@ -66,6 +67,7 @@ export class CoverDropZone {
 
   private readonly songsService = inject(SongsService);
   private readonly tasks = inject(SongEditorTasksService);
+  private readonly destroyRef = inject(DestroyRef);
 
   readonly busy = computed(() => this.tasks.isTaskRunning(this.song(), 'cover'));
   readonly over = signal(false);
@@ -114,8 +116,13 @@ export class CoverDropZone {
   );
 
   private syncedSongKey = '';
+  private destroyed = false;
 
   constructor() {
+    this.destroyRef.onDestroy(() => {
+      this.destroyed = true;
+    });
+
     effect(() => {
       this.busyChange.emit(this.busy() || this.searching());
     });
@@ -208,20 +215,22 @@ export class CoverDropZone {
   }
 
   async remove(): Promise<void> {
-    if (this.busy() || !this.hasCover()) return;
+    if (this.busy() || !this.hasCover() || this.destroyed) return;
     this.error.set('');
     try {
       const updated = await this.tasks.deleteCover(this.song());
+      if (this.destroyed) return;
       this.dimensions.set(null);
       this.coverVersion.set(Date.now());
       this.changed.emit(updated);
     } catch (err) {
+      if (this.destroyed) return;
       this.error.set(this.extractError(err, 'Could not remove cover.'));
     }
   }
 
   async searchOnline(): Promise<void> {
-    if (this.searching()) return;
+    if (this.searching() || this.destroyed) return;
     const artist = this.queryArtist().trim();
     const album = this.queryAlbum().trim();
     const title = this.queryTitle().trim();
@@ -241,18 +250,20 @@ export class CoverDropZone {
           limit: 12,
         }),
       );
+      if (this.destroyed) return;
       this.candidateDims.set({});
       this.candidates.set((candidates ?? []) as CoverCandidateWithDims[]);
       this.searched.set(true);
     } catch (err) {
+      if (this.destroyed) return;
       this.searchError.set(this.extractError(err, 'Cover search failed.'));
     } finally {
-      this.searching.set(false);
+      if (!this.destroyed) this.searching.set(false);
     }
   }
 
   async applyCandidate(candidate: CoverCandidateWithDims): Promise<void> {
-    if (this.busy() || this.applyingUrl()) return;
+    if (this.busy() || this.applyingUrl() || this.destroyed) return;
     this.applyingUrl.set(candidate.url);
     this.searchError.set('');
     this.error.set('');
@@ -262,18 +273,20 @@ export class CoverDropZone {
         candidate.url,
         candidate.source,
       );
+      if (this.destroyed) return;
       this.dimensions.set(null);
       this.coverVersion.set(Date.now());
       this.changed.emit(updated);
     } catch (err) {
+      if (this.destroyed) return;
       this.searchError.set(this.extractError(err, 'Could not apply selected cover.'));
     } finally {
-      this.applyingUrl.set(null);
+      if (!this.destroyed) this.applyingUrl.set(null);
     }
   }
 
   private async uploadFile(file: File): Promise<void> {
-    if (this.busy()) return;
+    if (this.busy() || this.destroyed) return;
     if (!file.type.startsWith('image/')) {
       this.error.set('Choose a valid image file (JPG, PNG, or WebP).');
       return;
@@ -286,10 +299,12 @@ export class CoverDropZone {
     this.error.set('');
     try {
       const updated = await this.tasks.uploadCoverFile(this.song(), file);
+      if (this.destroyed) return;
       this.dimensions.set(null);
       this.coverVersion.set(Date.now());
       this.changed.emit(updated);
     } catch (err) {
+      if (this.destroyed) return;
       this.error.set(this.extractError(err, 'Could not upload cover.'));
     }
   }

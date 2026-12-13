@@ -10,6 +10,7 @@ import xml.etree.ElementTree as ET
 
 import numpy as np
 
+from app.services.core.fsutil import write_text_atomic
 from app.services.lyrics.service import classify_lyrics_file, get_lyrics_offset_ms
 from app.services.midi.align import _match_lyric_anchors, inverse_warp_studio_ttml
 from app.services.midi.metadata import format_ttml_time, norm_words, parse_ttml_clock
@@ -704,7 +705,7 @@ def reconcile_hybrid_lyrics(
         raw_xml = studio_file.read_text(encoding="utf-8-sig", errors="replace")
         uncensored_xml, fixed_cnt = uncensor_ttml_xml_with_midi(raw_xml, midi_lines)
         if fixed_cnt > 0:
-            studio_file.write_text(uncensored_xml, encoding="utf-8")
+            write_text_atomic(studio_file, uncensored_xml)
 
         if alignment_confidence >= 0.70:
             warped_studio = inverse_warp_studio_ttml(
@@ -771,7 +772,7 @@ def reconcile_hybrid_lyrics(
             if upgraded_xml:
                 ldir.mkdir(parents=True, exist_ok=True)
                 target_ttml = ldir / f"{title_dir}.ttml"
-                target_ttml.write_text(upgraded_xml, encoding="utf-8")
+                write_text_atomic(target_ttml, upgraded_xml)
                 for pattern in ("*.ttml", "*.lrc"):
                     for old in ldir.glob(pattern):
                         if old != target_ttml:
@@ -821,20 +822,20 @@ def reconcile_midi_only_lyrics(
     def _write_both(ttml_xml: str) -> None:
         ldir.mkdir(parents=True, exist_ok=True)
         target_ttml = ldir / f"{title_dir}.ttml"
-        target_ttml.write_text(ttml_xml, encoding="utf-8")
+        write_text_atomic(target_ttml, ttml_xml)
         for pattern in ("*.ttml", "*.lrc"):
             for old in ldir.glob(pattern):
                 if old != target_ttml:
                     old.unlink(missing_ok=True)
         midi_ttml_path.parent.mkdir(parents=True, exist_ok=True)
-        midi_ttml_path.write_text(ttml_xml, encoding="utf-8")
+        write_text_atomic(midi_ttml_path, ttml_xml)
 
     # Case 1: MIDI file has no embedded lyrics — mirror fetched lyrics directly.
     if len(midi_lines) < 4:
         if fetched_file.suffix.lower() == ".ttml":
             xml_text = fetched_file.read_text(encoding="utf-8-sig", errors="replace")
             midi_ttml_path.parent.mkdir(parents=True, exist_ok=True)
-            midi_ttml_path.write_text(xml_text, encoding="utf-8")
+            write_text_atomic(midi_ttml_path, xml_text)
             return {"updated": True, "source": "fetched_ttml"}
         converted_lines = [
             {
@@ -853,7 +854,7 @@ def reconcile_midi_only_lyrics(
         )
         if lrc_as_ttml:
             midi_ttml_path.parent.mkdir(parents=True, exist_ok=True)
-            midi_ttml_path.write_text(lrc_as_ttml, encoding="utf-8")
+            write_text_atomic(midi_ttml_path, lrc_as_ttml)
             return {"updated": True, "source": "fetched_lrc"}
         return {"updated": False, "source": "none"}
 
@@ -892,7 +893,7 @@ def reconcile_midi_only_lyrics(
             _write_both(reflowed)
             return {"updated": True, "source": "midi_reflowed_from_ttml"}
 
-        fetched_file.write_text(uncensored_xml, encoding="utf-8")
+        write_text_atomic(fetched_file, uncensored_xml)
         return {"updated": False, "source": "midi_kar"}
 
     # Case 3: Fetched line-synced LRC (or line TTML) + embedded MIDI lyrics -> single-sweeper reflow.

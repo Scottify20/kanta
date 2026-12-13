@@ -1022,8 +1022,12 @@ def create_remote_app() -> FastAPI:
         if not perms.get("catalog_edit_metadata"):
             raise HTTPException(status_code=403, detail="Lyrics editing is disabled by the host.")
 
+        import os
+        import threading
+
         from app.routes._song_lookup import locate_song as _locate
         from app.routes.song_assets import _clear_lyrics_files
+        from app.services.core.fsutil import ensure_marker_file, replace_with_retry
         from app.services.lyrics.service import LOCK_FILE, classify_lyrics_file, saved_lyrics_level
         from app.services.media.enrichment import MAX_LYRICS_BYTES, reconcile_midi_if_present
         from app.services.media.metadata import sanitize_filename
@@ -1036,16 +1040,16 @@ def create_remote_app() -> FastAPI:
         lyrics_dir.mkdir(parents=True, exist_ok=True)
         suffix = f".{body.format}"
         target = lyrics_dir / f"{sanitize_filename(body.target_title)}{suffix}"
-        staged = lyrics_dir / f".apply{suffix}"
+        staged = lyrics_dir / f".apply.{os.getpid()}.{threading.get_ident()}{suffix}"
         staged.write_text(body.content, encoding="utf-8")
         try:
             if classify_lyrics_file(staged) == "none":
                 raise HTTPException(status_code=422, detail="No timed lyrics found in selection.")
             _clear_lyrics_files(lyrics_dir, keep=staged)
-            staged.replace(target)
+            replace_with_retry(staged, target)
         finally:
             staged.unlink(missing_ok=True)
-        (lyrics_dir / LOCK_FILE).write_text("", encoding="utf-8")
+        ensure_marker_file(lyrics_dir / LOCK_FILE)
         await asyncio.to_thread(reconcile_midi_if_present, song_dir, body.target_title)
         library.invalidate(song_dir)
 

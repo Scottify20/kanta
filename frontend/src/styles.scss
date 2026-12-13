@@ -15,9 +15,10 @@
 @import '@braccato/core/styles/instrumental.css';
 
 :root {
-  --singer-chip-tint: 22%;       /* Idle pill fill intensity */
+  --singer-chip-tint: 22%; /* Idle pill fill intensity */
   --singer-chip-tint-hover: 32%; /* Hover pill fill intensity */
-  --singer-chip-ring: 24%;       /* Subtle colored 1px inner border */
+  --singer-chip-ring: 24%; /* Subtle colored 1px inner border */
+  --font-display: 'Segoe UI Variable Display', 'Plus Jakarta Sans', 'Inter', system-ui, sans-serif;
 }
 
 /* Scale Lucide & standard 24x24 icons with root rem UI scale without overriding explicit component CSS */
@@ -26,20 +27,14 @@
 }
 
 @for $px from 10 through 48 {
-  :where(
-    svg.lucide[width='#{$px}'],
-    svg[viewBox='0 0 24 24'][width='#{$px}'][height='#{$px}']
-  ) {
+  :where(svg.lucide[width='#{$px}'], svg[viewBox='0 0 24 24'][width='#{$px}'][height='#{$px}']) {
     width: math.div($px, 16) * 1rem;
     height: math.div($px, 16) * 1rem;
   }
 }
 
 @each $px in (56, 64) {
-  :where(
-    svg.lucide[width='#{$px}'],
-    svg[viewBox='0 0 24 24'][width='#{$px}'][height='#{$px}']
-  ) {
+  :where(svg.lucide[width='#{$px}'], svg[viewBox='0 0 24 24'][width='#{$px}'][height='#{$px}']) {
     width: math.div($px, 16) * 1rem;
     height: math.div($px, 16) * 1rem;
   }

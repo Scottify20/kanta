@@ -1,3 +1,5 @@
+import os
+import stat
 import tempfile
 import threading
 import unittest
@@ -11,7 +13,8 @@ from app.services.analysis.batch.analysis import _KaraokeSplitterPool
 from app.services.analysis.batch.metadata import _apply_single_metadata_change
 from app.services.catalog import db as catalog_db, service as catalog
 from app.services.catalog.db import core as catalog_db_core
-from app.services.core import archive_extract, power_guard
+from app.services.core import archive_extract, fsutil, power_guard
+from app.services.lyrics.service import get_lyrics_offset_ms, save_lyrics_offset_ms
 from app.services.media.tagging import get_basic_tag
 from app.services.midi.language import detect_midi_specialty_genre
 
@@ -163,6 +166,37 @@ class BackendLeakAndBugFixTests(unittest.TestCase):
                 rel_mock.assert_called_once_with(sep)
         finally:
             pool.close_all()
+
+    def test_ensure_marker_file_handles_missing_and_readonly_marker(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = Path(tmp) / "lyrics" / ".custom"
+            fsutil.ensure_marker_file(marker)
+            self.assertTrue(marker.exists())
+            os.chmod(marker, stat.S_IREAD)
+            try:
+                # Re-ensuring an already-present read-only marker must not fail.
+                fsutil.ensure_marker_file(marker)
+            finally:
+                os.chmod(marker, stat.S_IWRITE | stat.S_IREAD)
+
+    def test_save_lyrics_offset_and_write_text_atomic_overwrite_readonly_targets(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            lyrics_dir = Path(tmp) / "lyrics"
+            lyrics_dir.mkdir(parents=True, exist_ok=True)
+            timing = lyrics_dir / "timing.json"
+            timing.write_text('{"offset_ms": 0}\n', encoding="utf-8")
+            os.chmod(timing, stat.S_IREAD)
+
+            ttml = lyrics_dir / "song.ttml"
+            ttml.write_text("<tt>old</tt>", encoding="utf-8")
+            os.chmod(ttml, stat.S_IREAD)
+
+            saved = save_lyrics_offset_ms(lyrics_dir, 250)
+            self.assertEqual(saved, 250)
+            self.assertEqual(get_lyrics_offset_ms(lyrics_dir), 250)
+
+            fsutil.write_text_atomic(ttml, "<tt>new</tt>")
+            self.assertEqual(ttml.read_text(encoding="utf-8"), "<tt>new</tt>")
 
 
 if __name__ == "__main__":

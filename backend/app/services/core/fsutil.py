@@ -1,5 +1,7 @@
 import json
 import os
+import stat
+import sys
 import threading
 import time
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -7,18 +9,59 @@ from typing import Any, Optional
 
 _write_lock = threading.Lock()
 _REPLACE_ATTEMPTS = 8
+_FILE_ATTRIBUTE_NORMAL = 0x80
+
+
+def _clear_readonly_and_hidden(path: Path) -> None:
+    """Best-effort clear Windows read-only/hidden attributes and POSIX write bit."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            ctypes.windll.kernel32.SetFileAttributesW(str(path), _FILE_ATTRIBUTE_NORMAL)
+        except Exception:
+            pass
+    try:
+        os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+    except OSError:
+        pass
 
 
 def replace_with_retry(source: Path, target: Path) -> None:
-    """os.replace that tolerates the brief sharing violations Windows raises (AV, indexers)."""
+    """os.replace that tolerates the brief sharing violations and attribute locks Windows raises."""
     for attempt in range(_REPLACE_ATTEMPTS):
         try:
             os.replace(source, target)
             return
         except PermissionError:
+            _clear_readonly_and_hidden(target)
+            if attempt >= 1 and os.path.lexists(target):
+                try:
+                    os.unlink(target)
+                except OSError:
+                    pass
             if attempt == _REPLACE_ATTEMPTS - 1:
                 raise
             time.sleep(0.05 * (attempt + 1))
+
+
+def write_text_atomic(path: Path, text: str, encoding: str = "utf-8") -> None:
+    """Write text to a temp file in the same directory and atomically replace the target."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with _write_lock:
+        tmp_path = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        try:
+            tmp_path.write_text(text, encoding=encoding)
+            replace_with_retry(tmp_path, path)
+        finally:
+            tmp_path.unlink(missing_ok=True)
+
+
+def ensure_marker_file(path: Path) -> None:
+    """Create a 0-byte marker file if absent without opening an already-present locked file."""
+    if os.path.lexists(path):
+        return
+    write_text_atomic(path, "")
 
 
 def atomic_write_json(path: Path, data: Any, indent: int | None = 2) -> None:
@@ -26,13 +69,7 @@ def atomic_write_json(path: Path, data: Any, indent: int | None = 2) -> None:
     payload = json.dumps(data, indent=indent, ensure_ascii=False)
     if indent is not None:
         payload += "\n"
-    with _write_lock:
-        tmp_path = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-        try:
-            tmp_path.write_text(payload, encoding="utf-8")
-            replace_with_retry(tmp_path, path)
-        finally:
-            tmp_path.unlink(missing_ok=True)
+    write_text_atomic(path, payload)
 
 
 def safe_join(root: Path, relative: str) -> Optional[Path]:

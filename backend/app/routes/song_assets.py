@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 import io
 import json
 import logging
+import os
 import shutil
 import threading
 from pathlib import Path
@@ -15,7 +16,7 @@ from pydantic import BaseModel, Field
 
 from app.routes._song_lookup import locate_song as _locate
 from app.services.catalog import service as library
-from app.services.core.fsutil import atomic_write_json
+from app.services.core.fsutil import atomic_write_json, ensure_marker_file, replace_with_retry
 from app.services.lyrics.service import (
     LOCK_FILE,
     classify_lyrics_file,
@@ -397,7 +398,7 @@ async def select_song_midi_track(
             fill_missing_lyrics=False,
         )
         if not body.disable_melody and not res["applied_to_original"] and was_locked:
-            (melody_dir(song_dir) / MELODY_LOCK_NAME).write_text("", encoding="utf-8")
+            ensure_marker_file(melody_dir(song_dir) / MELODY_LOCK_NAME)
         return res
 
     res = await asyncio.to_thread(_reingest)
@@ -490,7 +491,7 @@ async def upload_song_melody_guide(
                     fill_missing_lyrics=True,
                 )
                 if not res["applied_to_original"] and was_locked:
-                    (melody_dir(song_dir) / MELODY_LOCK_NAME).write_text("", encoding="utf-8")
+                    ensure_marker_file(melody_dir(song_dir) / MELODY_LOCK_NAME)
                 return res
 
             result = await asyncio.to_thread(_ingest)
@@ -766,16 +767,16 @@ async def upload_song_lyrics(
     lyrics_dir = song_dir / "lyrics"
     lyrics_dir.mkdir(parents=True, exist_ok=True)
     target = lyrics_dir / f"{sanitize_filename(title)}{suffix}"
-    staged = lyrics_dir / f".upload{suffix}"
+    staged = lyrics_dir / f".upload.{os.getpid()}.{threading.get_ident()}{suffix}"
     staged.write_text(content, encoding="utf-8")
     try:
         if classify_lyrics_file(staged) == "none":
             raise HTTPException(status_code=422, detail="No timed lyrics found in file")
         _clear_lyrics_files(lyrics_dir, keep=staged)
-        staged.replace(target)
+        replace_with_retry(staged, target)
     finally:
         staged.unlink(missing_ok=True)
-    (lyrics_dir / LOCK_FILE).write_text("", encoding="utf-8")
+    ensure_marker_file(lyrics_dir / LOCK_FILE)
     await asyncio.to_thread(_reconcile_midi_if_present, song_dir, title)
     library.invalidate(song_dir)
     record = await asyncio.to_thread(library.get_song, artist, album, title, str(request.base_url))
@@ -881,16 +882,16 @@ async def apply_song_lyrics(
     lyrics_dir.mkdir(parents=True, exist_ok=True)
     suffix = f".{lyrics.format}"
     target = lyrics_dir / f"{sanitize_filename(title)}{suffix}"
-    staged = lyrics_dir / f".apply{suffix}"
+    staged = lyrics_dir / f".apply.{os.getpid()}.{threading.get_ident()}{suffix}"
     staged.write_text(lyrics.content, encoding="utf-8")
     try:
         if classify_lyrics_file(staged) == "none":
             raise HTTPException(status_code=422, detail="No timed lyrics found")
         _clear_lyrics_files(lyrics_dir, keep=staged)
-        staged.replace(target)
+        replace_with_retry(staged, target)
     finally:
         staged.unlink(missing_ok=True)
-    (lyrics_dir / LOCK_FILE).write_text("", encoding="utf-8")
+    ensure_marker_file(lyrics_dir / LOCK_FILE)
     await asyncio.to_thread(_reconcile_midi_if_present, song_dir, title)
     library.invalidate(song_dir)
     record = await asyncio.to_thread(library.get_song, artist, album, title, str(request.base_url))
@@ -911,7 +912,7 @@ async def delete_song_lyrics(
     _clear_lyrics_files(lyrics_dir)
     if not song_has_audio(song_dir):
         midi_lyrics_path(song_dir).unlink(missing_ok=True)
-    (lyrics_dir / LOCK_FILE).write_text("", encoding="utf-8")
+    ensure_marker_file(lyrics_dir / LOCK_FILE)
     library.invalidate(song_dir)
     record = await asyncio.to_thread(library.get_song, artist, album, title, str(request.base_url))
     return {"lyrics_level": "none", "song": record}

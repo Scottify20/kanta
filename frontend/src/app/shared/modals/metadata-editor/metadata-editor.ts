@@ -903,6 +903,7 @@ export class MetadataEditor {
   private studioMatchTimer: ReturnType<typeof setTimeout> | null = null;
   private closeTimer: ReturnType<typeof setTimeout> | null = null;
   private hasPositionedIndicator = false;
+  private destroyed = false;
 
   constructor() {
     if (!this.layout.queuePinned()) {
@@ -910,8 +911,12 @@ export class MetadataEditor {
     }
 
     this.destroyRef.onDestroy(() => {
+      this.destroyed = true;
       this.stopMidiLayerPreview();
-      if (this.closeTimer) clearTimeout(this.closeTimer);
+      if (this.closeTimer) {
+        clearTimeout(this.closeTimer);
+        this.closeTimer = null;
+      }
       if (this.studioMatchTimer) clearTimeout(this.studioMatchTimer);
     });
 
@@ -1444,6 +1449,7 @@ export class MetadataEditor {
     this.error.set('');
     try {
       const res = await this.tasks.promoteMidiToStudio(current, match, match.has_midi_karaoke);
+      if (this.destroyed) return;
       if (res.song) {
         const removed: SongRef = {
           artist: current.artist,
@@ -1456,6 +1462,7 @@ export class MetadataEditor {
         this.promoted.emit({ removed, studio: res.song });
       }
     } catch (err) {
+      if (this.destroyed) return;
       this.error.set(this.extractError(err, 'Could not merge MIDI into studio track.'));
     }
   }
@@ -1767,6 +1774,7 @@ export class MetadataEditor {
 
     try {
       const updated = await firstValueFrom(this.songsService.updateSongMetadata(current, payload));
+      if (this.destroyed) return;
       this.loadedIdentity = `${updated.artist}\u0000${updated.album}\u0000${updated.title}`;
       this.applyManifest(updated, true);
       this.syncNowPlaying(current, updated);
@@ -1784,10 +1792,11 @@ export class MetadataEditor {
         durationMs: 2800,
       });
     } catch (err) {
+      if (this.destroyed) return;
       this.saveStatus.set('');
       this.error.set(this.extractError(err, 'Could not save metadata.'));
     } finally {
-      this.savingSingle.set(false);
+      if (!this.destroyed) this.savingSingle.set(false);
     }
   }
 
@@ -1910,6 +1919,7 @@ export class MetadataEditor {
   }
 
   onPanelChanged(updated: SongManifest | null): void {
+    if (this.destroyed) return;
     const current = this.manifest();
     if (!current) return;
     if (updated) {
@@ -1917,7 +1927,7 @@ export class MetadataEditor {
       const alreadyCommitted = this.tasks.lastSongUpdate()?.updated === updated;
       if (!alreadyCommitted) {
         this.syncNowPlaying(current, updated);
-        this.saved.emit(updated);
+        if (!this.destroyed) this.saved.emit(updated);
       }
       return;
     }
@@ -1939,7 +1949,7 @@ export class MetadataEditor {
   }
 
   close(): void {
-    if (this.leaving()) return;
+    if (this.leaving() || this.destroyed) return;
     this.stopMidiLayerPreview();
     this.leaving.set(true);
     const reducedMotion =
@@ -1948,7 +1958,7 @@ export class MetadataEditor {
     this.closeTimer = setTimeout(
       () => {
         this.closeTimer = null;
-        this.closed.emit();
+        if (!this.destroyed) this.closed.emit();
       },
       reducedMotion ? 0 : 180,
     );
@@ -2018,9 +2028,10 @@ export class MetadataEditor {
       const fresh = await firstValueFrom(
         this.songsService.getManifest(target.artist, target.album, target.title),
       );
+      if (this.destroyed) return;
       this.applyManifest(fresh, resetDraft, forceSyncFields);
       this.syncNowPlaying(target, fresh, reloadMelody);
-      if (!resetDraft) {
+      if (!resetDraft && !this.destroyed) {
         this.saved.emit(fresh);
       }
     } catch {

@@ -2,6 +2,7 @@ import { HttpErrorResponse } from '@angular/common/http';
 import {
   ChangeDetectionStrategy,
   Component,
+  DestroyRef,
   computed,
   effect,
   inject,
@@ -32,11 +33,17 @@ export class ReplaygainPanel {
   readonly busyChange = output<boolean>();
 
   private readonly tasks = inject(SongEditorTasksService);
+  private readonly destroyRef = inject(DestroyRef);
 
   readonly analyzing = computed(() => this.tasks.isTaskRunning(this.song(), 'replaygain'));
   readonly error = signal('');
+  private destroyed = false;
 
   constructor() {
+    this.destroyRef.onDestroy(() => {
+      this.destroyed = true;
+    });
+
     effect(() => {
       this.busyChange.emit(this.analyzing());
     });
@@ -47,13 +54,15 @@ export class ReplaygainPanel {
   }
 
   analyze(): void {
-    if (this.analyzing()) return;
+    if (this.analyzing() || this.destroyed) return;
     this.error.set('');
     void this.tasks.analyzeReplayGain(this.song()).then(
       () => {
+        if (this.destroyed) return;
         this.changed.emit();
       },
       (err: unknown) => {
+        if (this.destroyed) return;
         this.error.set(
           err instanceof HttpErrorResponse
             ? err.error?.detail || err.message
