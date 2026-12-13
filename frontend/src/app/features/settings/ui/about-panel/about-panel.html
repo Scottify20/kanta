@@ -26,11 +26,7 @@
   </div>
 
   <div class="hero-actions">
-    <button
-      type="button"
-      class="pill-btn primary"
-      (click)="openExternal(links.repo)"
-    >
+    <button type="button" class="pill-btn primary" (click)="openExternal(links.repo)">
       <svg lucideCode [size]="14" aria-hidden="true"></svg>
       <span>GitHub Repository</span>
       <svg lucideExternalLink [size]="12" class="ext-icon" aria-hidden="true"></svg>
@@ -86,14 +82,9 @@
     <div class="creator-copy">
       <strong>Scottify20</strong>
       <span>Creator &amp; Lead Developer</span>
-      <small>Built for effortless home karaoke, vocal practice, and party nights.</small>
     </div>
 
-    <button
-      type="button"
-      class="pill-btn"
-      (click)="openExternal(links.creatorProfile)"
-    >
+    <button type="button" class="pill-btn" (click)="openExternal(links.creatorProfile)">
       <span>GitHub</span>
       <svg lucideExternalLink [size]="12" class="ext-icon" aria-hidden="true"></svg>
     </button>
@@ -137,7 +128,10 @@
       <svg lucideRotateCcw [size]="15" class="row-icon" aria-hidden="true"></svg>
       <span>
         <strong>Rerun setup wizard &amp; quick guide</strong>
-        <small>Reconfigure library folders, AI models, singer profile, and player navigation hints</small>
+        <small
+          >Reconfigure library folders, AI models, singer profile, and player navigation
+          hints</small
+        >
       </span>
     </span>
     <span class="action-pill">Start</span>
@@ -176,7 +170,8 @@
       }
     </div>
     <small class="copyright-note">
-      Copyright © 2026 Scottify20 · MIT License · Local-first software — no telemetry, no accounts required.
+      Copyright © 2026 Scottify20 · MIT License · Local-first software — no telemetry, no accounts
+      required.
     </small>
   </div>
 </section>

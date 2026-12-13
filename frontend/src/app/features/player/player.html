@@ -43,7 +43,12 @@
         >
           <app-lyrics-stage
             [coverUrl]="controller.coverUrl()"
-            [coverAlt]="controller.currentSong()?.display_title ?? controller.selectedTrack()?.raw_title ?? controller.selectedManifest()?.title ?? 'Current album cover'"
+            [coverAlt]="
+              controller.currentSong()?.display_title ??
+              controller.selectedTrack()?.raw_title ??
+              controller.selectedManifest()?.title ??
+              'Current album cover'
+            "
             [lyrics]="controller.lyricsService.lyrics()"
             [lyricsLoading]="controller.lyricsService.isLoading() || controller.preparingTrack()"
             [syncingLyrics]="controller.syncingLyrics()"
@@ -55,7 +60,9 @@
             [tempo]="controller.audioPlayer.tempo()"
             [offsetMs]="controller.activeLyricsOffsetMs()"
             [idleReset]="controller.queueEndedAtStart()"
-            [songKey]="controller.selectedTrack()?.task_id ?? controller.selectedManifest()?.title ?? ''"
+            [songKey]="
+              controller.selectedTrack()?.task_id ?? controller.selectedManifest()?.title ?? ''
+            "
             [currentTime]="controller.lyricsTimeSeconds()"
             [playing]="active() && controller.audioPlayer.isPlaying()"
             [fullscreen]="isFullScreen()"
@@ -129,7 +136,10 @@
                 @if (intro.singers.length) {
                   <div #announcementSingers class="announcement-singers">
                     @for (singer of intro.singers; track singer.id) {
-                      <span class="announcement-singer-pill" [style.--singer-color]="singer.accentColor">
+                      <span
+                        class="announcement-singer-pill"
+                        [style.--singer-color]="singer.accentColor"
+                      >
                         <i class="announcement-avatar" [style.background]="singer.accentColor">
                           @if (singer.avatar) {
                             <img [src]="singer.avatar" alt="" />
@@ -144,11 +154,7 @@
                 }
 
                 @if (!controller.isAnnouncementStaged() && intro.durationMs > 0) {
-                  <span
-                    #announcementProgress
-                    class="announcement-progress"
-                    aria-hidden="true"
-                  >
+                  <span #announcementProgress class="announcement-progress" aria-hidden="true">
                     <span #announcementProgressFill class="announcement-progress-fill"></span>
                   </span>
                 }
@@ -190,10 +196,13 @@
                 <kbd class="guide-key">B</kbd>
               </span>
               <strong>Sidebar &amp; library</strong>
-              <small>Hover the left edge or press <kbd>B</kbd> to switch between Player, Catalog, and Settings.</small>
+              <small
+                >Hover the left edge or press <kbd>B</kbd> to switch between Player, Catalog, and
+                Settings.</small
+              >
             </button>
 
-            <button type="button" class="guide-card" (click)="layout.openQueue(true)">
+            <button type="button" class="guide-card" (click)="layout.setQueueHovered(true)">
               <span class="guide-card-top">
                 <span class="guide-icon" aria-hidden="true">
                   <svg lucideListMusic [size]="16"></svg>
@@ -201,7 +210,10 @@
                 <kbd class="guide-key">Q</kbd>
               </span>
               <strong>Queue &amp; drop zone</strong>
-              <small>Hover the right edge or press <kbd>Q</kbd> to open the queue or drop audio and MIDI files.</small>
+              <small
+                >Hover the right edge or press <kbd>Q</kbd> to open the queue or drop audio, lyrics,
+                and MIDI/KAR files.</small
+              >
             </button>
 
             <div class="guide-card is-static">
@@ -212,7 +224,10 @@
                 <span class="guide-badge">Top right</span>
               </span>
               <strong>Singers &amp; party turns</strong>
-              <small>Switch active singers, set up duets, and manage round-robin turns from the top-right bar.</small>
+              <small
+                >Switch active singers, set up duets, and manage round-robin turns from the
+                top-right bar.</small
+              >
             </div>
 
             <button type="button" class="guide-card" (click)="partyRemote.openModal()">
@@ -223,7 +238,10 @@
                 <span class="guide-badge">Top right</span>
               </span>
               <strong>QR Party Remote</strong>
-              <small>Tap the QR icon in the top-right bar so guests can scan and add songs from their phones.</small>
+              <small
+                >Tap the QR icon in the top-right bar so guests can scan and add songs from their
+                phones.</small
+              >
             </button>
           </div>
 
@@ -249,7 +267,8 @@
           @if (catalogEmpty()) {
             <h1>Add your first song</h1>
             <p>
-              Drop audio or MIDI/KAR files onto the right edge to start processing, or import a folder from Settings.
+              Drop audio, lyrics, or MIDI/KAR files onto the right edge to start processing, or
+              import a folder from Settings.
             </p>
             <div class="empty-actions">
               <button type="button" class="cta-primary" (click)="layout.openQueue(true)">
@@ -263,7 +282,10 @@
             </div>
           } @else {
             <h1>Ready to sing</h1>
-            <p>Choose a song from your catalog, or drag audio files to the right edge to queue them.</p>
+            <p>
+              Choose a song from your catalog, or drop audio, lyrics, or MIDI/KAR files onto the
+              right edge to queue them.
+            </p>
             <div class="empty-actions">
               <a class="cta-primary" routerLink="/catalog">
                 <svg lucideLayoutGrid [size]="17" aria-hidden="true"></svg>

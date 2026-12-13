@@ -1,7 +1,26 @@
-<div class="island-stack" role="status" aria-live="polite">
+<div #stackEl class="island-stack" role="status" aria-live="polite">
+  @for (ghost of leavingToasts(); track ghost.exitKey) {
+    <div
+      [class]="'island is-' + ghost.toast.kind + ' is-leaving'"
+      [class.is-compact]="ghost.toast.compact"
+      [class.is-loading]="ghost.toast.loading"
+      [class.has-media]="!!(ghost.toast.covers?.length || ghost.toast.avatar)"
+      [class.has-actions]="!!ghost.toast.actions?.length"
+      [style.--island-accent]="islandAccent(ghost.toast)"
+      [style.left.px]="ghost.left"
+      [style.top.px]="ghost.top"
+      [style.bottom.px]="ghost.bottom"
+      [style.width.px]="ghost.width"
+      [style.height.px]="ghost.height"
+      aria-hidden="true"
+    >
+      <ng-container [ngTemplateOutlet]="islandContent" [ngTemplateOutletContext]="{ $implicit: ghost.toast }" />
+    </div>
+  }
+
   @for (toast of toastService.toasts(); track toast.id) {
     <div
-      class="island"
+      [attr.data-toast-id]="toast.id"
       [class]="'island is-' + toast.kind"
       [class.is-compact]="toast.compact"
       [class.is-loading]="toast.loading"
@@ -9,154 +28,156 @@
       [class.has-actions]="!!toast.actions?.length"
       [class.is-morphed]="toast.revision > 1"
       [style.--island-accent]="islandAccent(toast)"
-      animate.enter="island-in"
-      animate.leave="island-out"
       (pointerenter)="toastService.pauseTimer(toast.id)"
       (pointerleave)="toastService.resumeTimer(toast.id)"
     >
-      <div class="island-main">
-        <!-- Leading Media Slot: Stacked Covers / Single Cover / Singer Avatar / Spinner / Icon Medallion -->
-        @let covers = visibleCovers(toast);
-        @if (covers.length) {
-          <div
-            class="cover-slot"
-            [class.is-stack]="covers.length > 1"
-            [class.is-triple]="covers.length >= 3"
-            aria-hidden="true"
-          >
-            @for (cover of covers; track cover) {
-              <span class="cover-card" [class]="'cover-card card-' + $index">
-                <img
-                  [src]="thumbUrl(cover) || cover"
-                  alt=""
-                  loading="eager"
-                  (error)="onImageError(cover)"
-                />
-              </span>
-            }
-            @if ((toast.coverCount ?? 0) > 1) {
-              <span class="cover-count-badge">{{ toast.coverCount }}</span>
-            } @else if (toast.avatar; as singer) {
-              <span
-                class="cover-corner-avatar"
-                [style.background]="singer.accentColor"
-                [attr.title]="singer.name"
-              >
-                @if (singer.imageUrl && !hasFailedAvatar(singer.imageUrl)) {
-                  <img [src]="singer.imageUrl" alt="" (error)="onImageError(singer.imageUrl)" />
-                } @else {
-                  <span>{{ singer.initials }}</span>
-                }
-              </span>
-            }
-          </div>
-        } @else if (toast.avatar; as singer) {
-          <div class="avatar-slot" aria-hidden="true">
-            <span class="singer-avatar" [style.background]="singer.accentColor">
-              @if (singer.imageUrl && !hasFailedAvatar(singer.imageUrl)) {
-                <img [src]="singer.imageUrl" alt="" (error)="onImageError(singer.imageUrl)" />
-              } @else {
-                <span>{{ singer.initials }}</span>
-              }
-            </span>
-            @if (singer.badge; as badge) {
-              <span class="avatar-badge" [class]="'avatar-badge is-' + badge">
-                @switch (badge) {
-                  @case ('removed') { <svg lucideUserMinus [size]="10"></svg> }
-                  @case ('saved') { <svg lucideCheck [size]="10"></svg> }
-                  @case ('added') { <svg lucideUserPlus [size]="10"></svg> }
-                }
-              </span>
-            }
-          </div>
-        } @else if (toast.loading) {
-          <span class="icon-medallion is-loading" aria-hidden="true">
-            <span class="island-spinner"></span>
-          </span>
-        } @else {
-          <span class="icon-medallion" aria-hidden="true">
-            @switch (resolvedIcon(toast)) {
-              @case ('check') { <svg lucideCircleCheck [size]="17"></svg> }
-              @case ('alert') { <svg lucideCircleAlert [size]="17"></svg> }
-              @case ('mic') { <svg lucideMic [size]="17"></svg> }
-              @case ('mic-off') { <svg lucideMicOff [size]="17"></svg> }
-              @case ('headphones') { <svg lucideHeadphones [size]="17"></svg> }
-              @case ('sparkles') { <svg lucideSparkles [size]="17"></svg> }
-              @case ('music') { <svg lucideMusic [size]="17"></svg> }
-              @case ('sliders') { <svg lucideSlidersHorizontal [size]="17"></svg> }
-              @case ('languages') { <svg lucideLanguages [size]="17"></svg> }
-              @case ('queue') { <svg lucideListMusic [size]="17"></svg> }
-              @case ('playlist') { <svg lucideListPlus [size]="17"></svg> }
-              @case ('user-plus') { <svg lucideUserPlus [size]="17"></svg> }
-              @case ('user-minus') { <svg lucideUserMinus [size]="17"></svg> }
-              @case ('users') { <svg lucideUsers [size]="17"></svg> }
-              @case ('volume-x') { <svg lucideVolumeX [size]="17"></svg> }
-              @case ('trash') { <svg lucideTrash2 [size]="17"></svg> }
-              @case ('refresh') { <svg lucideRefreshCw [size]="17"></svg> }
-              @case ('disc') { <svg lucideDisc3 [size]="17"></svg> }
-              @default { <svg lucideInfo [size]="17"></svg> }
-            }
-          </span>
-        }
-
-        <!-- Copy Body -->
-        <div class="island-body">
-          @if (toast.eyebrow || toast.source === 'remote') {
-            <span class="eyebrow">
-              @if (toast.source === 'remote') {
-                <span class="remote-dot" aria-hidden="true"></span>
-              }
-              <span>{{ toast.eyebrow || 'Remote' }}</span>
-            </span>
-          }
-          <span class="message">{{ toast.message }}</span>
-          @if (toast.detail) {
-            <small class="detail">{{ toast.detail }}</small>
-          }
-        </div>
-
-        <!-- Inline Single Action (for compact / single-line islands like Undo / Queue) -->
-        @if (isInlineAction(toast)) {
-          @let action = toast.actions![0];
-          <button
-            type="button"
-            class="island-action-btn is-inline"
-            [class.is-primary]="action.variant === 'primary'"
-            [class.is-danger]="action.variant === 'danger'"
-            (click)="onActionClick(toast, action, $event)"
-          >
-            {{ action.label }}
-          </button>
-        }
-
-        <!-- Dismiss Button (always shown on non-compact islands; hover-revealed on compact pills) -->
-        <button
-          type="button"
-          class="island-close"
-          appTooltip="Dismiss"
-          aria-label="Dismiss notification"
-          (click)="toastService.dismiss(toast.id)"
-        >
-          <svg lucideX [size]="14"></svg>
-        </button>
-      </div>
-
-      <!-- Multi-Action Footer Row -->
-      @if (toast.actions?.length && !isInlineAction(toast)) {
-        <div class="island-actions">
-          @for (action of toast.actions!; track action.label) {
-            <button
-              type="button"
-              class="island-action-btn"
-              [class.is-primary]="action.variant === 'primary'"
-              [class.is-danger]="action.variant === 'danger'"
-              (click)="onActionClick(toast, action, $event)"
-            >
-              {{ action.label }}
-            </button>
-          }
-        </div>
-      }
+      <ng-container [ngTemplateOutlet]="islandContent" [ngTemplateOutletContext]="{ $implicit: toast }" />
     </div>
   }
 </div>
+
+<ng-template #islandContent let-toast>
+  <div class="island-main">
+    <!-- Leading Media Slot: Stacked Covers / Single Cover / Singer Avatar / Spinner / Icon Medallion -->
+    @let covers = visibleCovers(toast);
+    @if (covers.length) {
+      <div
+        class="cover-slot"
+        [class.is-stack]="covers.length > 1"
+        [class.is-triple]="covers.length >= 3"
+        aria-hidden="true"
+      >
+        @for (cover of covers; track cover) {
+          <span class="cover-card" [class]="'cover-card card-' + $index">
+            <img
+              [src]="thumbUrl(cover) || cover"
+              alt=""
+              loading="eager"
+              (error)="onImageError(cover)"
+            />
+          </span>
+        }
+        @if ((toast.coverCount ?? 0) > 1) {
+          <span class="cover-count-badge">{{ toast.coverCount }}</span>
+        } @else if (toast.avatar; as singer) {
+          <span
+            class="cover-corner-avatar"
+            [style.background]="singer.accentColor"
+            [attr.title]="singer.name"
+          >
+            @if (singer.imageUrl && !hasFailedAvatar(singer.imageUrl)) {
+              <img [src]="singer.imageUrl" alt="" (error)="onImageError(singer.imageUrl)" />
+            } @else {
+              <span>{{ singer.initials }}</span>
+            }
+          </span>
+        }
+      </div>
+    } @else if (toast.avatar; as singer) {
+      <div class="avatar-slot" aria-hidden="true">
+        <span class="singer-avatar" [style.background]="singer.accentColor">
+          @if (singer.imageUrl && !hasFailedAvatar(singer.imageUrl)) {
+            <img [src]="singer.imageUrl" alt="" (error)="onImageError(singer.imageUrl)" />
+          } @else {
+            <span>{{ singer.initials }}</span>
+          }
+        </span>
+        @if (singer.badge; as badge) {
+          <span class="avatar-badge" [class]="'avatar-badge is-' + badge">
+            @switch (badge) {
+              @case ('removed') { <svg lucideUserMinus [size]="10"></svg> }
+              @case ('saved') { <svg lucideCheck [size]="10"></svg> }
+              @case ('added') { <svg lucideUserPlus [size]="10"></svg> }
+            }
+          </span>
+        }
+      </div>
+    } @else if (toast.loading) {
+      <span class="icon-medallion is-loading" aria-hidden="true">
+        <span class="island-spinner"></span>
+      </span>
+    } @else {
+      <span class="icon-medallion" aria-hidden="true">
+        @switch (resolvedIcon(toast)) {
+          @case ('check') { <svg lucideCircleCheck [size]="17"></svg> }
+          @case ('alert') { <svg lucideCircleAlert [size]="17"></svg> }
+          @case ('mic') { <svg lucideMic [size]="17"></svg> }
+          @case ('mic-off') { <svg lucideMicOff [size]="17"></svg> }
+          @case ('headphones') { <svg lucideHeadphones [size]="17"></svg> }
+          @case ('sparkles') { <svg lucideSparkles [size]="17"></svg> }
+          @case ('music') { <svg lucideMusic [size]="17"></svg> }
+          @case ('sliders') { <svg lucideSlidersHorizontal [size]="17"></svg> }
+          @case ('languages') { <svg lucideLanguages [size]="17"></svg> }
+          @case ('queue') { <svg lucideListMusic [size]="17"></svg> }
+          @case ('playlist') { <svg lucideListPlus [size]="17"></svg> }
+          @case ('user-plus') { <svg lucideUserPlus [size]="17"></svg> }
+          @case ('user-minus') { <svg lucideUserMinus [size]="17"></svg> }
+          @case ('users') { <svg lucideUsers [size]="17"></svg> }
+          @case ('volume-x') { <svg lucideVolumeX [size]="17"></svg> }
+          @case ('trash') { <svg lucideTrash2 [size]="17"></svg> }
+          @case ('refresh') { <svg lucideRefreshCw [size]="17"></svg> }
+          @case ('disc') { <svg lucideDisc3 [size]="17"></svg> }
+          @default { <svg lucideInfo [size]="17"></svg> }
+        }
+      </span>
+    }
+
+    <!-- Copy Body -->
+    <div class="island-body">
+      @if (toast.eyebrow || toast.source === 'remote') {
+        <span class="eyebrow">
+          @if (toast.source === 'remote') {
+            <span class="remote-dot" aria-hidden="true"></span>
+          }
+          <span>{{ toast.eyebrow || 'Remote' }}</span>
+        </span>
+      }
+      <span class="message">{{ toast.message }}</span>
+      @if (toast.detail) {
+        <small class="detail">{{ toast.detail }}</small>
+      }
+    </div>
+
+    <!-- Inline Single Action (for compact / single-line islands like Undo / Queue) -->
+    @if (isInlineAction(toast)) {
+      @let action = toast.actions![0];
+      <button
+        type="button"
+        class="island-action-btn is-inline"
+        [class.is-primary]="action.variant === 'primary'"
+        [class.is-danger]="action.variant === 'danger'"
+        (click)="onActionClick(toast, action, $event)"
+      >
+        {{ action.label }}
+      </button>
+    }
+
+    <!-- Dismiss Button (always shown on non-compact islands; hover-revealed on compact pills) -->
+    <button
+      type="button"
+      class="island-close"
+      appTooltip="Dismiss"
+      aria-label="Dismiss notification"
+      (click)="toastService.dismiss(toast.id)"
+    >
+      <svg lucideX [size]="14"></svg>
+    </button>
+  </div>
+
+  <!-- Multi-Action Footer Row -->
+  @if (toast.actions?.length && !isInlineAction(toast)) {
+    <div class="island-actions">
+      @for (action of toast.actions!; track action.label) {
+        <button
+          type="button"
+          class="island-action-btn"
+          [class.is-primary]="action.variant === 'primary'"
+          [class.is-danger]="action.variant === 'danger'"
+          (click)="onActionClick(toast, action, $event)"
+        >
+          {{ action.label }}
+        </button>
+      }
+    </div>
+  }
+</ng-template>

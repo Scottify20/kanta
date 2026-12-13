@@ -124,7 +124,10 @@
   padding: 0;
   color: rgba(255, 255, 255, 0.76);
   cursor: pointer;
-  transition: background-color 160ms ease, color 160ms ease, transform 150ms ease;
+  transition:
+    background-color 160ms ease,
+    color 160ms ease,
+    transform 150ms ease;
 
   &:hover,
   &:focus-visible {
@@ -153,11 +156,7 @@
 }
 
 .dialog-shell {
-  @include glass.liquid-glass-panel(
-    rgba(38, 45, 58, 0.54),
-    1.55rem,
-    blur(36px) saturate(190%)
-  );
+  @include glass.liquid-glass-panel(rgba(38, 45, 58, 0.54), 1.55rem, blur(36px) saturate(190%));
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.34),
     inset 0 -1px 0 rgba(255, 255, 255, 0.08),
@@ -303,7 +302,10 @@
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
   color: rgba(255, 255, 255, 0.88);
   cursor: pointer;
-  transition: background-color 150ms ease, color 150ms ease, transform 140ms ease;
+  transition:
+    background-color 150ms ease,
+    color 150ms ease,
+    transform 140ms ease;
 
   &:hover,
   &:focus-visible {
@@ -337,7 +339,10 @@
   font-size: 0.84rem;
   font-weight: 600;
   cursor: pointer;
-  transition: background-color 160ms ease, color 160ms ease, box-shadow 160ms ease;
+  transition:
+    background-color 160ms ease,
+    color 160ms ease,
+    box-shadow 160ms ease;
 
   &:hover:not(:disabled),
   &:focus-visible:not(:disabled) {
@@ -552,7 +557,9 @@
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
     font: inherit;
     font-size: 0.92rem;
-    transition: background-color 150ms ease, box-shadow 150ms ease;
+    transition:
+      background-color 150ms ease,
+      box-shadow 150ms ease;
 
     &::placeholder {
       color: rgba(255, 255, 255, 0.48);
@@ -616,7 +623,10 @@
   font-size: 0.82rem;
   font-weight: 600;
   cursor: pointer;
-  transition: background-color 150ms ease, color 150ms ease, box-shadow 150ms ease;
+  transition:
+    background-color 150ms ease,
+    color 150ms ease,
+    box-shadow 150ms ease;
 
   &:hover,
   &:focus-visible {
@@ -678,7 +688,9 @@
   text-align: left;
   font: inherit;
   cursor: pointer;
-  transition: background-color 160ms ease, box-shadow 160ms ease;
+  transition:
+    background-color 160ms ease,
+    box-shadow 160ms ease;
 
   &.compact {
     padding: 0.96rem 1.08rem;
@@ -772,7 +784,9 @@
   text-align: left;
   font: inherit;
   cursor: pointer;
-  transition: background-color 160ms ease, box-shadow 160ms ease;
+  transition:
+    background-color 160ms ease,
+    box-shadow 160ms ease;
 
   strong {
     font-size: 0.86rem;
@@ -1037,7 +1051,9 @@
     inset 0 1px 0 rgba(255, 255, 255, 0.28),
     0 2px 8px rgba(0, 0, 0, 0.45);
   cursor: pointer;
-  transition: background-color 150ms ease, transform 140ms ease;
+  transition:
+    background-color 150ms ease,
+    transform 140ms ease;
 
   &:hover,
   &:focus-visible {
@@ -1071,7 +1087,9 @@
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
     font: inherit;
     font-size: 0.92rem;
-    transition: background-color 150ms ease, box-shadow 150ms ease;
+    transition:
+      background-color 150ms ease,
+      box-shadow 150ms ease;
 
     &::placeholder {
       color: rgba(255, 255, 255, 0.48);
@@ -1132,7 +1150,10 @@
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
-  transition: background-color 150ms ease, color 150ms ease, transform 140ms var(--ease-spring-soft);
+  transition:
+    background-color 150ms ease,
+    color 150ms ease,
+    transform 140ms var(--ease-spring-soft);
 
   &:hover,
   &:focus-visible {

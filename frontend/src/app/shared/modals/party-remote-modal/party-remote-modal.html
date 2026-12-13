@@ -189,10 +189,7 @@
               </div>
               <div class="idle-copy">
                 <strong>Let guests browse and queue songs from their phones</strong>
-                <p>
-                  Opens a guest-only local Wi-Fi gateway with a private session code. Your settings,
-                  files, and library tools remain locked to this computer.
-                </p>
+                <p>Opens a local Wi-Fi gateway with a private session code.</p>
               </div>
               <button
                 type="button"
@@ -343,7 +340,11 @@
                 {{
                   remote.queueLimit() === 0
                     ? 'Unlimited unplayed songs per phone'
-                    : 'Max ' + remote.queueLimit() + ' unplayed ' + (remote.queueLimit() === 1 ? 'song' : 'songs') + ' per phone'
+                    : 'Max ' +
+                      remote.queueLimit() +
+                      ' unplayed ' +
+                      (remote.queueLimit() === 1 ? 'song' : 'songs') +
+                      ' per phone'
                 }}
               </small>
             </div>
@@ -444,7 +445,8 @@
                 <div class="per-user-body">
                   @if (allKnownSingers().length === 0) {
                     <p class="empty-hint">
-                      Add household profiles or let a guest join first to grant per-singer permissions.
+                      Add household profiles or let a guest join first to grant per-singer
+                      permissions.
                     </p>
                   } @else {
                     <div class="user-picker-row">
@@ -455,7 +457,11 @@
                         (valueChange)="onSelectOverrideUser($event)"
                       />
                       @if (activeUserOverride()) {
-                        <button type="button" class="pill-btn is-compact" (click)="clearUserOverride()">
+                        <button
+                          type="button"
+                          class="pill-btn is-compact"
+                          (click)="clearUserOverride()"
+                        >
                           Reset
                         </button>
                       }
@@ -494,7 +500,9 @@
                               type="checkbox"
                               role="switch"
                               [checked]="userEffectiveValue(item.key)"
-                              (change)="onUserTogglePermission(item.key, $any($event.target).checked)"
+                              (change)="
+                                onUserTogglePermission(item.key, $any($event.target).checked)
+                              "
                             />
                           </label>
                         }

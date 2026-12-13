@@ -52,12 +52,7 @@
         </button>
       }
 
-      <nav
-        #navContainer
-        class="settings-nav"
-        role="tablist"
-        aria-label="Settings categories"
-      >
+      <nav #navContainer class="settings-nav" role="tablist" aria-label="Settings categories">
         <span
           class="nav-indicator"
           [class.is-ready]="indicator().ready"
@@ -81,15 +76,33 @@
           >
             <span class="nav-icon" aria-hidden="true">
               @switch (tab.id) {
-                @case ('audio') { <svg lucideVolume2 [size]="16"></svg> }
-                @case ('singers') { <svg lucideUsers [size]="16"></svg> }
-                @case ('lyrics') { <svg lucideMusic [size]="16"></svg> }
-                @case ('notifications') { <svg lucideBell [size]="16"></svg> }
-                @case ('shortcuts') { <svg lucideKeyboard [size]="16"></svg> }
-                @case ('processing') { <svg lucideCpu [size]="16"></svg> }
-                @case ('library') { <svg lucideDatabase [size]="16"></svg> }
-                @case ('system') { <svg lucideShield [size]="16"></svg> }
-                @case ('about') { <svg lucideInfo [size]="16"></svg> }
+                @case ('audio') {
+                  <svg lucideVolume2 [size]="16"></svg>
+                }
+                @case ('singers') {
+                  <svg lucideUsers [size]="16"></svg>
+                }
+                @case ('lyrics') {
+                  <svg lucideMusic [size]="16"></svg>
+                }
+                @case ('notifications') {
+                  <svg lucideBell [size]="16"></svg>
+                }
+                @case ('shortcuts') {
+                  <svg lucideKeyboard [size]="16"></svg>
+                }
+                @case ('processing') {
+                  <svg lucideCpu [size]="16"></svg>
+                }
+                @case ('library') {
+                  <svg lucideDatabase [size]="16"></svg>
+                }
+                @case ('system') {
+                  <svg lucideShield [size]="16"></svg>
+                }
+                @case ('about') {
+                  <svg lucideInfo [size]="16"></svg>
+                }
               }
             </span>
             <span class="nav-label">{{ tab.label }}</span>
@@ -342,7 +355,9 @@
                     text="Automatically balances MIDI playback loudness toward the -18 LUFS ReplayGain target and remembers each song's level."
                   />
                 </span>
-                <small class="row-hint">Smoothly levels quiet or loud MIDIs without clipping.</small>
+                <small class="row-hint"
+                  >Smoothly levels quiet or loud MIDIs without clipping.</small
+                >
               </div>
               <input
                 id="settings-midi-auto-level"
@@ -357,7 +372,9 @@
             <div class="list-row">
               <div class="row-label">
                 <span>Synth reverb</span>
-                <app-info-tip text="Scales SoundFont room reverb send across all live MIDI channels." />
+                <app-info-tip
+                  text="Scales SoundFont room reverb send across all live MIDI channels."
+                />
               </div>
               <div class="slider-control">
                 <input
@@ -496,7 +513,9 @@
                     <div class="list-row is-sub">
                       <div class="row-label">
                         <span>Long intro threshold</span>
-                        <app-info-tip text="Starts music during the announcement when the first vocal enters after this time." />
+                        <app-info-tip
+                          text="Starts music during the announcement when the first vocal enters after this time."
+                        />
                       </div>
                       <div class="slider-control">
                         <input
@@ -509,7 +528,9 @@
                           [value]="playbackSettings.announcementIntroThresholdSec()"
                           (input)="setIntroThreshold($event)"
                         />
-                        <output class="value-chip">{{ playbackSettings.announcementIntroThresholdSec() }}s</output>
+                        <output class="value-chip"
+                          >{{ playbackSettings.announcementIntroThresholdSec() }}s</output
+                        >
                       </div>
                     </div>
                   </div>
@@ -524,7 +545,9 @@
                     type="checkbox"
                     role="switch"
                     [checked]="playbackSettings.announcementShowSingers()"
-                    (change)="playbackSettings.setAnnouncementShowSingers($any($event.target).checked)"
+                    (change)="
+                      playbackSettings.setAnnouncementShowSingers($any($event.target).checked)
+                    "
                   />
                 </label>
               </div>
@@ -616,7 +639,7 @@
           </app-settings-section>
 
           <app-settings-section
-            [title]="'Household Singers & Party'"
+            [title]="'Singers & Party'"
             tip="Saved singers are stored on your Kanta backend and shared across sessions and devices."
           >
             <svg section-icon lucideUsers [size]="19"></svg>
@@ -697,7 +720,10 @@
                     text="Disables live backdrop blur across panels, menus, and toolbars and raises surface opacity so text stays crisp on integrated or lower-end GPUs."
                   />
                 </span>
-                <small class="row-hint">Replaces live glass blur with clean opaque-tinted surfaces for smoother performance.</small>
+                <small class="row-hint"
+                  >Replaces live glass blur with clean opaque-tinted surfaces for smoother
+                  performance.</small
+                >
               </div>
               <input
                 id="settings-reduced-glass"
@@ -788,7 +814,9 @@
             <div class="list-row">
               <div class="row-label-stack">
                 <span class="row-label">
-                  <label for="settings-auto-enrich-meta">Auto-fetch missing covers &amp; tags</label>
+                  <label for="settings-auto-enrich-meta"
+                    >Auto-fetch missing covers &amp; tags</label
+                  >
                   <app-info-tip
                     text="Silently looks up missing album artwork and tags when a song is queued or played, updating Now Playing details, lyrics colors, and catalog entries without interrupting audio."
                   />
@@ -849,7 +877,9 @@
                 type="checkbox"
                 role="switch"
                 [checked]="lyricsDisplay.googleTransliterationEnabled()"
-                (change)="lyricsDisplay.setGoogleTransliterationEnabled($any($event.target).checked)"
+                (change)="
+                  lyricsDisplay.setGoogleTransliterationEnabled($any($event.target).checked)
+                "
               />
             </div>
 
@@ -858,7 +888,9 @@
                 <div class="row-label">
                   <svg lucideKeyRound [size]="14" class="inline-icon" aria-hidden="true"></svg>
                   <span>Google Translate API key</span>
-                  <app-info-tip text="Optional. Prevents rate limits when transliterating many songs." />
+                  <app-info-tip
+                    text="Optional. Prevents rate limits when transliterating many songs."
+                  />
                 </div>
                 <span class="status-chip" [class.is-ok]="googleTranslateConfigured()">
                   {{ googleTranslateConfigured() ? 'Saved' : 'Optional' }}
@@ -872,7 +904,9 @@
                     autocomplete="off"
                     spellcheck="false"
                     aria-label="Google Translate API key"
-                    [placeholder]="googleTranslateConfigured() ? 'Enter new key to replace…' : 'Paste API key…'"
+                    [placeholder]="
+                      googleTranslateConfigured() ? 'Enter new key to replace…' : 'Paste API key…'
+                    "
                     [ngModel]="googleTranslateKeyDraft()"
                     (ngModelChange)="googleTranslateKeyDraft.set($event)"
                     (keyup.enter)="saveGoogleTranslateKey()"
@@ -880,7 +914,9 @@
                   <button
                     type="button"
                     class="reveal-btn"
-                    [attr.aria-label]="googleTranslateKeyVisible() ? 'Hide API key' : 'Show API key'"
+                    [attr.aria-label]="
+                      googleTranslateKeyVisible() ? 'Hide API key' : 'Show API key'
+                    "
                     (click)="googleTranslateKeyVisible.set(!googleTranslateKeyVisible())"
                   >
                     @if (googleTranslateKeyVisible()) {
@@ -984,7 +1020,9 @@
             <div class="list-row">
               <div class="row-label">
                 <span>Accent count</span>
-                <app-info-tip text="Number of distinct colors extracted for lyrics and ambient backdrop glow." />
+                <app-info-tip
+                  text="Number of distinct colors extracted for lyrics and ambient backdrop glow."
+                />
               </div>
               <div class="row-controls">
                 @if (lyricsColors.hasAlbumAccents()) {
@@ -1043,7 +1081,9 @@
             <div class="list-row" [class.is-disabled]="!toast.enabled()">
               <div class="row-label-stack">
                 <span class="row-label"><span>Display duration</span></span>
-                <small class="row-hint">Applies to standard notifications and shortcut toggle pills.</small>
+                <small class="row-hint"
+                  >Applies to standard notifications and shortcut toggle pills.</small
+                >
               </div>
               <div class="segmented" role="radiogroup" aria-label="Toast display duration">
                 @for (opt of toastDurationOptions; track opt.value) {
@@ -1081,7 +1121,9 @@
             <div class="list-row" [class.is-disabled]="!toast.enabled()">
               <div class="row-label-stack">
                 <span class="row-label"><span>Preview toast</span></span>
-                <small class="row-hint">Send a sample pill to test current position and timing.</small>
+                <small class="row-hint"
+                  >Send a sample pill to test current position and timing.</small
+                >
               </div>
               <button
                 type="button"
@@ -1105,9 +1147,7 @@
             <label class="list-row is-clickable" [class.is-disabled]="!toast.enabled()">
               <div class="row-label-stack">
                 <span class="row-label"><span>Playback &amp; audio controls</span></span>
-                <small class="row-hint">
-                  Key shift, tempo, guide vocals/melody, mic mute/monitor, Voice FX, Auto-Key, lyrics sync, and shortcut pills.
-                </small>
+                <small class="row-hint"> Feedback auto-mute</small>
               </div>
               <input
                 class="switch"
@@ -1123,7 +1163,8 @@
               <div class="row-label-stack">
                 <span class="row-label"><span>Queue, catalog &amp; playlists</span></span>
                 <small class="row-hint">
-                  Songs queued/removed on host, separation finishes, imports, metadata/lyrics saves, playlists, and library tools.
+                  Songs queued/removed on host, separation finishes, imports, metadata/lyrics saves,
+                  playlists, and library tools.
                 </small>
               </div>
               <input
@@ -1140,7 +1181,8 @@
               <div class="row-label-stack">
                 <span class="row-label"><span>Singers &amp; party session</span></span>
                 <small class="row-hint">
-                  Household singer profile updates, guest joins/removals on host, and Party Remote QR status changes.
+                  Household singer profile updates, guest joins/removals on host, and Party Remote
+                  QR status changes.
                 </small>
               </div>
               <input
@@ -1204,7 +1246,10 @@
                 <label class="list-row is-sub is-clickable">
                   <div class="row-label-stack">
                     <span class="row-label"><span>Playback &amp; stage controls</span></span>
-                    <small class="row-hint">Play/pause, skip, restart/previous, seek, key, tempo, and guide vocal/melody.</small>
+                    <small class="row-hint"
+                      >Play/pause, skip, restart/previous, seek, key, tempo, and guide
+                      vocal/melody.</small
+                    >
                   </div>
                   <input
                     class="switch"
@@ -1219,7 +1264,9 @@
                 <label class="list-row is-sub is-clickable">
                   <div class="row-label-stack">
                     <span class="row-label"><span>Queue &amp; singer assignments</span></span>
-                    <small class="row-hint">Songs added, removed, reordered, or reassigned from phones.</small>
+                    <small class="row-hint"
+                      >Songs added, removed, reordered, or reassigned from phones.</small
+                    >
                   </div>
                   <input
                     class="switch"
@@ -1234,7 +1281,9 @@
                 <label class="list-row is-sub is-clickable">
                   <div class="row-label-stack">
                     <span class="row-label"><span>Audio mix, mic &amp; Voice FX</span></span>
-                    <small class="row-hint">Stem balances, mic mute/monitor, Voice FX presets, and vocal timbre.</small>
+                    <small class="row-hint"
+                      >Stem balances, mic mute/monitor, Voice FX presets, and vocal timbre.</small
+                    >
                   </div>
                   <input
                     class="switch"
@@ -1249,7 +1298,10 @@
                 <label class="list-row is-sub is-clickable">
                   <div class="row-label-stack">
                     <span class="row-label"><span>Guests, profiles &amp; host admin</span></span>
-                    <small class="row-hint">Guest joins, profile/range/metadata edits, lyrics display, round-robin, Auto-Key, and Host PIN unlocks.</small>
+                    <small class="row-hint"
+                      >Guest joins, profile/range/metadata edits, lyrics display, round-robin,
+                      Auto-Key, and Host PIN unlocks.</small
+                    >
                   </div>
                   <input
                     class="switch"
@@ -1333,7 +1385,8 @@
                   />
                 </span>
                 <small class="row-hint">
-                  Isolates lead vocals transiently for Basic mode &amp; retroactive analysis; Karaoke &amp; Full modes already save Lead Vocals.
+                  Isolates lead vocals transiently for Basic mode &amp; retroactive analysis;
+                  Karaoke &amp; Full modes already save Lead Vocals.
                 </small>
               </div>
               <input
@@ -1353,7 +1406,9 @@
             <div class="list-row is-stacked">
               <div class="row-label">
                 <span>Max output quality</span>
-                <app-info-tip text="Sets the quality ceiling for newly separated stems and original copies. Lossless sources encode up to this format; lower-bitrate lossy sources automatically fall back to match their source quality without upscaling. MIDI/KAR tracks remain native (~40 KB)." />
+                <app-info-tip
+                  text="Sets the quality ceiling for newly separated stems and original copies. Lossless sources encode up to this format; lower-bitrate lossy sources automatically fall back to match their source quality without upscaling. MIDI/KAR tracks remain native (~40 KB)."
+                />
               </div>
               <app-settings-option-group
                 label="Maximum output audio quality"
@@ -1363,7 +1418,8 @@
                 (selectedChange)="setOutputQuality($event)"
               />
               <small class="row-hint">
-                Acts as a maximum ceiling: lower-bitrate lossy sources automatically fall back to matching source quality and are never upscaled.
+                Acts as a maximum ceiling: lower-bitrate lossy sources automatically fall back to
+                matching source quality and are never upscaled.
               </small>
             </div>
 
@@ -1375,7 +1431,9 @@
                     text="Saves an unseparated master copy alongside stems for lossless bypass playback when guide vocals are at 100% with no key or tempo shift."
                   />
                 </span>
-                <small class="row-hint">Enables instant master bypass at 100% vocals &amp; original key.</small>
+                <small class="row-hint"
+                  >Enables instant master bypass at 100% vocals &amp; original key.</small
+                >
               </div>
               <input
                 id="proc-keep-original"
@@ -1420,7 +1478,13 @@
                 </div>
                 @if (selectedVocalModelInfo(); as info) {
                   <span class="status-chip" [class.is-ok]="info.installed">
-                    {{ info.id === 'auto' ? 'Active: ' + info.resolved_model : (info.installed ? 'Installed' : 'Downloads on first run') }}
+                    {{
+                      info.id === 'auto'
+                        ? 'Active: ' + info.resolved_model
+                        : info.installed
+                          ? 'Installed'
+                          : 'Downloads on first run'
+                    }}
                   </span>
                 }
               </div>
@@ -1443,7 +1507,9 @@
             <div class="list-row is-stacked">
               <div class="row-label">
                 <span>Models folder</span>
-                <app-info-tip text="Directory where AI separation checkpoints (.ckpt / .onnx) and SoundFont banks (soundfonts/) are stored." />
+                <app-info-tip
+                  text="Directory where AI separation checkpoints (.ckpt / .onnx) and SoundFont banks (soundfonts/) are stored."
+                />
               </div>
               <div class="inline-form">
                 <input
@@ -1497,7 +1563,7 @@
           </app-settings-section>
 
           <app-settings-section
-            [title]="'Storage & Folders'"
+            [title]="'Studio Songs Storage and Folders'"
             tip="Select which folder newly separated studio songs are saved to by default, or attach additional drives."
           >
             <svg section-icon lucideHardDrive [size]="19"></svg>
@@ -1519,7 +1585,7 @@
           </app-settings-section>
 
           <app-settings-section
-            [title]="'Standalone MIDI Library'"
+            [title]="'MIDI Songs Folders'"
             [flush]="true"
             tip="Unmatched .mid/.kar imports are kept here so your studio audio folders stay clean. When matching studio audio is added, Kanta automatically aligns and promotes them."
           >
@@ -1559,7 +1625,11 @@
                   <svg lucideFolderOpen [size]="15" aria-hidden="true"></svg>
                   <span>Browse</span>
                 </button>
-                @if (defaultMidiLibraryDir() && midiLibraryDir() && midiLibraryDir() !== defaultMidiLibraryDir()) {
+                @if (
+                  defaultMidiLibraryDir() &&
+                  midiLibraryDir() &&
+                  midiLibraryDir() !== defaultMidiLibraryDir()
+                ) {
                   <button
                     class="pill-btn"
                     type="button"
@@ -1572,7 +1642,8 @@
                 }
               </div>
               <small class="row-hint">
-                Matched .mid/.kar files attach directly to their studio audio folder; unmatched songs stay here until matching studio audio is separated.
+                Matched .mid/.kar files attach directly to their studio audio folder; unmatched
+                songs stay here until matching studio audio is separated.
               </small>
             </div>
 
@@ -1585,7 +1656,8 @@
                   />
                 </span>
                 <small class="row-hint">
-                  Aligns melody &amp; lyrics, migrates playlists, and cleans up promoted standalone entries.
+                  Aligns melody &amp; lyrics, migrates playlists, and cleans up promoted standalone
+                  entries.
                 </small>
               </div>
               <button
@@ -1660,7 +1732,11 @@
                   />
                 </span>
                 <small class="row-hint">
-                  {{ searchHistory.hasHistory() ? 'Local ranking heuristics are active on this device.' : 'No local search ranking history stored.' }}
+                  {{
+                    searchHistory.hasHistory()
+                      ? 'Local ranking heuristics are active on this device.'
+                      : 'No local search ranking history stored.'
+                  }}
                 </small>
               </div>
               <button

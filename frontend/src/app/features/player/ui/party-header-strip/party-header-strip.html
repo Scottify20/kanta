@@ -510,7 +510,8 @@
     />
 
     <app-party-remove-singer
-      (confirmed)="confirmRemoveSinger($event)"
+      (confirmed)="confirmRemoveSinger($event, true)"
+      (cancelled)="reopenRosterPopup()"
     />
 
     <ng-template #calibrationModalTemplate>

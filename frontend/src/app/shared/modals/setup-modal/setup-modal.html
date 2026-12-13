@@ -50,7 +50,11 @@
       >
         <div #scrollHost class="dialog-scroll" (scroll)="onScroll($event)">
           <!-- Sticky Progressive-Blur Header -->
-          <header class="dialog-header" [class.is-stuck]="headerStuck()" [class.is-welcome]="step() === 'welcome'">
+          <header
+            class="dialog-header"
+            [class.is-stuck]="headerStuck()"
+            [class.is-welcome]="step() === 'welcome'"
+          >
             <div class="header-top">
               <div class="header-copy">
                 @if (step() === 'welcome') {
@@ -65,23 +69,36 @@
                     <div class="welcome-title-wrap">
                       <h2 id="setup-title" class="is-welcome-title">Set up Kanta</h2>
                       <p class="header-sub">
-                        Choose your folders, local AI separation tools, and an optional singer profile.
+                        Choose your folders, local AI separation tools, and an optional singer
+                        profile.
                       </p>
                     </div>
                   </div>
                 } @else {
                   <h2 id="setup-title">
                     @switch (step()) {
-                      @case ('folder') { Choose your library folders }
-                      @case ('models') { Configure audio &amp; AI tools }
-                      @case ('profile') { Set up your singer profile }
+                      @case ('folder') {
+                        Choose your library folders
+                      }
+                      @case ('models') {
+                        Configure audio &amp; AI tools
+                      }
+                      @case ('profile') {
+                        Set up your singer profile
+                      }
                     }
                   </h2>
                   <p class="header-sub">
                     @switch (step()) {
-                      @case ('folder') { Pick where separated songs and standalone MIDI tracks are stored. }
-                      @case ('models') { Downloaded once and kept locally for offline karaoke separation. }
-                      @case ('profile') { Optional — lets Kanta auto-match song keys to your voice. }
+                      @case ('folder') {
+                        Pick where separated songs and standalone MIDI tracks are stored.
+                      }
+                      @case ('models') {
+                        Downloaded once and kept locally for offline karaoke separation.
+                      }
+                      @case ('profile') {
+                        Optional — lets Kanta auto-match song keys to your voice.
+                      }
                     }
                   </p>
                 }
@@ -166,7 +183,10 @@
                     </span>
                     <div class="checklist-copy">
                       <strong>Library folders</strong>
-                      <small>Pick where separated stems and standalone MIDI/KAR tracks are stored.</small>
+                      <small
+                        >Pick where separated stems and standalone MIDI/KAR tracks are
+                        stored.</small
+                      >
                     </div>
                     <span class="checklist-step">Step 1</span>
                   </li>
@@ -188,7 +208,9 @@
                     </span>
                     <div class="checklist-copy">
                       <strong>Singer profile <em class="optional-tag">Optional</em></strong>
-                      <small>Save your vocal range so Kanta can automatically match song keys.</small>
+                      <small
+                        >Save your vocal range so Kanta can automatically match song keys.</small
+                      >
                     </div>
                     <span class="checklist-step">Step 3</span>
                   </li>
@@ -238,7 +260,10 @@
                     </span>
                     <div class="folder-copy">
                       <strong>Standalone MIDI folder</strong>
-                      <small>Keeps unmatched .mid and .kar karaoke files separate from your studio library.</small>
+                      <small
+                        >Keeps unmatched .mid and .kar karaoke files separate from your studio
+                        library.</small
+                      >
                     </div>
                   </div>
                   <div class="input-row">
@@ -259,7 +284,9 @@
                   </div>
                 </div>
 
-                <p class="step-note">You can add extra drives or change either folder anytime in Settings.</p>
+                <p class="step-note">
+                  You can add extra drives or change either folder anytime in Settings.
+                </p>
               </div>
             }
 
@@ -355,9 +382,15 @@
                 <div class="group">
                   <div class="group-head">
                     <span class="group-label">Max output quality</span>
-                    <small class="group-hint">Lower-bitrate sources stay capped to source quality</small>
+                    <small class="group-hint"
+                      >Lower-bitrate sources stay capped to source quality</small
+                    >
                   </div>
-                  <div class="quality-row four-col" role="radiogroup" aria-label="Maximum output quality">
+                  <div
+                    class="quality-row four-col"
+                    role="radiogroup"
+                    aria-label="Maximum output quality"
+                  >
                     @for (opt of formatOptions; track opt.id) {
                       <button
                         type="button"
@@ -367,10 +400,14 @@
                         [attr.aria-checked]="outputQuality() === opt.id"
                         (click)="outputQuality.set(opt.id)"
                       >
+                        <span>
+                          <strong>{{ opt.label }}</strong>
+                          <app-info-tip [text]="opt.tip"></app-info-tip>
+                        </span>
+
                         @if (opt.recommended) {
                           <em class="rec-tag">Recommended</em>
                         }
-                        <strong>{{ opt.label }}</strong>
                         <small>{{ opt.detail }}</small>
                       </button>
                     }
@@ -405,7 +442,13 @@
                       <span>ffmpeg audio engine</span>
                     </span>
                     <small [class.is-ready]="status.ffmpeg">
-                      {{ status.ffmpeg ? 'Ready' : status.ffmpeg_downloadable ? '~100 MB' : 'Install manually' }}
+                      {{
+                        status.ffmpeg
+                          ? 'Ready'
+                          : status.ffmpeg_downloadable
+                            ? '~100 MB'
+                            : 'Install manually'
+                      }}
                     </small>
                   </div>
                 </div>
@@ -533,7 +576,9 @@
           <footer class="dialog-footer" [class.is-stuck]="footerStuck()">
             @switch (step()) {
               @case ('welcome') {
-                <button class="btn-secondary" type="button" (click)="setup.dismiss()">Skip for now</button>
+                <button class="btn-secondary" type="button" (click)="setup.dismiss()">
+                  Skip for now
+                </button>
                 <button class="btn-primary" type="button" (click)="startFromWelcome()">
                   <span>Get started</span>
                   <svg lucideChevronRight [size]="16" aria-hidden="true"></svg>
@@ -561,7 +606,9 @@
                 </button>
 
                 <div class="footer-right">
-                  <button class="btn-secondary" type="button" (click)="setup.dismiss()">Later</button>
+                  <button class="btn-secondary" type="button" (click)="setup.dismiss()">
+                    Later
+                  </button>
                   <button
                     class="btn-primary"
                     type="button"

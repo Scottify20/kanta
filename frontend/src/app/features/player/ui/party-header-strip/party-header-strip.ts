@@ -237,6 +237,7 @@ export class PartyHeaderStrip {
   private landedTimer: ReturnType<typeof setTimeout> | null = null;
   private clearEditTimer: ReturnType<typeof setTimeout> | null = null;
   private exitingPillTimer: ReturnType<typeof setTimeout> | null = null;
+  private reopenRosterTimer: ReturnType<typeof setTimeout> | null = null;
   private exitingAvatarTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   private morphFrame1: number | null = null;
@@ -531,6 +532,7 @@ export class PartyHeaderStrip {
       if (this.landedTimer) clearTimeout(this.landedTimer);
       if (this.clearEditTimer) clearTimeout(this.clearEditTimer);
       if (this.exitingPillTimer) clearTimeout(this.exitingPillTimer);
+      if (this.reopenRosterTimer) clearTimeout(this.reopenRosterTimer);
       if (this.mgmtLeaveTimer) clearTimeout(this.mgmtLeaveTimer);
       if (this.mgmtReadyFrame !== null) cancelAnimationFrame(this.mgmtReadyFrame);
       for (const timer of this.exitingAvatarTimers.values()) clearTimeout(timer);
@@ -1250,16 +1252,33 @@ export class PartyHeaderStrip {
   promptRemoveSinger(singer: UserProfile, event: MouseEvent): void {
     event.preventDefault();
     event.stopPropagation();
+    const songs = this.singerAssignedSongs(singer.id);
+    if (songs.length === 0) {
+      this.rosterListEl()
+        ?.nativeElement.closest<HTMLElement>('.popup-content')
+        ?.focus({ preventScroll: true });
+      this.hoverGroups.disarm('party-header');
+      this.confirmRemoveSinger({ singerId: singer.id, action: 'keep-songs' }, false);
+      return;
+    }
     const anchor =
       this.rosterMoreButton()?.nativeElement ?? this.currentSingerButton()?.nativeElement ?? null;
     this.popups.close('player', 'party-roster-more');
-    const songs = this.singerAssignedSongs(singer.id);
-    if (songs.length === 0) {
-      this.confirmRemoveSinger({ singerId: singer.id, action: 'keep-songs' });
-      return;
-    }
     setTimeout(() => {
       this.removeSingerComponent()?.open(singer, songs, event, anchor);
+    }, 0);
+  }
+
+  reopenRosterPopup(): void {
+    if (this.reopenRosterTimer) {
+      clearTimeout(this.reopenRosterTimer);
+      this.reopenRosterTimer = null;
+    }
+    this.reopenRosterTimer = setTimeout(() => {
+      this.reopenRosterTimer = null;
+      if (this.active() && this.party.roster().length > 0) {
+        this.popups.open('player', 'party-roster-more');
+      }
     }, 0);
   }
 
@@ -1292,13 +1311,24 @@ export class PartyHeaderStrip {
     return allItems.filter((track) => taskIds.has(track.task_id));
   }
 
-  confirmRemoveSinger({ singerId, action }: RemoveSingerConfirmation): void {
+  confirmRemoveSinger(
+    { singerId, action }: RemoveSingerConfirmation,
+    reopenRoster = false,
+  ): void {
     const singer = this.party.roster().find((s) => s.id === singerId) ?? null;
     const songs = this.singerAssignedSongs(singerId);
     const removed = this.party.removeSinger(singerId, true);
     if (!removed) {
       this.toast.error('Could not remove singer.');
       return;
+    }
+
+    if (this.party.roster().length === 0) {
+      this.popups.close('player', 'party-roster-more');
+    } else if (reopenRoster) {
+      this.reopenRosterPopup();
+    } else {
+      requestAnimationFrame(() => this.rosterMoreMenu()?.reposition());
     }
 
     const avatar = singer ? this.toToastAvatar(singer, 'removed') : undefined;

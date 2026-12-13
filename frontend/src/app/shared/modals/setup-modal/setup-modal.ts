@@ -62,6 +62,7 @@ import { ToastService } from '../../../core/shell/toast.service';
 import { ColorPicker } from '../../ui/color-picker/color-picker';
 import { Dropdown, DropdownOption } from '../../ui/dropdown/dropdown';
 import { InfoTip } from '../../ui/info-tip/info-tip';
+import { SettingsOption } from '../../../features/settings/ui/settings-option-group/settings-option-group';
 
 type SetupStep = 'welcome' | 'folder' | 'models' | 'profile';
 
@@ -93,6 +94,35 @@ const VOICE_OPTIONS: readonly DropdownOption<ProfileVoiceType>[] = [
   })),
 ];
 
+const qualityOptions: SettingsOption[] = [
+  {
+    value: 'opus_high',
+    label: 'Up to Opus 192k',
+    recommended: true,
+    badge: 'Recommended',
+    description: 'Transparent max · ~40% smaller',
+    tip: 'Max 192 kbps VBR Opus. Lossless and high-bitrate sources encode at 192k; lower-bitrate lossy sources cap to their source bitrate automatically.',
+  },
+  {
+    value: 'opus_compact',
+    label: 'Up to Opus 128k',
+    description: 'Compact max · Space saver',
+    tip: 'Max 128 kbps VBR Opus. Lower-bitrate sources stay capped to their original quality without upscaling.',
+  },
+  {
+    value: 'standard',
+    label: 'Up to MP3 320k',
+    description: 'Universal max · Source-capped',
+    tip: 'Max 320 kbps MP3. Lossless sources encode at 320k; lower-bitrate lossy sources automatically fall back to a matching MP3 bitrate.',
+  },
+  {
+    value: 'high',
+    label: 'Up to FLAC',
+    description: 'Lossless max · Lossy falls back',
+    tip: 'Saves lossless sources as 16-bit / 44.1 kHz FLAC with zero generation loss. Lossy sources (MP3, AAC, Opus, OGG) automatically fall back to matching MP3/Opus instead of inflating into FLAC.',
+  },
+];
+
 interface SetupModeOption {
   id: OutputMode;
   label: string;
@@ -104,6 +134,7 @@ interface SetupFormatOption {
   id: OutputQuality;
   label: string;
   detail: string;
+  tip: string;
   recommended: boolean;
 }
 
@@ -250,17 +281,41 @@ export class SetupModal implements OnDestroy {
   ];
 
   readonly formatOptions: readonly SetupFormatOption[] = [
-    { id: 'opus_high', label: 'Up to Opus 192k', detail: 'Transparent max', recommended: true },
-    { id: 'opus_compact', label: 'Up to Opus 128k', detail: 'Compact max', recommended: false },
-    { id: 'standard', label: 'Up to MP3 320k', detail: 'Universal max', recommended: false },
-    { id: 'high', label: 'Up to FLAC', detail: 'Lossless max', recommended: false },
+    {
+      id: 'opus_high',
+      label: 'Up to Opus 192k',
+      detail: 'Transparent max · ~40% smaller',
+      tip: 'Max 192 kbps VBR Opus. Lossless and high-bitrate sources encode at 192k; lower-bitrate lossy sources cap to their source bitrate automatically.',
+      recommended: true,
+    },
+    {
+      id: 'opus_compact',
+      label: 'Up to Opus 128k',
+      detail: 'Compact max · Space saver',
+      tip: 'Max 320 kbps MP3. Lossless sources encode at 320k; lower-bitrate lossy sources automatically fall back to a matching MP3 bitrate.',
+      recommended: false,
+    },
+    {
+      id: 'standard',
+      label: 'Up to MP3 320k',
+      detail: 'Universal max · Source-capped',
+      tip: 'Max 128 kbps VBR Opus. Lower-bitrate sources stay capped to their original quality without upscaling.',
+      recommended: false,
+    },
+    {
+      id: 'high',
+      label: 'Up to FLAC',
+      detail: 'Lossless max · Lossy falls back',
+      tip: 'Saves lossless sources as 16-bit / 44.1 kHz FLAC with zero generation loss. Lossy sources (MP3, AAC, Opus, OGG) automatically fall back to matching MP3/Opus instead of inflating into FLAC.',
+      recommended: false,
+    },
   ];
 
   readonly availableDevices = computed<InferenceDevice[]>(() => {
     const caps = this.setup.status()?.device_capabilities;
     if (!caps) return [];
-    return DEVICE_ORDER.map((id) => caps[id]).filter(
-      (dev): dev is InferenceDevice => Boolean(dev && dev.available),
+    return DEVICE_ORDER.map((id) => caps[id]).filter((dev): dev is InferenceDevice =>
+      Boolean(dev && dev.available),
     );
   });
 
@@ -272,7 +327,8 @@ export class SetupModal implements OnDestroy {
   readonly deviceSummary = computed(() => {
     const info = this.activeDeviceInfo();
     if (info?.name) {
-      const vram = info.vram_mb && info.vram_mb > 0 ? ` · ${(info.vram_mb / 1024).toFixed(1)} GB` : '';
+      const vram =
+        info.vram_mb && info.vram_mb > 0 ? ` · ${(info.vram_mb / 1024).toFixed(1)} GB` : '';
       return `${info.name}${vram}`;
     }
     const dev = this.inferenceDevice();
@@ -359,10 +415,12 @@ export class SetupModal implements OnDestroy {
         const initialQuality: SeparationQuality =
           !status.output_configured && devRecQuality
             ? devRecQuality
-            : (status.separation_quality || 'balanced');
+            : status.separation_quality || 'balanced';
         this.separationQuality.set(initialQuality);
 
-        this.chosenStep.set(status.output_configured && !this.setup.stayOpen() ? 'models' : 'welcome');
+        this.chosenStep.set(
+          status.output_configured && !this.setup.stayOpen() ? 'models' : 'welcome',
+        );
 
         if (initialQuality !== status.separation_quality) {
           void this.setup.refresh({

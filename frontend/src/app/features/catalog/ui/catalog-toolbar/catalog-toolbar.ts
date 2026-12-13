@@ -30,7 +30,7 @@ import {
   LucideX,
 } from '@lucide/angular';
 
-import { PopupPanel } from '../../../../shared/ui/popup-panel/popup-panel';
+import { PopupHoverGroupService, PopupPanel } from '../../../../shared/ui/popup-panel/popup-panel';
 import { Tooltip } from '../../../../shared/directives/tooltip.directive';
 import {
   CatalogTab,
@@ -72,6 +72,7 @@ export type SourceFilter = 'all' | 'audio' | 'midi' | 'hybrid' | 'melody';
 export class CatalogToolbar implements AfterViewInit {
   readonly party = inject(PartySessionService, { optional: true });
   private readonly layoutService = inject(LayoutService);
+  private readonly hoverGroups = inject(PopupHoverGroupService);
   private readonly ngZone = inject(NgZone);
   private readonly destroyRef = inject(DestroyRef);
 
@@ -167,6 +168,17 @@ export class CatalogToolbar implements AfterViewInit {
   });
 
   constructor() {
+    effect((onCleanup) => {
+      const el = this.controlsEl()?.nativeElement;
+      if (!el) return;
+      onCleanup(this.hoverGroups.registerContainer('catalog-toolbar', el));
+    });
+
+    effect(() => {
+      this.tab();
+      untracked(() => this.hoverGroups.disarm('catalog-toolbar'));
+    });
+
     effect(() => {
       this.tab();
       this.sort();
@@ -182,6 +194,7 @@ export class CatalogToolbar implements AfterViewInit {
     });
 
     this.destroyRef.onDestroy(() => {
+      this.hoverGroups.disarm('catalog-toolbar');
       this.resizeObserver?.disconnect();
       if (this.measureFrame !== null) cancelAnimationFrame(this.measureFrame);
       if (this.readyFrame !== null) cancelAnimationFrame(this.readyFrame);
@@ -328,6 +341,7 @@ export class CatalogToolbar implements AfterViewInit {
 
   clearSinger(event: MouseEvent): void {
     event.stopPropagation();
+    this.hoverGroups.disarm('catalog-toolbar');
     this.party?.clearSingerforFitSortingId();
   }
 
@@ -337,6 +351,7 @@ export class CatalogToolbar implements AfterViewInit {
 
   clearFilter(event: MouseEvent): void {
     event.stopPropagation();
+    this.hoverGroups.disarm('catalog-toolbar');
     this.lyricsFilter.set('all');
   }
 
@@ -346,6 +361,7 @@ export class CatalogToolbar implements AfterViewInit {
 
   clearSourceFilter(event: MouseEvent): void {
     event.stopPropagation();
+    this.hoverGroups.disarm('catalog-toolbar');
     this.sourceFilter.set('all');
   }
 
@@ -355,6 +371,7 @@ export class CatalogToolbar implements AfterViewInit {
 
   clearLanguageFilter(event: MouseEvent): void {
     event.stopPropagation();
+    this.hoverGroups.disarm('catalog-toolbar');
     this.languageFilter.set('all');
   }
 }
