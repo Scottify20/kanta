@@ -31,6 +31,7 @@ def _prune_stale_batch_tasks_locked() -> None:
     ]
     for tid in stale_ids:
         tasks_db.pop(tid, None)
+        pause_events.pop(tid, None)
 
 
 def claim_batch_task(kind: str, task_id: str, initial_task: dict[str, Any]) -> bool:

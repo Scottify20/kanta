@@ -21,10 +21,15 @@ from app.services.separation.runtime import batch_gpu_use, wait_while_separating
 from app.services.config.settings import find_song_directory, get_analysis_karaoke_split
 from app.services.media.tagging import read_display_names, write_tags
 from app.services.analysis.vocal_analysis import analyze_and_save_track_metadata
+from app.tasks import clear_task_control
 
 router = APIRouter()
 
 _single_song_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="kanta-song-analysis")
+
+
+def shutdown_song_analysis_executor() -> None:
+    _single_song_executor.shutdown(wait=False)
 
 
 class SongTarget(BaseModel):
@@ -236,7 +241,7 @@ async def start_library_reanalysis(
             )
         )
         if not batch_tools.is_batch_active("analysis"):
-            batch_tools.claim_batch_task(
+            claimed = batch_tools.claim_batch_task(
                 "analysis",
                 task_id,
                 {
@@ -254,6 +259,8 @@ async def start_library_reanalysis(
                     "failed": 0,
                 },
             )
+            if claimed:
+                clear_task_control(task_id)
         return {
             "task_id": task_id,
             "status": "completed",

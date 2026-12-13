@@ -509,12 +509,15 @@ class _KaraokeSplitterPool:
     def release(self, sep: Any, *, destroy: bool = False) -> None:
         if sep is None:
             return
-        if destroy or separator_service.is_separation_active():
-            with self._lock:
+        with self._lock:
+            if destroy or separator_service.is_separation_active():
                 self._created = max(0, self._created - 1)
+                should_destroy = True
+            else:
+                self._pool.put(sep)
+                should_destroy = False
+        if should_destroy:
             separator_service._release_separator_memory(sep)
-            return
-        self._pool.put(sep)
 
     def evict_idle(self) -> None:
         """Destroy all currently idle splitter sessions in the pool to free GPU VRAM immediately."""
@@ -639,6 +642,7 @@ def _analyze_one_song_inner(
                             break
 
                         yielded = False
+                        released = False
                         try:
                             with batch_gpu_use():
                                 _raise_if_cancelled_or_yield()
@@ -648,12 +652,15 @@ def _analyze_one_song_inner(
                                     shared_separator=sep,
                                     cancel_check=_raise_if_cancelled_or_yield,
                                 )
+                                kara_pool.release(sep, destroy=is_cancelled())
+                                released = True
                         except SeparationYieldException:
                             yielded = True
                             temp_lead = None
                             temp_backing = None
                         finally:
-                            kara_pool.release(sep, destroy=(is_cancelled() or yielded))
+                            if not released:
+                                kara_pool.release(sep, destroy=(is_cancelled() or yielded))
 
                         if yielded:
                             for child in tmp_dir.iterdir():

@@ -25,6 +25,7 @@ const IGNORED_PATTERNS: readonly RegExp[] = [
   /\/api\/logs\b/i,
   /\[vite\]/i,
   /Download the .* DevTools/i,
+  /ResizeObserver loop (?:completed with undelivered notifications|limit exceeded)/i,
 ];
 
 function safeSerializeArg(arg: unknown): string {

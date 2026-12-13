@@ -136,15 +136,22 @@ export class PartyAddSinger {
 
       let observer: ResizeObserver | null = null;
       let frame: number | null = null;
+      const scheduleSync = (): void => {
+        if (frame !== null) return;
+        frame = requestAnimationFrame(() => {
+          frame = null;
+          if (el.isConnected) syncOutside();
+        });
+      };
       this.ngZone.runOutsideAngular(() => {
         if (typeof ResizeObserver !== 'undefined') {
-          observer = new ResizeObserver(syncOutside);
+          observer = new ResizeObserver(scheduleSync);
           observer.observe(el);
           for (const child of Array.from(el.children)) {
             observer.observe(child);
           }
         }
-        frame = requestAnimationFrame(syncOutside);
+        scheduleSync();
       });
 
       onCleanup(() => {

@@ -67,7 +67,8 @@ def cleanup_library_caches(
             nonlocal freed_bytes, removed_files, skipped_locked
             all_removed = True
             try:
-                entries = list(os.scandir(directory))
+                with os.scandir(directory) as it:
+                    entries = list(it)
             except OSError:
                 return False
 
@@ -109,6 +110,12 @@ def cleanup_library_caches(
         _walk_and_delete(target, is_root=True)
 
     if clear_work_dirs:
+        try:
+            from app.services.analysis.batch.midi_archive import clear_midi_preview_cache
+
+            clear_midi_preview_cache()
+        except Exception as exc:
+            logger.debug("[Cleanup] MIDI preview cache clear skipped: %s", exc)
         for root in get_output_dirs():
             if not is_available(root):
                 continue

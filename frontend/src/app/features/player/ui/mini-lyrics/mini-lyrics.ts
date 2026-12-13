@@ -283,11 +283,23 @@ export class MiniLyrics {
         }
       };
 
-      const observer = new ResizeObserver(syncWidth);
+      let roFrame: number | null = null;
+      const scheduleSync = (): void => {
+        if (roFrame !== null) return;
+        roFrame = requestAnimationFrame(() => {
+          roFrame = null;
+          syncWidth();
+        });
+      };
+
+      const observer = new ResizeObserver(scheduleSync);
       this.ngZone.runOutsideAngular(() => observer.observe(el));
       afterNextRender(() => syncWidth(), { injector: this.injector });
 
-      onCleanup(() => observer.disconnect());
+      onCleanup(() => {
+        if (roFrame !== null) cancelAnimationFrame(roFrame);
+        observer.disconnect();
+      });
     });
 
     this.destroyRef.onDestroy(() => {

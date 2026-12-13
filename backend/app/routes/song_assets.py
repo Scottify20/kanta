@@ -5,6 +5,7 @@ import io
 import json
 import logging
 import shutil
+import threading
 from pathlib import Path
 from typing import Any, Dict, Literal, Optional
 
@@ -63,7 +64,7 @@ from app.services.midi.karaoke import (
     reconcile_song_midi_lyrics,
     update_song_midi_muted_channels,
 )
-from app.services.midi.metadata import read_sidecar
+from app.services.midi.metadata import read_sidecar, song_has_audio
 from app.services.config.settings import get_lyrics_auto_fetch
 from app.services.media.tagging import (
     audio_files,

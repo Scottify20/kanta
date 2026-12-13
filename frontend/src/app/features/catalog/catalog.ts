@@ -715,8 +715,16 @@ export class Catalog implements AfterViewInit {
       };
 
       syncHeights();
+      let roFrame: number | null = null;
+      const scheduleSync = (): void => {
+        if (roFrame !== null) return;
+        roFrame = requestAnimationFrame(() => {
+          roFrame = null;
+          syncHeights();
+        });
+      };
       const observer =
-        typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncHeights) : null;
+        typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleSync) : null;
       this.ngZone.runOutsideAngular(() => {
         if (headerEl) observer?.observe(headerEl);
         if (toolbarEl) observer?.observe(toolbarEl);
@@ -724,6 +732,7 @@ export class Catalog implements AfterViewInit {
       const frame = requestAnimationFrame(syncHeights);
       onCleanup(() => {
         cancelAnimationFrame(frame);
+        if (roFrame !== null) cancelAnimationFrame(roFrame);
         observer?.disconnect();
       });
     });

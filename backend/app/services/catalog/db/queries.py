@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import re
 import threading
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Optional, Sequence
 
 from app.services.catalog.db.core import (
     _CODE_QUERY_RE,
@@ -234,6 +234,54 @@ def load_signatures_for_root(root_path: Path) -> dict[str, tuple[tuple[int, ...]
     return out
 
 
+def load_signature_index_for_root(
+    root_path: Path,
+) -> dict[str, tuple[tuple[int, ...], int, str, str, str]]:
+    """Lightweight rescan index: loads only path, mtime signature, and routing keys without JSON records."""
+    rows = get_conn().execute(
+        "SELECT path, signature, root_index, artist, album, title FROM songs WHERE root_path = ?",
+        (str(root_path.resolve()),),
+    ).fetchall()
+    out: dict[str, tuple[tuple[int, ...], int, str, str, str]] = {}
+    for row in rows:
+        try:
+            sig = tuple(json.loads(row["signature"]))
+        except (ValueError, TypeError):
+            continue
+        out[str(row["path"])] = (
+            sig,
+            int(row["root_index"]),
+            str(row["artist"]),
+            str(row["album"]),
+            str(row["title"]),
+        )
+    return out
+
+
+def fetch_records_by_paths(paths: Sequence[str]) -> dict[str, dict[str, Any]]:
+    """Deserialize full song JSON records on demand for a small batch of paths."""
+    if not paths:
+        return {}
+    conn = get_conn()
+    unique = list(dict.fromkeys(paths))
+    out: dict[str, dict[str, Any]] = {}
+    for i in range(0, len(unique), 500):
+        chunk = unique[i : i + 500]
+        placeholders = ",".join("?" for _ in chunk)
+        rows = conn.execute(
+            f"SELECT path, record_json FROM songs WHERE path IN ({placeholders})",
+            chunk,
+        ).fetchall()
+        for row in rows:
+            try:
+                rec = json.loads(row["record_json"])
+                if isinstance(rec, dict):
+                    out[str(row["path"])] = rec
+            except (ValueError, TypeError):
+                continue
+    return out
+
+
 def list_all_records(available_roots: list[str]) -> list[dict[str, Any]]:
     where_sql, params = root_filter_sql(available_roots)
     rows = get_conn().execute(
@@ -306,15 +354,24 @@ def list_languages(available_roots: list[str]) -> list[dict[str, Any]]:
 
 def iter_records_chunked(available_roots: list[str], chunk_size: int = 200):
     where_sql, params = root_filter_sql(available_roots)
-    cur = get_conn().execute(
-        f"SELECT s.record_json FROM songs s WHERE {where_sql} ORDER BY s.artist_ci, s.album_ci, s.title_ci",
-        params,
-    )
+    offset = 0
+    conn = get_conn()
     while True:
-        batch = cur.fetchmany(chunk_size)
-        if not batch:
+        rows = conn.execute(
+            f"""
+            SELECT s.record_json FROM songs s
+            WHERE {where_sql}
+            ORDER BY s.artist_ci, s.album_ci, s.title_ci, s.path
+            LIMIT ? OFFSET ?
+            """,
+            [*params, chunk_size, offset],
+        ).fetchall()
+        if not rows:
             break
-        yield [json.loads(r[0]) for r in batch]
+        yield [json.loads(r[0]) for r in rows]
+        if len(rows) < chunk_size:
+            break
+        offset += len(rows)
 
 
 def find_record_by_key(

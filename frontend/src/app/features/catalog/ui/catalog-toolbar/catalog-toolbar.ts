@@ -258,37 +258,29 @@ export class CatalogToolbar implements AfterViewInit {
 
     const recheck = forceRecheck || scaleChanged;
     const isCurrentlyCompact = untracked(() => this.compact());
-
-    if (isCurrentlyCompact && !recheck && this.fullRowWidthThreshold > 0) {
-      if (available < this.fullRowWidthThreshold + 12) {
-        return;
-      }
-    }
-
-    // Temporarily measure the full-label width within the same animation frame (never painted).
-    if (isCurrentlyCompact) {
-      primary.classList.remove('is-compact');
-    }
-
     const primaryStyle = getComputedStyle(primary);
     const primaryGap = parseFloat(primaryStyle.columnGap || primaryStyle.gap) || 16;
-    const tabsFullWidth = this.measureSingleLineWidth(tabs);
-    const controlsFullWidth = this.measureSingleLineWidth(controls);
-    const neededFull = Math.ceil(tabsFullWidth + primaryGap + controlsFullWidth);
-    const shouldCompact = neededFull > available + 1;
+    const tabsWidth = this.measureSingleLineWidth(tabs);
+    const controlsWidth = this.measureSingleLineWidth(controls);
 
-    if (shouldCompact) {
-      this.fullRowWidthThreshold = neededFull;
-      if (!isCurrentlyCompact) {
+    if (!isCurrentlyCompact) {
+      const neededFull = Math.ceil(tabsWidth + primaryGap + controlsWidth);
+      if (neededFull > available + 1) {
+        this.fullRowWidthThreshold = neededFull;
         this.ngZone.run(() => this.compact.set(true));
       } else {
-        primary.classList.add('is-compact');
+        this.fullRowWidthThreshold = 0;
       }
-    } else {
+      return;
+    }
+
+    const threshold =
+      this.fullRowWidthThreshold > 0 && !recheck
+        ? this.fullRowWidthThreshold
+        : Math.ceil(tabsWidth + 3.5 * rootFontPx + primaryGap + controlsWidth);
+    if (available >= threshold + 12) {
       this.fullRowWidthThreshold = 0;
-      if (isCurrentlyCompact) {
-        this.ngZone.run(() => this.compact.set(false));
-      }
+      this.ngZone.run(() => this.compact.set(false));
     }
   }
 

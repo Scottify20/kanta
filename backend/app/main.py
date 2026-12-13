@@ -18,13 +18,18 @@ from app.routes.profiles import router as profiles_router
 from app.routes.queue import router as queue_router
 from app.routes.settings import fs_router, router as settings_router
 from app.routes.setup import router as setup_router
+from app.routes.song_analysis import shutdown_song_analysis_executor
 from app.routes.songs import search_router, songs_router
 from app.routes.soundfonts import router as soundfonts_router
 from app.routes.tasks import router as tasks_router
+from app.services.analysis.batch.midi_archive import clear_midi_preview_cache
 from app.services.catalog import db as catalog_db, service as catalog
 from app.services.config.settings import warm_up_devices
 from app.services.core import log_buffer
 from app.services.core.paths import configure_environment
+from app.services.core.power_guard import shutdown_heavy_executor
+from app.services.lyrics.providers import close_http_client as close_lyrics_http_client
+from app.services.media.cover_art import close_http_client as close_cover_http_client
 from app.services.party.gateway import party_gateway
 from app.services.separation.queue_manager import queue_manager
 
@@ -41,9 +46,13 @@ mimetypes.add_type("application/octet-stream", ".sf3")
 
 
 def _checkpoint_catalog_db() -> None:
-    """Flush SQLite WAL frames cleanly on shutdown so kanta.db-wal stays compact."""
+    """Flush SQLite WAL frames cleanly and close tracked connections on shutdown."""
     try:
         catalog_db.checkpoint_wal()
+    except Exception:
+        pass
+    try:
+        catalog_db.close_all_conns()
     except Exception:
         pass
 
@@ -60,6 +69,11 @@ async def lifespan(_app: FastAPI):
         await party_gateway.stop()
         await queue_manager.stop()
         shutdown_media_executor()
+        shutdown_song_analysis_executor()
+        shutdown_heavy_executor()
+        clear_midi_preview_cache()
+        close_lyrics_http_client()
+        close_cover_http_client()
         await asyncio.to_thread(_checkpoint_catalog_db)
 
 

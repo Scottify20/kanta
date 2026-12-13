@@ -83,10 +83,15 @@
 
     <!-- Singer & Remote Management Dock (consolidates into 1 pill in fullscreen & fans out smoothly on hover) -->
     <div
+      #mgmtDock
       class="mgmt-dock"
       [class.is-fullscreen]="fullscreen()"
+      [class.is-ready]="mgmtReady()"
       [class.is-consolidated]="isMgmtConsolidated()"
       [class.is-expanded]="!isMgmtConsolidated()"
+      [style.--mgmt-compact-w.px]="mgmtCompactWidth() || null"
+      [style.--mgmt-expanded-w.px]="mgmtExpandedWidth() || null"
+      (transitionend)="onMgmtTransitionEnd($event)"
       (pointerenter)="onMgmtEnter()"
       (pointerleave)="onMgmtLeave()"
       (focusin)="onMgmtFocusIn()"
@@ -94,6 +99,7 @@
     >
       @if (fullscreen()) {
         <button
+          #mgmtCompactPill
           type="button"
           class="mgmt-compact-pill"
           [class.is-live]="partyRemote.enabled()"
@@ -135,7 +141,7 @@
 
       <div class="mgmt-expanded-shell" [attr.inert]="isMgmtConsolidated() ? '' : null">
         <div class="mgmt-expanded-inner">
-          <div class="mgmt-expanded-items">
+          <div #mgmtExpandedItems class="mgmt-expanded-items">
             @if (party.roster().length) {
               <!-- Party & Turns Roster Popover -->
               <app-popup-panel

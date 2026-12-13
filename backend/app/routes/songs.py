@@ -181,7 +181,7 @@ async def list_songs(
     refresh: bool = Query(default=False),
 ) -> Response:
     if refresh:
-        await asyncio.to_thread(library.refresh_now)
+        await asyncio.to_thread(library.rescan_now)
     etag = await asyncio.to_thread(library.get_etag)
     if not refresh and request.headers.get("if-none-match") == etag:
         return Response(status_code=304, headers={"ETag": etag})
@@ -334,6 +334,10 @@ async def stream_songs(
                 yield json.dumps(batch) + "\n"
         finally:
             cancel.set()
+            try:
+                await asyncio.to_thread(batches.close)
+            except Exception:
+                pass
 
     return StreamingResponse(
         body(),
@@ -354,8 +358,8 @@ async def get_library_stats_endpoint() -> Dict[str, Any]:
 
 @songs_router.post("/library/rescan")
 async def rescan_library_endpoint() -> Dict[str, Any]:
-    records = await asyncio.to_thread(library.refresh_now)
-    return {"total_songs": len(records)}
+    total = await asyncio.to_thread(library.rescan_now)
+    return {"total_songs": total}
 
 
 @songs_router.post("/library/promote-midi")

@@ -24,6 +24,7 @@ from app.services.catalog.record import (
     absolutize_slim,
     all_indexed_roots,
     build_song_record as _build_song_record,
+    compute_signature,
     get_song_vocal_profile,
     is_midi_bucket_dir,
     media_path,
@@ -48,7 +49,9 @@ from app.services.core.storage import is_available
 STATS_TTL_SECONDS = 30.0
 ASSET_HIT_TTL = 120.0
 ASSET_MISS_TTL = 15.0
+_ASSETS_MAX = 1024
 UPSERT_BATCH_SIZE = 250
+STREAM_FETCH_BATCH = 80
 
 logger = logging.getLogger("uvicorn")
 
@@ -91,6 +94,7 @@ __all__ = [
     "queue_assets",
     "reference_audio",
     "refresh_now",
+    "rescan_now",
     "schedule_refresh",
     "search_library",
     "stream_songs",
@@ -194,74 +198,105 @@ def _scan_root_incremental(
     *,
     cancel: Optional[threading.Event] = None,
     seen_keys: Optional[set[tuple[str, str, str]]] = None,
+    yield_records: bool = True,
 ) -> Iterator[dict[str, Any]]:
     root_str = str(resolved_root)
-    existing_map = library_db.load_signatures_for_root(resolved_root)
+    sig_index = library_db.load_signature_index_for_root(resolved_root)
     live_paths: set[str] = set()
     dirty_batch: list[tuple[dict[str, Any], tuple[int, ...], str]] = []
+    unchanged_paths: list[str] = []
     skipped_count = 0
     rebuilt_count = 0
     total_count = 0
     completed = True
 
-    for song_dir, artist, album, title in _iter_root_song_dirs(resolved_root, root_index, cancel):
-        if cancel and cancel.is_set():
-            completed = False
-            break
-        key = (artist, album, title)
-        if seen_keys is not None:
-            if key in seen_keys:
-                continue
-            seen_keys.add(key)
+    def _flush_unchanged() -> Iterator[dict[str, Any]]:
+        if not unchanged_paths:
+            return
+        records_by_path = library_db.fetch_records_by_paths(unchanged_paths)
+        for p in unchanged_paths:
+            rec = records_by_path.get(p)
+            if rec is not None:
+                yield rec
+        unchanged_paths.clear()
 
-        try:
-            resolved = song_dir.resolve()
-            if not resolved.is_relative_to(resolved_root):
+    try:
+        for song_dir, artist, album, title in _iter_root_song_dirs(resolved_root, root_index, cancel):
+            if cancel and cancel.is_set():
+                completed = False
+                break
+            key = (artist, album, title)
+            if seen_keys is not None:
+                if key in seen_keys:
+                    continue
+                seen_keys.add(key)
+
+            try:
+                resolved = song_dir.resolve()
+                if not resolved.is_relative_to(resolved_root):
+                    continue
+                path_str = str(resolved)
+                cached_sig = sig_index.get(path_str)
+                if cached_sig is not None:
+                    ref = reference_audio(resolved)
+                    cur_sig = compute_signature(resolved, ref)
+                    if cached_sig == (cur_sig, root_index, artist, album, title):
+                        live_paths.add(path_str)
+                        total_count += 1
+                        if yield_records:
+                            unchanged_paths.append(path_str)
+                            if len(unchanged_paths) >= STREAM_FETCH_BATCH:
+                                yield from _flush_unchanged()
+                        continue
+
+                record, sig, rebuilt = _build_song_record(
+                    resolved,
+                    resolved_root,
+                    root_index,
+                    artist,
+                    album,
+                    title,
+                )
+            except Exception as exc:
+                skipped_count += 1
+                logger.warning("[Library] Skipping song %s: %s", song_dir, exc)
                 continue
-            path_str = str(resolved)
-            cached_entry = existing_map.get(path_str)
-            record, sig, rebuilt = _build_song_record(
-                resolved,
+
+            live_paths.add(path_str)
+            total_count += 1
+            if rebuilt:
+                rebuilt_count += 1
+                dirty_batch.append((record, sig, root_str))
+                if len(dirty_batch) >= UPSERT_BATCH_SIZE:
+                    library_db.upsert_records_batch(dirty_batch)
+                    dirty_batch.clear()
+            if yield_records:
+                yield from _flush_unchanged()
+                yield record
+
+        if yield_records:
+            yield from _flush_unchanged()
+
+        if dirty_batch:
+            library_db.upsert_records_batch(dirty_batch)
+            dirty_batch.clear()
+
+        if completed and not (cancel and cancel.is_set()):
+            pruned = library_db.prune_root_missing(resolved_root, live_paths)
+            library_db.set_meta(f"scanned_root:{root_str}", str(round(time.time(), 3)))
+            with _lock:
+                _checked_roots.add(root_str)
+                _stats_cache["data"] = None
+            logger.info(
+                "[Library] Indexed %d songs from %s (%d updated, %d pruned, %d skipped)",
+                total_count,
                 resolved_root,
-                root_index,
-                artist,
-                album,
-                title,
-                cached_entry=cached_entry,
+                rebuilt_count,
+                pruned,
+                skipped_count,
             )
-        except Exception as exc:
-            skipped_count += 1
-            logger.warning("[Library] Skipping song %s: %s", song_dir, exc)
-            continue
-
-        live_paths.add(path_str)
-        total_count += 1
-        if rebuilt:
-            rebuilt_count += 1
-            dirty_batch.append((record, sig, root_str))
-            if len(dirty_batch) >= UPSERT_BATCH_SIZE:
-                library_db.upsert_records_batch(dirty_batch)
-                dirty_batch.clear()
-        yield record
-
-    if dirty_batch:
-        library_db.upsert_records_batch(dirty_batch)
-        dirty_batch.clear()
-
-    if completed and not (cancel and cancel.is_set()):
-        pruned = library_db.prune_root_missing(resolved_root, live_paths)
-        library_db.set_meta(f"scanned_root:{root_str}", str(round(time.time(), 3)))
-        with _lock:
-            _checked_roots.add(root_str)
-            _stats_cache["data"] = None
-        logger.info(
-            "[Library] Indexed %d songs from %s (%d updated, %d pruned, %d skipped)",
-            total_count,
-            resolved_root,
-            rebuilt_count,
-            pruned,
-            skipped_count,
-        )
+    finally:
+        library_db.shrink_thread_conn()
 
 
 def _ensure_roots_initialized(*, wait: bool = False) -> list[str]:
@@ -287,7 +322,9 @@ def _ensure_roots_initialized(*, wait: bool = False) -> list[str]:
                         with _lock:
                             _checked_roots.add(r_str)
                         continue
-                    for _ in _scan_root_incremental(idx, resolved, seen_keys=seen_keys):
+                    for _ in _scan_root_incremental(
+                        idx, resolved, seen_keys=seen_keys, yield_records=False
+                    ):
                         pass
 
     return [r_str for _idx, _p, r_str in roots]
@@ -397,12 +434,13 @@ def schedule_refresh(*, force: bool = False) -> None:
         try:
             library_db.rebuild_facets_if_delimiters_changed()
             if force:
-                refresh_now()
+                rescan_now()
             else:
                 _ensure_roots_initialized(wait=True)
         except Exception as exc:
             logger.warning("Background library refresh failed: %s", exc)
         finally:
+            library_db.close_thread_conn()
             with _lock:
                 _refresh_in_flight = False
 
@@ -413,18 +451,26 @@ def warm_up() -> None:
     schedule_refresh(force=False)
 
 
-def refresh_now() -> list[dict[str, Any]]:
+def rescan_now() -> int:
+    """Incrementally rescan all roots into kanta.db without keeping full record dicts in RAM."""
     with _scan_lock:
         seen_keys: set[tuple[str, str, str]] = set()
-        records: list[dict[str, Any]] = []
-        for idx, resolved, _r_str in _available_roots():
-            for rec in _scan_root_incremental(idx, resolved, seen_keys=seen_keys):
-                records.append(rec)
+        roots = _available_roots()
+        for idx, resolved, _r_str in roots:
+            for _ in _scan_root_incremental(
+                idx, resolved, seen_keys=seen_keys, yield_records=False
+            ):
+                pass
         library_db.rebuild_facets_if_delimiters_changed()
         with _lock:
             _stats_cache["data"] = None
             _assets.clear()
-        return records
+        return library_db.count_songs_in_roots([r_str for _idx, _p, r_str in roots])
+
+
+def refresh_now() -> list[dict[str, Any]]:
+    rescan_now()
+    return list_songs("")
 
 
 def get_etag() -> str:
@@ -497,9 +543,11 @@ def stream_songs(
                             batch = []
                 if batch and not stop_event.is_set():
                     _enqueue(batch)
-                if not stop_event.is_set():
-                    library_db.rebuild_facets_if_delimiters_changed()
+            if stop_event.is_set():
+                return
+            library_db.rebuild_facets_if_delimiters_changed()
         finally:
+            library_db.close_thread_conn()
             try:
                 q.put_nowait(None)
             except thread_queue.Full:
@@ -510,13 +558,16 @@ def stream_songs(
                     pass
 
     threading.Thread(target=_producer, name="library-rescan-stream", daemon=True).start()
-    while True:
-        item = q.get()
-        if item is None:
-            return
-        if stop_event.is_set():
-            continue
-        yield item
+    try:
+        while True:
+            item = q.get()
+            if item is None:
+                return
+            if stop_event.is_set():
+                continue
+            yield item
+    finally:
+        stop_event.set()
 
 
 def get_indexed_song(
@@ -737,6 +788,22 @@ def cleanup_library_caches(
     return result
 
 
+def _set_cached_asset(
+    key: tuple[Optional[str], str, str, str],
+    expires_at: float,
+    value: tuple[str, int, Optional[str], bool],
+    now: float,
+) -> None:
+    with _lock:
+        if len(_assets) >= _ASSETS_MAX:
+            expired = [k for k, (exp, _val) in _assets.items() if exp <= now]
+            for k in expired:
+                _assets.pop(k, None)
+            if len(_assets) >= _ASSETS_MAX:
+                _assets.pop(next(iter(_assets)), None)
+        _assets[key] = (expires_at, value)
+
+
 def queue_assets(
     artist: str, album: str, title: str, output_dir: Optional[str]
 ) -> tuple[str, int, Optional[str], bool]:
@@ -755,8 +822,7 @@ def queue_assets(
             indexed.get("cover_url"),
             bool(indexed.get("is_duet", False)),
         )
-        with _lock:
-            _assets[key] = (now + ASSET_HIT_TTL, value)
+        _set_cached_asset(key, now + ASSET_HIT_TTL, value, now)
         return value
 
     all_roots = all_indexed_roots()
@@ -790,8 +856,7 @@ def queue_assets(
             saved_lyrics_is_duet(lyrics_dir),
         )
         ttl = ASSET_HIT_TTL
-    with _lock:
-        _assets[key] = (now + ttl, value)
+    _set_cached_asset(key, now + ttl, value, now)
     return value
 
 

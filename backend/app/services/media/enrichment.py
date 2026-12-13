@@ -6,6 +6,7 @@ from pathlib import Path
 import threading
 import time
 from typing import Any, Optional
+import zlib
 
 import httpx
 
@@ -30,8 +31,17 @@ logger = logging.getLogger("uvicorn")
 MAX_LYRICS_BYTES = 5 * 1024 * 1024
 MISS_CACHE_TTL_SECONDS = 7 * 24 * 3600
 
-_lyrics_locks: dict[str, threading.Lock] = {}
-_enrich_locks: dict[str, threading.Lock] = {}
+_LOCK_STRIPE_MASK = 63
+_LYRICS_LOCK_STRIPES = tuple(threading.Lock() for _ in range(64))
+_ENRICH_LOCK_STRIPES = tuple(threading.Lock() for _ in range(64))
+
+
+def _lyrics_lock_for(key: str) -> threading.Lock:
+    return _LYRICS_LOCK_STRIPES[zlib.crc32(key.encode("utf-8")) & _LOCK_STRIPE_MASK]
+
+
+def _enrich_lock_for(key: str) -> threading.Lock:
+    return _ENRICH_LOCK_STRIPES[zlib.crc32(key.encode("utf-8")) & _LOCK_STRIPE_MASK]
 
 
 def reconcile_midi_if_present(song_dir: Path, title: str) -> None:
@@ -77,7 +87,7 @@ def auto_fetch_and_reconcile(
     key = str(song_dir)
     is_midi_only = not song_has_audio(song_dir) and find_song_midi_file(song_dir) is not None
 
-    with _lyrics_locks.setdefault(key, threading.Lock()):
+    with _lyrics_lock_for(key):
         level = saved_lyrics_level(lyrics_dir)
         if lyrics_locked(lyrics_dir):
             return level, False
@@ -180,7 +190,7 @@ def reconcile_midi_manual(
     is_midi_only = not song_has_audio(song_dir)
     fetched_reference = False
 
-    with _lyrics_locks.setdefault(str(song_dir), threading.Lock()):
+    with _lyrics_lock_for(str(song_dir)):
         level = saved_lyrics_level(lyrics_dir)
         sidecar = read_sidecar(song_dir)
         midi_meta = sidecar.get("midi_karaoke")
@@ -243,7 +253,7 @@ def enrich_song_passive(
 ) -> bool:
     """Playback-safe silent background enrichment."""
     key = str(song_dir)
-    with _enrich_locks.setdefault(key, threading.Lock()):
+    with _enrich_lock_for(key):
         now = time.time()
         sidecar = read_sidecar(song_dir)
         last_checked = float(sidecar.get("enrich_checked_at") or 0.0)

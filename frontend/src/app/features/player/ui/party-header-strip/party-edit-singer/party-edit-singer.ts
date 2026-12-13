@@ -149,11 +149,19 @@ export class PartyEditSinger {
         return;
       }
 
-      const sync = (): void => this.updateStickyState(el);
+      const sync = (): void => {
+        if (el.isConnected) this.updateStickyState(el);
+      };
+      let roFrame: number | null = null;
+      const scheduleSync = (): void => {
+        if (roFrame !== null) return;
+        roFrame = requestAnimationFrame(() => {
+          roFrame = null;
+          this.ngZone.run(sync);
+        });
+      };
       const observer =
-        typeof ResizeObserver !== 'undefined'
-          ? new ResizeObserver(() => this.ngZone.run(sync))
-          : null;
+        typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleSync) : null;
 
       this.ngZone.runOutsideAngular(() => {
         observer?.observe(el);
@@ -165,6 +173,7 @@ export class PartyEditSinger {
       const frame = requestAnimationFrame(sync);
       onCleanup(() => {
         cancelAnimationFrame(frame);
+        if (roFrame !== null) cancelAnimationFrame(roFrame);
         observer?.disconnect();
       });
     });

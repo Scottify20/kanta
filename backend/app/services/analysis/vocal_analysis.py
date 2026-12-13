@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import threading
+import zlib
 from pathlib import Path
 from typing import Any, Optional
 
@@ -37,18 +38,12 @@ _KEY_PROFILES = {
 _CAMELOT_MAJOR = (8, 3, 10, 5, 12, 7, 2, 9, 4, 11, 6, 1)
 _CAMELOT_MINOR = (5, 12, 7, 2, 9, 4, 11, 6, 1, 8, 3, 10)
 
-_sidecar_locks_guard = threading.Lock()
-_sidecar_locks: dict[str, threading.Lock] = {}
+_SIDECAR_LOCK_STRIPES = tuple(threading.Lock() for _ in range(64))
 
 
 def _sidecar_lock(song_dir: Path) -> threading.Lock:
     key = str(song_dir.resolve())
-    with _sidecar_locks_guard:
-        lock = _sidecar_locks.get(key)
-        if lock is None:
-            lock = threading.Lock()
-            _sidecar_locks[key] = lock
-        return lock
+    return _SIDECAR_LOCK_STRIPES[zlib.crc32(key.encode("utf-8")) & 63]
 
 
 def _center_window(samples: np.ndarray, sr: int, max_seconds: float = KEY_BPM_MAX_SECONDS) -> np.ndarray:

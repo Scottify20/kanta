@@ -164,6 +164,7 @@ export class MiniLyricsWindowService {
   private gesture: ActiveGesture | null = null;
   private rootResizeObserver: ResizeObserver | null = null;
   private rootStyleObserver: MutationObserver | null = null;
+  private viewportSyncFrame: number | null = null;
 
   private readonly onResize = (): void => {
     this.syncViewportOutsideZone();
@@ -284,7 +285,7 @@ export class MiniLyricsWindowService {
         window.visualViewport?.addEventListener('resize', this.onResize);
         if (typeof document !== 'undefined') {
           if (typeof ResizeObserver !== 'undefined') {
-            this.rootResizeObserver = new ResizeObserver(() => this.syncViewportOutsideZone());
+            this.rootResizeObserver = new ResizeObserver(() => this.scheduleViewportSync());
             this.rootResizeObserver.observe(document.documentElement);
           }
           if (typeof MutationObserver !== 'undefined') {
@@ -306,6 +307,10 @@ export class MiniLyricsWindowService {
         this.rootResizeObserver = null;
         this.rootStyleObserver?.disconnect();
         this.rootStyleObserver = null;
+        if (this.viewportSyncFrame !== null) {
+          cancelAnimationFrame(this.viewportSyncFrame);
+          this.viewportSyncFrame = null;
+        }
         window.removeEventListener('resize', this.onResize);
         window.visualViewport?.removeEventListener('resize', this.onResize);
       });
@@ -429,6 +434,14 @@ export class MiniLyricsWindowService {
     this.anchored.set(this.anchorFromRect(next, vp, next.width, next.height, margin, rightMargin));
     this.saveAnchored();
     return true;
+  }
+
+  private scheduleViewportSync(): void {
+    if (this.viewportSyncFrame !== null) return;
+    this.viewportSyncFrame = requestAnimationFrame(() => {
+      this.viewportSyncFrame = null;
+      this.syncViewportOutsideZone();
+    });
   }
 
   private syncViewportOutsideZone(): void {

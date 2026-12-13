@@ -38,6 +38,7 @@ import {
 import { SongAssignmentDialog } from '../../../../shared/modals/song-assignment-dialog/song-assignment-dialog';
 import { Tooltip } from '../../../../shared/directives/tooltip.directive';
 import { PopupStateService } from '../../../../core/shell/popup-state.service';
+import { LayoutService } from '../../../../core/shell/layout.service';
 import {
   PartySessionService,
   QueueSingerAssignment,
@@ -151,6 +152,7 @@ export class PartyHeaderStrip {
   private readonly songs = inject(SongsService);
   private readonly queue = inject(QueueService);
   private readonly popups = inject(PopupStateService);
+  private readonly layoutService = inject(LayoutService);
   private readonly toast = inject(ToastService);
   private readonly overlay = inject(Overlay);
   private readonly viewContainer = inject(ViewContainerRef);
@@ -173,6 +175,9 @@ export class PartyHeaderStrip {
   private readonly currentSingerBg = viewChild<ElementRef<HTMLElement>>('currentSingerBg');
   private readonly rosterMoreButton = viewChild<ElementRef<HTMLElement>>('rosterMoreButton');
   private readonly rosterMoreBg = viewChild<ElementRef<HTMLElement>>('rosterMoreBg');
+  private readonly mgmtDock = viewChild<ElementRef<HTMLElement>>('mgmtDock');
+  private readonly mgmtCompactPill = viewChild<ElementRef<HTMLElement>>('mgmtCompactPill');
+  private readonly mgmtExpandedItems = viewChild<ElementRef<HTMLElement>>('mgmtExpandedItems');
 
   private readonly morphGhostEl = viewChild<ElementRef<HTMLElement>>('morphGhostEl');
   private readonly morphBgFromEl = viewChild<ElementRef<HTMLElement>>('morphBgFromEl');
@@ -184,7 +189,11 @@ export class PartyHeaderStrip {
   readonly draggingSingerId = signal<string | null>(null);
   readonly mgmtHovered = signal(false);
   readonly mgmtFocused = signal(false);
+  readonly mgmtCompactWidth = signal(0);
+  readonly mgmtExpandedWidth = signal(0);
+  readonly mgmtReady = signal(false);
   private mgmtLeaveTimer: ReturnType<typeof setTimeout> | null = null;
+  private mgmtReadyFrame: number | null = null;
 
   readonly isMgmtConsolidated = computed(
     () =>
@@ -194,6 +203,8 @@ export class PartyHeaderStrip {
       !this.partyRemote.modalOpen() &&
       !this.popups.isOpen('player', 'party-roster-more') &&
       !this.popups.isOpen('player', 'party-roster-add') &&
+      !this.popups.isOpen('player', 'party-singer-edit') &&
+      !this.popups.isOpen('player', 'party-singer-remove') &&
       !this.editingProfile() &&
       !this.calibratingProfile(),
   );
@@ -336,8 +347,7 @@ export class PartyHeaderStrip {
     const activeName = this.mergedDuetSingers()
       ? `${this.mergedDuetSingers()!.primary.name}&${this.mergedDuetSingers()!.secondary.name}`
       : (this.activeSoloSinger()?.name ?? 'Anyone');
-    const consolidated = this.isMgmtConsolidated() ? 1 : 0;
-    return `${active}|${activeName}|${visible}|${overflow}|${turns}|${consolidated}`;
+    return `${active}|${activeName}|${visible}|${overflow}|${turns}`;
   });
 
   readonly currentSongAssignment = computed<QueueSingerAssignment>(() => {
@@ -458,6 +468,61 @@ export class PartyHeaderStrip {
       });
     });
 
+    effect((onCleanup) => {
+      const isFullscreen = this.fullscreen();
+      this.party.roster();
+      this.inactiveSingers();
+      this.party.roundRobinEnabled();
+      this.partyRemote.enabled();
+      this.partyRemote.connectedGuests();
+      this.layoutService.uiScale();
+
+      if (!isFullscreen) {
+        untracked(() => {
+          if (this.mgmtReadyFrame !== null) {
+            cancelAnimationFrame(this.mgmtReadyFrame);
+            this.mgmtReadyFrame = null;
+          }
+          this.mgmtReady.set(false);
+        });
+        return;
+      }
+
+      let cancelled = false;
+      afterNextRender(
+        () => {
+          if (cancelled) return;
+          const compactEl = this.mgmtCompactPill()?.nativeElement;
+          const expandedEl = this.mgmtExpandedItems()?.nativeElement;
+          const nextCompactW = compactEl ? Math.ceil(compactEl.offsetWidth) : 0;
+          const nextExpandedW = expandedEl ? Math.ceil(expandedEl.offsetWidth) : 0;
+
+          if (nextCompactW > 0 && nextCompactW !== untracked(() => this.mgmtCompactWidth())) {
+            this.mgmtCompactWidth.set(nextCompactW);
+          }
+          if (nextExpandedW > 0 && nextExpandedW !== untracked(() => this.mgmtExpandedWidth())) {
+            this.mgmtExpandedWidth.set(nextExpandedW);
+          }
+
+          if (!untracked(() => this.mgmtReady()) && this.mgmtReadyFrame === null) {
+            this.ngZone.runOutsideAngular(() => {
+              this.mgmtReadyFrame = requestAnimationFrame(() => {
+                this.mgmtReadyFrame = null;
+                if (!cancelled) {
+                  this.ngZone.run(() => this.mgmtReady.set(true));
+                }
+              });
+            });
+          }
+        },
+        { injector: this.injector },
+      );
+
+      onCleanup(() => {
+        cancelled = true;
+      });
+    });
+
     this.destroyRef.onDestroy(() => {
       this.finishRosterDrag(true);
       this.cancelMorphFlight();
@@ -467,6 +532,7 @@ export class PartyHeaderStrip {
       if (this.clearEditTimer) clearTimeout(this.clearEditTimer);
       if (this.exitingPillTimer) clearTimeout(this.exitingPillTimer);
       if (this.mgmtLeaveTimer) clearTimeout(this.mgmtLeaveTimer);
+      if (this.mgmtReadyFrame !== null) cancelAnimationFrame(this.mgmtReadyFrame);
       for (const timer of this.exitingAvatarTimers.values()) clearTimeout(timer);
       this.exitingAvatarTimers.clear();
     });
@@ -750,8 +816,9 @@ export class PartyHeaderStrip {
 
     const rosterEl = this.rosterMoreButton()?.nativeElement ?? null;
     const rosterBgEl = this.rosterMoreBg()?.nativeElement ?? null;
+    const mgmtConsolidated = untracked(() => this.isMgmtConsolidated());
 
-    if (rosterEl && snapshot.rosterMoreRect && snapshot.rosterMoreRect.width > 0) {
+    if (!mgmtConsolidated && rosterEl && snapshot.rosterMoreRect && snapshot.rosterMoreRect.width > 0) {
       const newRosterRect = rosterEl.getBoundingClientRect();
 
       if (rosterBgEl && newRosterRect.width - snapshot.rosterMoreRect.width > 1.5) {
@@ -826,7 +893,7 @@ export class PartyHeaderStrip {
           }
         }
       }
-    } else if (rosterEl && !snapshot.rosterMoreRect && !rosterOpen) {
+    } else if (!mgmtConsolidated && rosterEl && !snapshot.rosterMoreRect && !rosterOpen) {
       this.animateElement(
         rosterEl,
         [
@@ -835,7 +902,7 @@ export class PartyHeaderStrip {
         ],
         { duration: 280, easing: FLUID_EASING },
       );
-    } else if (!rosterEl && snapshot.rosterMoreRect && snapshot.prevVisibleInactive.length) {
+    } else if (!mgmtConsolidated && !rosterEl && snapshot.rosterMoreRect && snapshot.prevVisibleInactive.length) {
       this.ngZone.run(() =>
         this.exitingRosterPill.set({
           rect: snapshot.rosterMoreRect!,
@@ -1099,6 +1166,12 @@ export class PartyHeaderStrip {
       this.mgmtLeaveTimer = null;
     }
     this.mgmtHovered.set(true);
+  }
+
+  onMgmtTransitionEnd(event: TransitionEvent): void {
+    if (event.target === this.mgmtDock()?.nativeElement && event.propertyName === 'width') {
+      this.repositionOpenHeaderPopups();
+    }
   }
 
   onCurrentSingerHover(event: PointerEvent): void {

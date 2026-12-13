@@ -1585,16 +1585,20 @@ def create_remote_app() -> FastAPI:
         cid = _extract_client_id(request, client_id) or f"guest-sse-{uuid.uuid4().hex[:10]}"
 
         async def event_generator():
-            party_event, start_gen = party_hub.subscribe_guest()
-            queue_event = queue_manager.subscribe()
-            await party_hub.register_client_connection(
-                cid,
-                singer_id=singer_id,
-                singer_name=singer_name,
-            )
+            party_event: Optional[asyncio.Event] = None
+            queue_event: Optional[asyncio.Event] = None
+            registered = False
             last_payload: Optional[str] = None
             last_sent = 0.0
             try:
+                party_event, start_gen = party_hub.subscribe_guest()
+                queue_event = queue_manager.subscribe()
+                await party_hub.register_client_connection(
+                    cid,
+                    singer_id=singer_id,
+                    singer_name=singer_name,
+                )
+                registered = True
                 while not await request.is_disconnected():
                     if not party_hub.enabled or party_hub.token_generation != start_gen:
                         yield 'event: revoked\ndata: {"reason":"session_revoked"}\n\n'
@@ -1636,9 +1640,15 @@ def create_remote_app() -> FastAPI:
                         t_queue.cancel()
                         raise
             finally:
-                party_hub.unsubscribe_guest(party_event)
-                queue_manager.unsubscribe(queue_event)
-                await party_hub.unregister_client_connection(cid)
+                if party_event is not None:
+                    party_hub.unsubscribe_guest(party_event)
+                if queue_event is not None:
+                    queue_manager.unsubscribe(queue_event)
+                if registered:
+                    try:
+                        await asyncio.shield(party_hub.unregister_client_connection(cid))
+                    except (asyncio.CancelledError, Exception):
+                        pass
 
         return StreamingResponse(
             event_generator(),
@@ -1783,6 +1793,7 @@ class PartyGatewayManager:
     async def stop(self) -> None:
         async with self._lock:
             await party_hub.deactivate()
+            _COVER_PREVIEW_CACHE.clear()
             server = self._server
             task = self._task
             sock = self._socket

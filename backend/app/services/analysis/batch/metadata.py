@@ -31,7 +31,13 @@ from app.services.media.metadata import remove_title_annotations, sanitize_filen
 from app.services.midi.karaoke import reconcile_song_midi_lyrics
 from app.services.midi.metadata import find_song_midi_file, read_sidecar
 from app.services.config.settings import find_song_directory
-from app.services.media.tagging import audio_files, embed_cover, read_display_names, write_tags
+from app.services.media.tagging import (
+    audio_files,
+    embed_cover,
+    get_basic_tag,
+    read_display_names,
+    write_tags,
+)
 from app.tasks import (
     TaskCancelledException,
     check_cancellation_and_update,
@@ -823,7 +829,7 @@ def _apply_single_metadata_change(
             for f in files:
                 per_file = dict(tag_updates)
                 if new_title:
-                    existing_title = (read_display_names(f).get("title") or "").strip()
+                    existing_title = (get_basic_tag(f, "title") or "").strip()
                     if old_title and existing_title.startswith(old_title):
                         per_file["title"] = new_title + existing_title[len(old_title):]
                 try:

@@ -85,35 +85,48 @@ def get_optimized_image(
                             raw_img.draft("RGB", (target_w * 2, target_w * 2))
 
                     img = ImageOps.exif_transpose(raw_img)
-                    if img.width > target_w or img.height > target_w:
-                        resample = (
-                            Image.Resampling.BILINEAR
-                            if target_w <= 256
-                            else Image.Resampling.LANCZOS
-                        )
-                        img.thumbnail((target_w, target_w), resample)
-
-                    if fmt == "jpeg" and img.mode not in ("RGB", "L"):
-                        img = img.convert("RGB")
-                    elif fmt == "webp" and img.mode not in ("RGB", "RGBA"):
-                        img = img.convert("RGB")
-
-                    tmp_path = subdir / f".{digest}.{os.getpid()}.{threading.get_ident()}.tmp"
                     try:
-                        if fmt == "webp":
-                            img.save(tmp_path, format="WEBP", quality=82, method=2)
-                        else:
-                            img.save(
-                                tmp_path,
-                                format="JPEG",
-                                quality=84,
-                                optimize=True,
-                                progressive=True,
+                        if img.width > target_w or img.height > target_w:
+                            resample = (
+                                Image.Resampling.BILINEAR
+                                if target_w <= 256
+                                else Image.Resampling.LANCZOS
                             )
-                        os.replace(tmp_path, cached_path)
-                    except Exception:
-                        tmp_path.unlink(missing_ok=True)
-                        raise
+                            img.thumbnail((target_w, target_w), resample)
+
+                        if fmt == "jpeg" and img.mode not in ("RGB", "L"):
+                            converted = img.convert("RGB")
+                            if img is not raw_img:
+                                img.close()
+                            img = converted
+                        elif fmt == "webp" and img.mode not in ("RGB", "RGBA"):
+                            converted = img.convert("RGB")
+                            if img is not raw_img:
+                                img.close()
+                            img = converted
+
+                        tmp_path = subdir / f".{digest}.{os.getpid()}.{threading.get_ident()}.tmp"
+                        try:
+                            if fmt == "webp":
+                                img.save(tmp_path, format="WEBP", quality=82, method=2)
+                            else:
+                                img.save(
+                                    tmp_path,
+                                    format="JPEG",
+                                    quality=84,
+                                    optimize=True,
+                                    progressive=True,
+                                )
+                            os.replace(tmp_path, cached_path)
+                        except Exception:
+                            tmp_path.unlink(missing_ok=True)
+                            raise
+                    finally:
+                        if img is not raw_img:
+                            try:
+                                img.close()
+                            except Exception:
+                                pass
                 return cached_path, mime
             except (UnidentifiedImageError, OSError, ValueError):
                 return source, _mime_for_suffix(source.suffix.lower())

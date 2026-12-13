@@ -620,6 +620,14 @@ class PartyStateHub:
                 )
 
             now = time.monotonic()
+            stale_cids = [
+                k
+                for k, (cnt, until) in self._pin_failures.items()
+                if until <= now and (cnt == 0 or len(self._pin_failures) >= 256)
+            ]
+            for k in stale_cids:
+                self._pin_failures.pop(k, None)
+
             fails, locked_until = self._pin_failures.get(cid, (0, 0.0))
             if locked_until > now:
                 wait_s = max(1, int(math.ceil(locked_until - now)))
@@ -630,6 +638,8 @@ class PartyStateHub:
                 next_lock = now + _PIN_LOCKOUT_SECONDS if fails >= _PIN_MAX_FAILS else 0.0
                 if fails >= _PIN_MAX_FAILS:
                     fails = 0
+                if cid not in self._pin_failures and len(self._pin_failures) >= 256:
+                    self._pin_failures.pop(next(iter(self._pin_failures)), None)
                 self._pin_failures[cid] = (fails, next_lock)
                 return False, 401, "Incorrect Host PIN."
 

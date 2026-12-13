@@ -96,6 +96,18 @@ def _client() -> httpx.Client:
         return _http_client
 
 
+def close_http_client() -> None:
+    global _http_client
+    with _http_lock:
+        client = _http_client
+        _http_client = None
+    if client is not None and not client.is_closed:
+        try:
+            client.close()
+        except Exception:
+            pass
+
+
 def _parse_retry_after(header_value: Optional[str], default_seconds: float) -> float:
     if not header_value:
         return default_seconds

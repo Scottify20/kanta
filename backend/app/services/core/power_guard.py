@@ -19,12 +19,16 @@ _THREAD_PRIORITY_BELOW_NORMAL = -1
 _THREAD_PRIORITY_NORMAL = 0
 
 _lock = threading.Lock()
-_active_refs = 0
+_tls = threading.local()
 _torch_threads_configured = False
 _win_kernel32_ready = False
 
 # Dedicated executor so heavy GPU/CPU separation & batch jobs never starve FastAPI's default thread pool.
 _heavy_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="kanta-heavy-worker")
+
+
+def shutdown_heavy_executor() -> None:
+    _heavy_executor.shutdown(wait=False)
 
 T = TypeVar("T")
 
@@ -67,19 +71,18 @@ def _set_windows_execution_state(keep_awake: bool) -> None:
 
 @contextmanager
 def keep_system_awake():
-    """Keep the host PC awake (screen may still turn off) while any ref is held."""
-    global _active_refs
-    with _lock:
-        _active_refs += 1
-        if _active_refs == 1:
-            _set_windows_execution_state(True)
+    """Keep the host PC awake (screen may still turn off) using per-thread Win32 execution-state refcounts."""
+    refs = getattr(_tls, "awake_refs", 0) + 1
+    _tls.awake_refs = refs
+    if refs == 1:
+        _set_windows_execution_state(True)
     try:
         yield
     finally:
-        with _lock:
-            _active_refs = max(0, _active_refs - 1)
-            if _active_refs == 0:
-                _set_windows_execution_state(False)
+        next_refs = max(0, getattr(_tls, "awake_refs", 1) - 1)
+        _tls.awake_refs = next_refs
+        if next_refs == 0:
+            _set_windows_execution_state(False)
 
 
 @contextmanager

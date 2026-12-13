@@ -23,6 +23,8 @@ DELIMITERS_LOGIC_VERSION = 4
 MIDI_PARSE_CACHE_VERSION = 4
 
 _write_lock = threading.RLock()
+_conns_lock = threading.Lock()
+_open_conns: set[sqlite3.Connection] = set()
 _tls = threading.local()
 _schema_initialized = False
 _fts5_available: Optional[bool] = None
@@ -376,8 +378,8 @@ def get_conn() -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout=15000")
     conn.execute("PRAGMA synchronous=NORMAL")
-    conn.execute("PRAGMA cache_size=-64000")
-    conn.execute("PRAGMA mmap_size=268435456")
+    conn.execute("PRAGMA cache_size=-8000")
+    conn.execute("PRAGMA mmap_size=67108864")
     conn.execute("PRAGMA temp_store=MEMORY")
     conn.execute("PRAGMA foreign_keys=ON")
 
@@ -387,8 +389,48 @@ def get_conn() -> sqlite3.Connection:
                 _init_schema(conn)
                 _schema_initialized = True
 
+    with _conns_lock:
+        _open_conns.add(conn)
     _tls.conn = conn
     return conn
+
+
+def shrink_thread_conn() -> None:
+    """Release temporary SQLite page caches on the current thread's connection."""
+    conn: Optional[sqlite3.Connection] = getattr(_tls, "conn", None)
+    if conn is None:
+        return
+    try:
+        conn.execute("PRAGMA shrink_memory")
+    except sqlite3.Error:
+        pass
+
+
+def close_thread_conn() -> None:
+    """Close and untracked the current thread's SQLite connection (important for short-lived threads)."""
+    conn: Optional[sqlite3.Connection] = getattr(_tls, "conn", None)
+    if conn is None:
+        return
+    _tls.conn = None
+    with _conns_lock:
+        _open_conns.discard(conn)
+    try:
+        conn.close()
+    except sqlite3.Error:
+        pass
+
+
+def close_all_conns() -> None:
+    """Close every tracked SQLite connection cleanly during backend shutdown."""
+    _tls.conn = None
+    with _conns_lock:
+        conns = list(_open_conns)
+        _open_conns.clear()
+    for conn in conns:
+        try:
+            conn.close()
+        except sqlite3.Error:
+            pass
 
 
 def checkpoint_wal(mode: str = "PASSIVE") -> None:

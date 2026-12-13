@@ -516,7 +516,17 @@ _CHRISTMAS_LYRIC_WORDS = frozenset({
     "bethlehem", "noel", "yule", "krismas", "regalo", "belen", "parol",
 })
 
-_PH_REGIONAL_LANGUAGES = {"Cebuano", "Kapampangan", "Ilocano", "Hiligaynon", "Waray", "Bikol", "Chavacano", "Pangasinan"}
+_PH_REGIONAL_LANGUAGES = {
+    "Cebuano",
+    "Bislish",
+    "Kapampangan",
+    "Ilocano",
+    "Hiligaynon",
+    "Waray",
+    "Bikol",
+    "Chavacano",
+    "Pangasinan",
+}
 
 
 def detect_midi_specialty_genre(

@@ -29,6 +29,10 @@ DEFAULT_MAX_EXTRACT_BYTES = 8 * 1024 * 1024 * 1024  # 8 GB safety ceiling
 DEFAULT_MAX_EXTRACT_FILES = 150_000
 
 
+class _ArchiveLimitError(RuntimeError):
+    """Raised when an archive exceeds safety file-count or byte limits."""
+
+
 def is_archive_filename(filename: Optional[str]) -> bool:
     if not filename:
         return False
@@ -164,15 +168,19 @@ def extract_archive_to_dir(
                     if target is None:
                         continue
                     if len(extracted) >= max_files:
-                        raise RuntimeError(f"Archive exceeds maximum file limit ({max_files:,} files).")
+                        raise _ArchiveLimitError(
+                            f"Archive exceeds maximum file limit ({max_files:,} files)."
+                        )
                     total_bytes += max(0, info.file_size)
                     if total_bytes > max_bytes:
-                        raise RuntimeError("Archive exceeds maximum safe extracted size.")
+                        raise _ArchiveLimitError("Archive exceeds maximum safe extracted size.")
                     target.parent.mkdir(parents=True, exist_ok=True)
                     with zf.open(info, "r") as src, target.open("wb") as dst:
                         shutil.copyfileobj(src, dst, length=256 * 1024)
                     extracted.append(target)
             return extracted
+        except _ArchiveLimitError:
+            raise
         except (zipfile.BadZipFile, NotImplementedError, RuntimeError) as exc:
             # Deflate64 / LZMA / Zstd zips raise NotImplementedError in stdlib zipfile; fall through to 7z/tar.
             errors.append(f"zipfile: {exc}")

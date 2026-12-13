@@ -969,7 +969,9 @@
 }
 
 .mgmt-compact-pill {
-  position: relative;
+  position: absolute;
+  top: 0;
+  right: 0;
   z-index: 2;
   display: inline-flex;
   align-items: center;
@@ -1051,17 +1053,22 @@
 }
 
 .mgmt-expanded-shell {
-  display: grid;
-  grid-template-columns: 1fr;
-  transition: grid-template-columns 320ms cubic-bezier(0.22, 1, 0.36, 1);
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  width: 100%;
 }
 
 .mgmt-expanded-inner {
-  overflow: visible;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  width: 100%;
   min-width: 0;
 }
 
 .mgmt-expanded-items {
+  flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   gap: 0.65rem;
@@ -1086,19 +1093,25 @@
 }
 
 .mgmt-dock.is-fullscreen {
+  &.is-ready {
+    transition: width 300ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .mgmt-expanded-shell {
+    clip-path: inset(-24px -24px -32px 0px);
+  }
+
   &.is-consolidated {
+    width: var(--mgmt-compact-w, 5.75rem);
+
     .mgmt-compact-pill {
       opacity: 1;
       transform: translate3d(0, 0, 0) scale(1);
+      pointer-events: auto;
     }
 
     .mgmt-expanded-shell {
-      grid-template-columns: 0fr;
       pointer-events: none;
-    }
-
-    .mgmt-expanded-inner {
-      overflow: hidden;
     }
 
     .mgmt-expanded-items > * {
@@ -1109,6 +1122,8 @@
   }
 
   &.is-expanded {
+    width: var(--mgmt-expanded-w, auto);
+
     &::before {
       content: '';
       position: absolute;
@@ -1117,8 +1132,6 @@
     }
 
     .mgmt-compact-pill {
-      position: absolute;
-      right: 0;
       opacity: 0;
       transform: translate3d(-6px, 0, 0) scale(0.88);
       pointer-events: none;
@@ -1127,7 +1140,7 @@
     .mgmt-expanded-shell {
       position: relative;
       z-index: 1;
-      grid-template-columns: 1fr;
+      pointer-events: auto;
     }
 
     .mgmt-expanded-items > * {
@@ -1143,6 +1156,7 @@
   .group-avatar.exiting-avatar-ghost,
   .roster-more-exiting-ghost,
   .turns-banner .turns-banner-icon,
+  .mgmt-dock,
   .mgmt-compact-pill,
   .mgmt-expanded-shell,
   .mgmt-expanded-items > * {

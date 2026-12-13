@@ -126,12 +126,24 @@ export class CatalogDetailHeader {
         }
       };
 
+      let roFrame: number | null = null;
+      const scheduleMeasure = (): void => {
+        if (roFrame !== null) return;
+        roFrame = requestAnimationFrame(() => {
+          roFrame = null;
+          measure();
+        });
+      };
+
       const observer =
-        typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+        typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleMeasure) : null;
       this.ngZone.runOutsideAngular(() => observer?.observe(el));
 
       afterNextRender(() => measure(), { injector: this.injector });
-      onCleanup(() => observer?.disconnect());
+      onCleanup(() => {
+        if (roFrame !== null) cancelAnimationFrame(roFrame);
+        observer?.disconnect();
+      });
     });
   }
 }

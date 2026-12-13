@@ -76,12 +76,17 @@ def _cleanup_staging_dirs(dirs: list[Path]) -> None:
     dirs.clear()
 
 
-def _cleanup_preview_cache_on_exit() -> None:
+def clear_midi_preview_cache() -> None:
+    """Release any cached MIDI archive preview results and delete extracted temp staging dirs."""
     global _midi_preview_cache
     with _preview_lock:
         if _midi_preview_cache is not None:
             _cleanup_staging_dirs(_midi_preview_cache.get("staging_dirs") or [])
             _midi_preview_cache = None
+
+
+def _cleanup_preview_cache_on_exit() -> None:
+    clear_midi_preview_cache()
 
 
 atexit.register(_cleanup_preview_cache_on_exit)
@@ -794,14 +799,18 @@ def _run_batch_midi_archive(
         cached_hit: Optional[dict[str, Any]] = None
         if not dry_run:
             with _preview_lock:
-                if (
-                    _midi_preview_cache is not None
-                    and _midi_preview_cache.get("key") == cache_key
-                    and (time.monotonic() - float(_midi_preview_cache.get("created_at") or 0))
-                    < MIDI_PREVIEW_CACHE_TTL_SECONDS
-                ):
-                    cached_hit = _midi_preview_cache
-                    _midi_preview_cache = None
+                if _midi_preview_cache is not None:
+                    is_fresh = (
+                        _midi_preview_cache.get("key") == cache_key
+                        and (time.monotonic() - float(_midi_preview_cache.get("created_at") or 0))
+                        < MIDI_PREVIEW_CACHE_TTL_SECONDS
+                    )
+                    if is_fresh:
+                        cached_hit = _midi_preview_cache
+                        _midi_preview_cache = None
+                    else:
+                        _cleanup_staging_dirs(_midi_preview_cache.get("staging_dirs") or [])
+                        _midi_preview_cache = None
 
         if cached_hit is not None:
             winners_by_song = cached_hit["winners_by_song"]

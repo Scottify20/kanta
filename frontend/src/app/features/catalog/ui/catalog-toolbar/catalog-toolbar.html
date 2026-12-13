@@ -48,8 +48,8 @@
               class="control-pill fit-trigger"
               type="button"
               [class.active]="!!fitSinger()"
-              [class.is-icon-only]="compact() && !fitSinger()"
-              [appTooltip]="compact() ? (fitSinger() ? 'Voice fit: ' + fitSinger()!.name : 'Voice fit') : ''"
+              [class.is-icon-only]="!fitSinger()"
+              [appTooltip]="fitSinger() ? 'Voice fit: ' + fitSinger()!.name : 'Voice fit'"
               [attr.aria-label]="fitSinger() ? 'Voice fit: ' + fitSinger()!.name : 'Voice fit'"
             >
               @if (fitSinger(); as singer) {
@@ -57,7 +57,6 @@
                 <span class="pill-value">{{ singer.name }}</span>
               } @else {
                 <svg class="pill-icon" lucideMic [size]="17" aria-hidden="true"></svg>
-                <span class="pill-value fit-idle-label">Voice fit</span>
               }
               <svg class="chevron" lucideChevronDown [size]="16" aria-hidden="true"></svg>
             </button>
@@ -117,11 +116,10 @@
               popup-trigger
               class="control-pill"
               type="button"
-              [appTooltip]="compact() ? 'Language: ' + languageFilterLabel() : ''"
+              [appTooltip]="'Language: ' + languageFilterLabel()"
               [attr.aria-label]="'Language: ' + languageFilterLabel()"
             >
               <svg class="pill-icon" lucideLanguages [size]="16" aria-hidden="true"></svg>
-              <span class="pill-label">Language</span>
               <span class="pill-value">{{ languageFilterLabel() }}</span>
               <svg class="chevron" lucideChevronDown [size]="16" aria-hidden="true"></svg>
             </button>
@@ -187,11 +185,10 @@
             popup-trigger
             class="control-pill"
             type="button"
-            [appTooltip]="compact() ? 'Source: ' + sourceFilterLabel() : ''"
+            [appTooltip]="'Source: ' + sourceFilterLabel()"
             [attr.aria-label]="'Source: ' + sourceFilterLabel()"
           >
             <svg class="pill-icon" lucideMusic [size]="16" aria-hidden="true"></svg>
-            <span class="pill-label">Source</span>
             <span class="pill-value">{{ sourceFilterLabel() }}</span>
             <svg class="chevron" lucideChevronDown [size]="16" aria-hidden="true"></svg>
           </button>
@@ -245,11 +242,10 @@
             popup-trigger
             class="control-pill"
             type="button"
-            [appTooltip]="compact() ? 'Lyrics: ' + filterLabel() : ''"
+            [appTooltip]="'Lyrics: ' + filterLabel()"
             [attr.aria-label]="'Lyrics: ' + filterLabel()"
           >
             <svg class="pill-icon" lucideCaptions [size]="17" aria-hidden="true"></svg>
-            <span class="pill-label">Lyrics</span>
             <span class="pill-value">{{ filterLabel() }}</span>
             <svg class="chevron" lucideChevronDown [size]="16" aria-hidden="true"></svg>
           </button>
@@ -303,11 +299,10 @@
         popup-trigger
         class="control-pill"
         type="button"
-        [appTooltip]="compact() ? 'Sort: ' + sortLabel() : ''"
+        [appTooltip]="'Sort: ' + sortLabel()"
         [attr.aria-label]="'Sort: ' + sortLabel()"
       >
         <svg class="pill-icon" lucideArrowUpDown [size]="16" aria-hidden="true"></svg>
-        <span class="pill-label">Sort</span>
         <span class="pill-value">{{ sortLabel() }}</span>
         <svg class="chevron" lucideChevronDown [size]="16" aria-hidden="true"></svg>
       </button>

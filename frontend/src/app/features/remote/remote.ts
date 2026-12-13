@@ -175,11 +175,20 @@ export class RemoteApp {
     effect((onCleanup) => {
       const bar = this.tabBarEl()?.nativeElement;
       if (!bar || typeof ResizeObserver === 'undefined') return;
+      let barFrame: number | null = null;
+      const scheduleMeasure = (): void => {
+        if (barFrame !== null) return;
+        barFrame = requestAnimationFrame(() => {
+          barFrame = null;
+          this.measureIndicator();
+        });
+      };
       this.ngZone.runOutsideAngular(() => {
-        this.resizeObserver = new ResizeObserver(() => this.measureIndicator());
+        this.resizeObserver = new ResizeObserver(scheduleMeasure);
         this.resizeObserver.observe(bar);
       });
       onCleanup(() => {
+        if (barFrame !== null) cancelAnimationFrame(barFrame);
         this.resizeObserver?.disconnect();
         this.resizeObserver = null;
       });
@@ -189,10 +198,18 @@ export class RemoteApp {
     effect((onCleanup) => {
       const topBar = this.topBarEl()?.nativeElement;
       if (!topBar || typeof ResizeObserver === 'undefined') return;
+      let topBarFrame: number | null = null;
+      const scheduleTopBarSync = (): void => {
+        if (topBarFrame !== null) return;
+        topBarFrame = requestAnimationFrame(() => {
+          topBarFrame = null;
+          this.syncTopBarHeight();
+        });
+      };
       this.ngZone.runOutsideAngular(() => {
         this.syncTopBarHeight();
         this.syncOrientation();
-        this.topBarObserver = new ResizeObserver(this.syncTopBarHeight);
+        this.topBarObserver = new ResizeObserver(scheduleTopBarSync);
         this.topBarObserver.observe(topBar);
         window.addEventListener('resize', this.syncTopBarHeight, { passive: true });
         window.addEventListener('resize', this.syncOrientation, { passive: true });
@@ -200,6 +217,7 @@ export class RemoteApp {
         window.visualViewport?.addEventListener('resize', this.syncTopBarHeight);
       });
       onCleanup(() => {
+        if (topBarFrame !== null) cancelAnimationFrame(topBarFrame);
         this.topBarObserver?.disconnect();
         this.topBarObserver = null;
         window.removeEventListener('resize', this.syncTopBarHeight);

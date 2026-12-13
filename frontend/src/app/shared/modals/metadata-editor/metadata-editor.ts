@@ -1075,12 +1075,23 @@ export class MetadataEditor {
       this.measureIndicator();
 
       if (typeof ResizeObserver !== 'undefined') {
-        const observer = new ResizeObserver(() => this.ngZone.run(() => this.measureIndicator()));
+        let indFrame: number | null = null;
+        const scheduleIndicator = (): void => {
+          if (indFrame !== null) return;
+          indFrame = requestAnimationFrame(() => {
+            indFrame = null;
+            this.ngZone.run(() => this.measureIndicator());
+          });
+        };
+        const observer = new ResizeObserver(scheduleIndicator);
         this.ngZone.runOutsideAngular(() => {
           observer.observe(bar);
           for (const btn of buttons) observer.observe(btn.nativeElement);
         });
-        onCleanup(() => observer.disconnect());
+        onCleanup(() => {
+          if (indFrame !== null) cancelAnimationFrame(indFrame);
+          observer.disconnect();
+        });
       }
     });
 
@@ -1095,11 +1106,19 @@ export class MetadataEditor {
         return;
       }
 
-      const sync = (): void => this.updateStickyState(el);
+      const sync = (): void => {
+        if (el.isConnected) this.updateStickyState(el);
+      };
+      let roFrame: number | null = null;
+      const scheduleSync = (): void => {
+        if (roFrame !== null) return;
+        roFrame = requestAnimationFrame(() => {
+          roFrame = null;
+          this.ngZone.run(sync);
+        });
+      };
       const observer =
-        typeof ResizeObserver !== 'undefined'
-          ? new ResizeObserver(() => this.ngZone.run(sync))
-          : null;
+        typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleSync) : null;
 
       this.ngZone.runOutsideAngular(() => {
         observer?.observe(el);
@@ -1111,6 +1130,7 @@ export class MetadataEditor {
       const frame = requestAnimationFrame(sync);
       onCleanup(() => {
         cancelAnimationFrame(frame);
+        if (roFrame !== null) cancelAnimationFrame(roFrame);
         observer?.disconnect();
       });
     });

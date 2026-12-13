@@ -483,6 +483,7 @@ export class VocalRangeModal implements OnInit, AfterViewInit, OnDestroy {
   private canvasCssHeight = 0;
   private canvasObserver: ResizeObserver | null = null;
   private tabsObserver: ResizeObserver | null = null;
+  private tabsMeasureFrame: number | null = null;
   private measureFrame: number | null = null;
   private lockFlashTimer: ReturnType<typeof setTimeout> | null = null;
   private guideKeyTimer: ReturnType<typeof setTimeout> | null = null;
@@ -510,11 +511,19 @@ export class VocalRangeModal implements OnInit, AfterViewInit, OnDestroy {
         return;
       }
 
-      const sync = (): void => this.updateStickyState(el);
+      const sync = (): void => {
+        if (el.isConnected) this.updateStickyState(el);
+      };
+      let roFrame: number | null = null;
+      const scheduleSync = (): void => {
+        if (roFrame !== null) return;
+        roFrame = requestAnimationFrame(() => {
+          roFrame = null;
+          this.ngZone.run(sync);
+        });
+      };
       const observer =
-        typeof ResizeObserver !== 'undefined'
-          ? new ResizeObserver(() => this.ngZone.run(sync))
-          : null;
+        typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleSync) : null;
 
       this.ngZone.runOutsideAngular(() => {
         observer?.observe(el);
@@ -526,6 +535,7 @@ export class VocalRangeModal implements OnInit, AfterViewInit, OnDestroy {
       const frame = requestAnimationFrame(sync);
       onCleanup(() => {
         cancelAnimationFrame(frame);
+        if (roFrame !== null) cancelAnimationFrame(roFrame);
         observer?.disconnect();
       });
     });
@@ -533,12 +543,23 @@ export class VocalRangeModal implements OnInit, AfterViewInit, OnDestroy {
     effect((onCleanup) => {
       const canvas = this.canvasRef()?.nativeElement;
       if (!canvas) return;
-      const syncSize = (): void => this.syncCanvasSize(canvas);
+      const syncSize = (): void => {
+        if (canvas.isConnected) this.syncCanvasSize(canvas);
+      };
       syncSize();
-      const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncSize) : null;
+      let canvasFrame: number | null = null;
+      const scheduleCanvasSync = (): void => {
+        if (canvasFrame !== null) return;
+        canvasFrame = requestAnimationFrame(() => {
+          canvasFrame = null;
+          syncSize();
+        });
+      };
+      const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleCanvasSync) : null;
       this.ngZone.runOutsideAngular(() => ro?.observe(canvas));
       this.canvasObserver = ro;
       onCleanup(() => {
+        if (canvasFrame !== null) cancelAnimationFrame(canvasFrame);
         ro?.disconnect();
         if (this.canvasObserver === ro) this.canvasObserver = null;
       });
@@ -612,7 +633,13 @@ export class VocalRangeModal implements OnInit, AfterViewInit, OnDestroy {
   ngAfterViewInit(): void {
     const container = this.tabsEl()?.nativeElement;
     if (container && typeof ResizeObserver !== 'undefined') {
-      this.tabsObserver = new ResizeObserver(() => this.measureIndicator(false));
+      this.tabsObserver = new ResizeObserver(() => {
+        if (this.tabsMeasureFrame !== null) return;
+        this.tabsMeasureFrame = requestAnimationFrame(() => {
+          this.tabsMeasureFrame = null;
+          this.measureIndicator(false);
+        });
+      });
       this.tabsObserver.observe(container);
     }
     this.measureIndicator(true);
@@ -620,6 +647,10 @@ export class VocalRangeModal implements OnInit, AfterViewInit, OnDestroy {
 
   ngOnDestroy(): void {
     this.stopAnimationLoop();
+    if (this.tabsMeasureFrame !== null) {
+      cancelAnimationFrame(this.tabsMeasureFrame);
+      this.tabsMeasureFrame = null;
+    }
     this.canvasObserver?.disconnect();
     this.canvasObserver = null;
     if (this.lockFlashTimer) clearTimeout(this.lockFlashTimer);

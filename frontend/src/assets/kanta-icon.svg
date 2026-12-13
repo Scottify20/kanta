@@ -113,6 +113,7 @@
   </defs>
 
   <!-- Handheld Karaoke Microphone (tilted 43deg: purple head top-right, indigo grip bottom-left) -->
+  <g transform="translate(512, 512) scale(1.46) translate(-512.5, -490)">
   <g transform="translate(498, 502) rotate(43)">
     <!-- Tapered Deep Indigo Handle -->
     <path
@@ -193,4 +194,5 @@
   <use href="#kanta-sparkle" transform="translate(410, 246) scale(0.6)" />
   <use href="#kanta-sparkle" transform="translate(632, 682) scale(0.96)" />
   <use href="#kanta-sparkle" transform="translate(744, 578) scale(0.6)" />
+  </g>
 </svg>
