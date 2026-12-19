@@ -3,6 +3,7 @@ import { Subject, catchError, debounceTime, EMPTY, switchMap } from 'rxjs';
 import {
   AnnouncementIntroMode,
   PitchGuideMode,
+  ScoringDifficulty,
   SettingsService,
   UiDefaults,
 } from '../api/settings.service';
@@ -27,6 +28,10 @@ interface StoredPlaybackSettings {
   autoReflowMidiLyrics: boolean;
   autoFetchMissingMetadata: boolean;
   pitchGuideMode: PitchGuideMode;
+  scoringEnabled: boolean;
+  scoringDifficulty: ScoringDifficulty;
+  scoringStrictUnison: boolean;
+  scoringRecapAutoDismissSec: number;
 }
 
 const PITCH_GUIDE_MODE_KEY = 'kanta.pitchGuideMode';
@@ -34,6 +39,10 @@ const PITCH_GUIDE_CYCLE_ORDER: readonly PitchGuideMode[] = ['ribbon', 'dot', 'pr
 
 function isValidPitchGuideMode(value: unknown): value is PitchGuideMode {
   return value === 'off' || value === 'ribbon' || value === 'dot' || value === 'practice';
+}
+
+function isValidScoringDifficulty(value: unknown): value is ScoringDifficulty {
+  return value === 'casual' || value === 'standard' || value === 'studio';
 }
 
 const DEFAULTS: StoredPlaybackSettings = {
@@ -49,6 +58,10 @@ const DEFAULTS: StoredPlaybackSettings = {
   autoReflowMidiLyrics: true,
   autoFetchMissingMetadata: true,
   pitchGuideMode: 'ribbon',
+  scoringEnabled: false,
+  scoringDifficulty: 'casual',
+  scoringStrictUnison: false,
+  scoringRecapAutoDismissSec: 9,
 };
 
 function clamp(value: number, min: number, max: number): number {
@@ -131,6 +144,22 @@ function readLocal(): StoredPlaybackSettings {
             const seeded = globalThis.localStorage?.getItem(PITCH_GUIDE_MODE_KEY);
             return isValidPitchGuideMode(seeded) ? seeded : DEFAULTS.pitchGuideMode;
           })(),
+      scoringEnabled:
+        typeof parsed.scoringEnabled === 'boolean'
+          ? parsed.scoringEnabled
+          : DEFAULTS.scoringEnabled,
+      scoringDifficulty: isValidScoringDifficulty(parsed.scoringDifficulty)
+        ? parsed.scoringDifficulty
+        : DEFAULTS.scoringDifficulty,
+      scoringStrictUnison:
+        typeof parsed.scoringStrictUnison === 'boolean'
+          ? parsed.scoringStrictUnison
+          : DEFAULTS.scoringStrictUnison,
+      scoringRecapAutoDismissSec: clamp(
+        Math.round(Number(parsed.scoringRecapAutoDismissSec ?? DEFAULTS.scoringRecapAutoDismissSec)),
+        0,
+        15,
+      ),
     };
   } catch {
     return { ...DEFAULTS };
@@ -156,6 +185,10 @@ export class PlaybackSettingsService {
   readonly autoReflowMidiLyrics = signal(this.initial.autoReflowMidiLyrics);
   readonly autoFetchMissingMetadata = signal(this.initial.autoFetchMissingMetadata);
   readonly pitchGuideMode = signal<PitchGuideMode>(this.initial.pitchGuideMode);
+  readonly scoringEnabled = signal<boolean>(this.initial.scoringEnabled);
+  readonly scoringDifficulty = signal<ScoringDifficulty>(this.initial.scoringDifficulty);
+  readonly scoringStrictUnison = signal<boolean>(this.initial.scoringStrictUnison);
+  readonly scoringRecapAutoDismissSec = signal<number>(this.initial.scoringRecapAutoDismissSec);
 
   private pendingPatch: UiDefaults = {};
   private readonly syncRequests = new Subject<void>();
@@ -217,6 +250,20 @@ export class PlaybackSettingsService {
     }
     if (isValidPitchGuideMode(ui.pitch_guide_mode)) {
       this.pitchGuideMode.set(ui.pitch_guide_mode);
+    }
+    if (typeof ui.scoring_enabled === 'boolean') {
+      this.scoringEnabled.set(ui.scoring_enabled);
+    }
+    if (isValidScoringDifficulty(ui.scoring_difficulty)) {
+      this.scoringDifficulty.set(ui.scoring_difficulty);
+    }
+    if (typeof ui.scoring_strict_unison === 'boolean') {
+      this.scoringStrictUnison.set(ui.scoring_strict_unison);
+    }
+    if (typeof ui.scoring_recap_auto_dismiss_sec === 'number') {
+      this.scoringRecapAutoDismissSec.set(
+        clamp(Math.round(ui.scoring_recap_auto_dismiss_sec), 0, 15),
+      );
     }
     this.persistLocal();
   }
@@ -314,6 +361,32 @@ export class PlaybackSettingsService {
     return next;
   }
 
+  setScoringEnabled(enabled: boolean): void {
+    this.scoringEnabled.set(enabled);
+    this.persistLocal();
+    this.queueSync({ scoring_enabled: enabled });
+  }
+
+  setScoringDifficulty(difficulty: ScoringDifficulty): void {
+    if (!isValidScoringDifficulty(difficulty)) return;
+    this.scoringDifficulty.set(difficulty);
+    this.persistLocal();
+    this.queueSync({ scoring_difficulty: difficulty });
+  }
+
+  setScoringStrictUnison(strict: boolean): void {
+    this.scoringStrictUnison.set(strict);
+    this.persistLocal();
+    this.queueSync({ scoring_strict_unison: strict });
+  }
+
+  setScoringRecapAutoDismissSec(seconds: number): void {
+    const clamped = clamp(Math.round(seconds), 0, 15);
+    this.scoringRecapAutoDismissSec.set(clamped);
+    this.persistLocal();
+    this.queueSync({ scoring_recap_auto_dismiss_sec: clamped });
+  }
+
   private queueSync(patch: UiDefaults): void {
     this.pendingPatch = { ...this.pendingPatch, ...patch };
     this.syncRequests.next();
@@ -334,6 +407,10 @@ export class PlaybackSettingsService {
         autoReflowMidiLyrics: this.autoReflowMidiLyrics(),
         autoFetchMissingMetadata: this.autoFetchMissingMetadata(),
         pitchGuideMode: this.pitchGuideMode(),
+        scoringEnabled: this.scoringEnabled(),
+        scoringDifficulty: this.scoringDifficulty(),
+        scoringStrictUnison: this.scoringStrictUnison(),
+        scoringRecapAutoDismissSec: this.scoringRecapAutoDismissSec(),
       };
       globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify(snapshot));
       globalThis.localStorage?.setItem(PITCH_GUIDE_MODE_KEY, snapshot.pitchGuideMode);

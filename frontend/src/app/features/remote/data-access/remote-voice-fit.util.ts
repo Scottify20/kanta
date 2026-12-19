@@ -135,6 +135,9 @@ export function applyOptimisticCommandToNowPlaying<
     lyrics_display_mode?: 'original' | 'transliteration';
     lyrics_color_mode?: 'white' | 'automatic' | 'custom' | 'singer';
     lyrics_scale?: number;
+    pitch_guide_mode?: 'off' | 'ribbon' | 'dot' | 'practice';
+    scoring_enabled?: boolean;
+    scoring_difficulty?: 'casual' | 'standard' | 'studio';
     host_ui_scale?: number;
     updated_at_ms: number;
   },
@@ -387,6 +390,15 @@ export function applyOptimisticCommandToNowPlaying<
       }
       return nowPlaying;
     }
+    case 'pitch_guide_mode_set': {
+      const mode = payload?.['mode'];
+      if (mode === 'off' || mode === 'ribbon' || mode === 'dot' || mode === 'practice') {
+        return { ...nowPlaying, pitch_guide_mode: mode };
+      }
+      return nowPlaying;
+    }
+    case 'scoring_toggle':
+      return { ...nowPlaying, scoring_enabled: !nowPlaying.scoring_enabled };
     case 'host_ui_scale_set': {
       const scale = num('scale');
       if (scale === null) return nowPlaying;

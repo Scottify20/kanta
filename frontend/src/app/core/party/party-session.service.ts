@@ -230,6 +230,26 @@ export class PartySessionService {
     this.syncPlaybackKey();
   }
 
+  /** Softly updates a singer's in-memory learned tessitura without modifying saved manual bounds. */
+  applyLearnedTessitura(
+    singerId: string,
+    learned: { minHz: number; maxHz: number; weight: number; performances: number },
+  ): void {
+    const patch = {
+      learnedTessituraMinHz: learned.minHz,
+      learnedTessituraMaxHz: learned.maxHz,
+      learnedTessituraWeight: Math.max(0, Math.min(0.45, learned.weight)),
+      learnedTessituraPerformances: learned.performances,
+    };
+    this._savedProfiles.update((list) =>
+      list.map((p) => (p.id === singerId ? { ...p, ...patch } : p)),
+    );
+    this._roster.update((list) =>
+      list.map((p) => (p.id === singerId ? { ...p, ...patch } : p)),
+    );
+    this.syncPlaybackKey();
+  }
+
   hydrateUiFromBackend(ui?: UiDefaults | null): void {
     if (!ui) return;
     if (typeof ui.auto_adjust_key === 'boolean') {

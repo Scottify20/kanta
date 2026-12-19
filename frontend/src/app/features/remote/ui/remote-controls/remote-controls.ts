@@ -70,6 +70,13 @@ const LYRICS_COLOR_MODES = [
   { id: 'custom', label: 'Custom' },
 ] as const;
 
+const PITCH_GUIDE_MODES = [
+  { id: 'off', label: 'Off' },
+  { id: 'ribbon', label: 'Ribbon' },
+  { id: 'dot', label: 'Dot' },
+  { id: 'practice', label: 'Practice' },
+] as const;
+
 const GUIDE_PREF_STORAGE_KEY = 'kanta.remote.guidePref';
 
 function readGuidePref(): 'vocals' | 'melody' {
@@ -1045,6 +1052,32 @@ function readGuidePref(): 'vocals' | 'melody' {
                           }
                         </div>
                       </div>
+
+                      <div class="chip-block">
+                        <span class="sub-label">Pitch guide</span>
+                        <div class="chip-grid-4">
+                          @for (pm of pitchGuideModes; track pm.id) {
+                            <button
+                              type="button"
+                              class="mini-pill"
+                              [class.is-active]="(np.pitch_guide_mode ?? 'ribbon') === pm.id"
+                              (click)="trigger('pitch_guide_mode_set', { mode: pm.id })"
+                            >
+                              {{ pm.label }}
+                            </button>
+                          }
+                        </div>
+                      </div>
+
+                      <label class="switch-row">
+                        <span>Live scoring</span>
+                        <input
+                          type="checkbox"
+                          class="r-switch"
+                          [checked]="np.scoring_enabled === true"
+                          (change)="trigger('scoring_toggle')"
+                        />
+                      </label>
                     }
 
                     @if (api.hasPermission('party_manage')) {
@@ -1970,6 +2003,7 @@ export class RemoteControls {
   readonly pocketPresets = POCKET_PRESETS;
   readonly voiceFxPresets = VOICE_FX_PRESETS;
   readonly lyricsColorModes = LYRICS_COLOR_MODES;
+  readonly pitchGuideModes = PITCH_GUIDE_MODES;
 
   private lastLeadVocalsVol = 0.25;
   private lastBackingVocalsVol = 1;

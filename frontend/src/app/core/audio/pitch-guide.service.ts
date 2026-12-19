@@ -46,6 +46,9 @@ export class PitchGuideService {
   );
   readonly isPracticeMode = computed(() => this.mode() === 'practice');
   readonly isDotMode = computed(() => this.mode() === 'dot');
+  readonly isGuideNeeded = computed(
+    () => this.mode() !== 'off' || Boolean(this.playbackSettings.scoringEnabled?.()),
+  );
 
   private readonly cache = new Map<string, DecodedPitchGuide>();
   private pendingSong: Pick<SongManifest, 'artist' | 'album' | 'title'> | null = null;
@@ -79,11 +82,11 @@ export class PitchGuideService {
       untracked(() => this.micPitch.setSingerRangePrior(minMidi, maxMidi));
     });
 
-    // Lazily load guide data when switching away from `off`, and stop owned mic / retries when turning `off`.
+    // Lazily load guide data when pitch guide or scoring is active, and stop owned mic / retries when both are off.
     effect(() => {
-      const curMode = this.mode();
+      const needed = this.isGuideNeeded();
       untracked(() => {
-        if (curMode === 'off') {
+        if (!needed) {
           this.cancelInFlight();
           this.releaseOwnedMic();
           if (this.status() === 'loading' || this.status() === 'deferred') {
@@ -97,12 +100,12 @@ export class PitchGuideService {
       });
     });
 
-    // Manage mic ownership smoothly when playback starts/stops with Pitch Guide enabled.
+    // Manage mic ownership smoothly when playback starts/stops with Pitch Guide or Scoring enabled.
     effect(() => {
-      const curMode = this.mode();
+      const needed = this.isGuideNeeded();
       const playing = this.audioPlayer.isPlaying();
       untracked(() => {
-        if (curMode === 'off') {
+        if (!needed) {
           this.releaseOwnedMic();
           return;
         }
@@ -141,7 +144,7 @@ export class PitchGuideService {
     this.pendingSong = { artist: song.artist, album: song.album, title: song.title };
     this.activeSongKey.set(key);
 
-    if (this.mode() === 'off') {
+    if (!this.isGuideNeeded()) {
       // Zero network or mic overhead while disabled; remembered in `pendingSong` for instant wake-up.
       if (this.loadedKey !== key) {
         this.cancelInFlight();
@@ -185,7 +188,7 @@ export class PitchGuideService {
         cache: 'no-cache',
         signal: controller.signal,
       });
-      if (seq !== this.fetchSeq || this.mode() === 'off') return;
+      if (seq !== this.fetchSeq || !this.isGuideNeeded()) return;
 
       if (res.status === 202) {
         let retryMs = DEFAULT_RETRY_AFTER_MS;
@@ -201,7 +204,7 @@ export class PitchGuideService {
         } catch {
           // Use header/default retry interval.
         }
-        if (seq !== this.fetchSeq || this.mode() === 'off') return;
+        if (seq !== this.fetchSeq || !this.isGuideNeeded()) return;
         this.loadedKey = null;
         this.guide.set(null);
         this.status.set('deferred');
@@ -218,7 +221,7 @@ export class PitchGuideService {
       }
 
       const payload = (await res.json()) as PitchGuidePayload;
-      if (seq !== this.fetchSeq || this.mode() === 'off') return;
+      if (seq !== this.fetchSeq || !this.isGuideNeeded()) return;
 
       const decoded = decodePitchGuide(payload);
       if (this.cache.size >= MAX_CACHED_GUIDES) {
@@ -261,7 +264,7 @@ export class PitchGuideService {
     this.clearRetryTimer();
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
-      if (seq !== this.fetchSeq || this.mode() === 'off') return;
+      if (seq !== this.fetchSeq || !this.isGuideNeeded()) return;
       void this.loadForSong(song, false);
     }, retryMs);
   }

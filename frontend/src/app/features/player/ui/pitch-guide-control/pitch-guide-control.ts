@@ -9,10 +9,11 @@ import {
   LucideTarget,
 } from '@lucide/angular';
 
-import type { PitchGuideMode } from '../../../../core/api/settings.models';
+import type { PitchGuideMode, ScoringDifficulty } from '../../../../core/api/settings.models';
 import { AudioPlayerService } from '../../../../core/audio/audio-player.service';
 import { MicPitchService } from '../../../../core/audio/mic-pitch.service';
 import { PitchGuideService } from '../../../../core/audio/pitch-guide.service';
+import { PitchScoringService } from '../../../../core/audio/pitch-scoring.service';
 import { shiftedKeyLabel } from '../../../../core/audio/pitch-guide.util';
 import { PracticeLoopService } from '../../../../core/playback/practice-loop.service';
 import { ShortcutsService } from '../../../../core/shell/shortcuts.service';
@@ -53,6 +54,16 @@ const MODE_OPTIONS: readonly PitchGuideModeOption[] = [
   },
 ];
 
+const DIFFICULTY_OPTIONS: readonly {
+  id: ScoringDifficulty;
+  label: string;
+  hint: string;
+}[] = [
+  { id: 'casual', label: 'Casual', hint: '±1.0 st · Octave OK' },
+  { id: 'standard', label: 'Standard', hint: '±0.5 st · Balanced' },
+  { id: 'studio', label: 'Studio', hint: '±0.25 st · Strict unison' },
+];
+
 @Component({
   selector: 'app-pitch-guide-control',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -72,12 +83,20 @@ const MODE_OPTIONS: readonly PitchGuideModeOption[] = [
 })
 export class PitchGuideControl {
   readonly pitchGuide = inject(PitchGuideService);
+  readonly pitchScoring = inject(PitchScoringService);
   readonly practiceLoop = inject(PracticeLoopService);
   readonly micPitch = inject(MicPitchService);
   private readonly audioPlayer = inject(AudioPlayerService);
   private readonly shortcuts = inject(ShortcutsService);
 
   readonly options = MODE_OPTIONS;
+  readonly difficultyOptions = DIFFICULTY_OPTIONS;
+
+  readonly activeDifficultyHint = computed(
+    () =>
+      DIFFICULTY_OPTIONS.find((opt) => opt.id === this.pitchScoring.difficulty())?.hint ??
+      DIFFICULTY_OPTIONS[0].hint,
+  );
 
   readonly shortcutLabel = computed(() => this.shortcuts.labelFor('cycle-pitch-guide') || 'P');
 
@@ -137,5 +156,17 @@ export class PitchGuideControl {
 
   cycleCountIn(): void {
     this.practiceLoop.cycleCountIn();
+  }
+
+  setScoringEnabled(enabled: boolean): void {
+    this.pitchScoring.setScoringEnabled(enabled);
+  }
+
+  setDifficulty(diff: ScoringDifficulty): void {
+    this.pitchScoring.setDifficulty(diff);
+  }
+
+  setStrictUnison(strict: boolean): void {
+    this.pitchScoring.setStrictUnison(strict);
   }
 }

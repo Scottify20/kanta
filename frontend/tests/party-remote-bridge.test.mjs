@@ -586,6 +586,87 @@ describe('executeRemotePlaybackCommand', () => {
     expect(remoteCommandToastCategory('voice_fx_preset_set')).toBe('remote-mix');
     expect(remoteCommandToastCategory('party_round_robin_toggle')).toBe('remote-party');
     expect(remoteCommandToastCategory('host_ui_scale_set')).toBe('remote-party');
+    expect(remoteCommandToastCategory('pitch_guide_mode_set')).toBe('remote-party');
+    expect(remoteCommandToastCategory('scoring_toggle')).toBe('remote-party');
+    expect(remoteCommandToastCategory('recap_next')).toBe('remote-party');
+  });
+
+  it('executes pitch guide, scoring toggle, and recap commands cleanly', async () => {
+    const modeSpy = vi.fn();
+    let scoringVal = false;
+    const scoringSpy = vi.fn((v) => {
+      scoringVal = v;
+    });
+    const dismissSpy = vi.fn();
+    const pauseSpy = vi.fn();
+
+    const deps = {
+      isPlaying: () => true,
+      hasMedia: () => true,
+      hasCurrentSong: () => true,
+      togglePlayback: vi.fn(),
+      playCurrentSong: vi.fn(),
+      playNext: vi.fn(),
+      semitoneShift: () => 0,
+      setSemitoneShift: vi.fn(),
+      playbackMode: () => 'audio',
+      vocalsVolume: () => 0,
+      setVocalsVolume: vi.fn(),
+      hasMidiMelodyChannel: () => false,
+      melodyGuideMode: () => 'off',
+      setMelodyGuideMode: vi.fn(),
+      melodyGuideVolume: () => 0,
+      setMelodyGuideVolume: vi.fn(),
+      micActive: () => true,
+      micMuted: () => false,
+      setMicMuted: vi.fn(),
+      setPitchGuideMode: modeSpy,
+      scoringEnabled: () => scoringVal,
+      setScoringEnabled: scoringSpy,
+      dismissRecap: dismissSpy,
+      toggleRecapCountdownPause: pauseSpy,
+    };
+    const state = { lastStudioGuideVolume: 0.25 };
+
+    const pg = await executeRemotePlaybackCommand(
+      { id: '1', action: 'pitch_guide_mode_set', payload: { mode: 'practice' }, client_id: 'c1', actor_name: 'Alex', ts_ms: 1 },
+      deps,
+      state,
+    );
+    expect(pg.executed).toBe(true);
+    expect(modeSpy).toHaveBeenCalledWith('practice');
+
+    const sc = await executeRemotePlaybackCommand(
+      { id: '2', action: 'scoring_toggle', payload: {}, client_id: 'c1', actor_name: 'Alex', ts_ms: 2 },
+      deps,
+      state,
+    );
+    expect(sc.executed).toBe(true);
+    expect(scoringSpy).toHaveBeenCalledWith(true);
+
+    const rd = await executeRemotePlaybackCommand(
+      { id: '3', action: 'recap_dismiss', payload: {}, client_id: 'c1', actor_name: 'Alex', ts_ms: 3 },
+      deps,
+      state,
+    );
+    expect(rd.executed).toBe(true);
+    expect(dismissSpy).toHaveBeenCalledWith(false);
+
+    const rn = await executeRemotePlaybackCommand(
+      { id: '4', action: 'recap_next', payload: {}, client_id: 'c1', actor_name: 'Alex', ts_ms: 4 },
+      deps,
+      state,
+    );
+    expect(rn.executed).toBe(true);
+    expect(dismissSpy).toHaveBeenCalledWith(true);
+
+    const rp = await executeRemotePlaybackCommand(
+      { id: '5', action: 'recap_pause_timer', payload: {}, client_id: 'c1', actor_name: 'Alex', ts_ms: 5 },
+      deps,
+      state,
+    );
+    expect(rp.executed).toBe(true);
+    expect(pauseSpy).toHaveBeenCalledTimes(1);
   });
 });
 

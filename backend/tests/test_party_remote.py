@@ -1442,6 +1442,126 @@ class PartyGatewayLifecycleTests(unittest.TestCase):
             },
         )
 
+    def test_recap_sync_scoring_telemetry_and_permissions(self):
+        from app.main import app as host_app
+
+        async def _setup():
+            await party_hub.activate(8040)
+            with patch("app.services.party.state.settings_service.update_ui_settings"):
+                await party_hub.update_config(permission_preset="full")
+
+        asyncio.run(_setup())
+        host_client = TestClient(host_app)
+        remote_client = TestClient(create_remote_app())
+        headers = {"X-Party-Token": party_hub.token, "X-Party-Client-Id": "g-recap"}
+
+        # Sync pitch guide & scoring telemetry via loopback now-playing endpoint.
+        np_res = host_client.put(
+            "/api/party-remote/now-playing",
+            json={
+                "pitch_guide_mode": "practice",
+                "scoring_enabled": True,
+                "scoring_difficulty": "studio",
+            },
+        )
+        self.assertEqual(np_res.status_code, 200)
+        self.assertEqual(party_hub.now_playing["pitch_guide_mode"], "practice")
+        self.assertTrue(party_hub.now_playing["scoring_enabled"])
+        self.assertEqual(party_hub.now_playing["scoring_difficulty"], "studio")
+
+        # Push compact recap payload and verify cover_url rewriting in guest snapshot.
+        recap_res = host_client.put(
+            "/api/party-remote/recap",
+            json={
+                "recap": {
+                    "id": "recap-xyz",
+                    "song_key": "A::B::C",
+                    "display_title": "Test Song",
+                    "display_artist": "Test Artist",
+                    "cover_url": "/media/A/B/C/cover.jpg?v=2",
+                    "singer_id": "s1",
+                    "singer_name": "Alex",
+                    "singer_color": "#71cfa9",
+                    "scorable": True,
+                    "score": 93,
+                    "rank": "S",
+                    "rank_label": "Headliner",
+                    "pitch_accuracy": 94.2,
+                    "tone_stability": 91.5,
+                    "timing_phrasing": 92.0,
+                    "dynamics_range": 90.0,
+                    "difficulty": "studio",
+                    "is_new_best": True,
+                    "best_score": 93,
+                    "takeaway": "Trended ~18¢ flat on phrase notes (B3–D4)",
+                    "has_next": True,
+                    "auto_dismiss_sec": 9,
+                }
+            },
+        )
+        self.assertEqual(recap_res.status_code, 200)
+
+        with patch("app.services.party.gateway.build_queue_snapshot", return_value={"karaoke_queue": []}):
+            snap = remote_client.get("/rapi/session", headers=headers)
+        self.assertEqual(snap.status_code, 200)
+        body = snap.json()
+        self.assertEqual(body["now_playing"]["pitch_guide_mode"], "practice")
+        self.assertTrue(body["now_playing"]["scoring_enabled"])
+        self.assertEqual(body["now_playing"]["scoring_difficulty"], "studio")
+        self.assertIsNotNone(body["active_recap"])
+        self.assertEqual(body["active_recap"]["score"], 93)
+        self.assertEqual(body["active_recap"]["rank"], "S")
+        self.assertTrue(body["active_recap"]["cover_url"].startswith("/rapi/cover/default/"))
+
+        # Full preset permits pitch guide, scoring toggle, recap_dismiss, and recap_next.
+        for action, payload in (
+            ("pitch_guide_mode_set", {"mode": "dot"}),
+            ("scoring_toggle", {}),
+            ("recap_dismiss", {}),
+            ("recap_next", {}),
+            ("recap_pause_timer", {}),
+        ):
+            r = remote_client.post("/rapi/command", headers=headers, json={"action": action, "payload": payload})
+            self.assertEqual(r.status_code, 202, f"Expected 202 for {action} in full preset")
+
+        # Basic preset permits recap_next/recap_dismiss but blocks lyrics_controls actions.
+        async def _set_preset(preset):
+            with patch("app.services.party.state.settings_service.update_ui_settings"):
+                await party_hub.update_config(permission_preset=preset)
+
+        asyncio.run(_set_preset("basic"))
+        self.assertEqual(
+            remote_client.post("/rapi/command", headers=headers, json={"action": "recap_next"}).status_code,
+            202,
+        )
+        self.assertEqual(
+            remote_client.post("/rapi/command", headers=headers, json={"action": "recap_dismiss"}).status_code,
+            202,
+        )
+        self.assertEqual(
+            remote_client.post(
+                "/rapi/command", headers=headers, json={"action": "pitch_guide_mode_set", "payload": {"mode": "off"}}
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            remote_client.post("/rapi/command", headers=headers, json={"action": "scoring_toggle"}).status_code,
+            403,
+        )
+
+        # Queue-only blocks all four actions.
+        asyncio.run(_set_preset("queue_only"))
+        for action in ("recap_next", "recap_dismiss", "pitch_guide_mode_set", "scoring_toggle"):
+            self.assertEqual(
+                remote_client.post("/rapi/command", headers=headers, json={"action": action}).status_code,
+                403,
+            )
+
+        # Clear recap cleanly.
+        clear_res = host_client.put("/api/party-remote/recap", json={"recap": None})
+        self.assertEqual(clear_res.status_code, 200)
+        self.assertIsNone(party_hub.active_recap)
+
 
 if __name__ == "__main__":
     unittest.main()

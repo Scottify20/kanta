@@ -39,6 +39,7 @@ import { PlayerControllerService } from './data-access/player-controller.service
 import { LyricsStage } from './ui/lyrics-stage/lyrics-stage';
 import { PartyHeaderStrip } from './ui/party-header-strip/party-header-strip';
 import { PlayerDock } from './ui/player-dock/player-dock';
+import { ScoringRecapModal } from './ui/scoring-recap-modal/scoring-recap-modal';
 
 const MORPH_EASING = 'cubic-bezier(0.22, 1, 0.36, 1)';
 const ENTRY_MORPH_MS = 480;
@@ -54,6 +55,7 @@ const EXIT_MORPH_MS = 460;
     LyricsStage,
     PlayerDock,
     PartyHeaderStrip,
+    ScoringRecapModal,
     LucideCheck,
     LucideLayoutGrid,
     LucideListMusic,

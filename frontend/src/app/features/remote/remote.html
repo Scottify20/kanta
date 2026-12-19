@@ -270,6 +270,11 @@
         <app-remote-metadata-editor />
       }
     }
+    @defer (when api.visibleRecap()) {
+      @if (api.visibleRecap()) {
+        <app-remote-recap-sheet class="rsheet-host" animate.enter="rsheet-enter" animate.leave="rsheet-leave" />
+      }
+    }
     <app-remote-select-host />
   </div>
 }

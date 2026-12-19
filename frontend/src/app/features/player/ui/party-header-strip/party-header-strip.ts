@@ -39,12 +39,10 @@ import { SongAssignmentDialog } from '../../../../shared/modals/song-assignment-
 import { Tooltip } from '../../../../shared/directives/tooltip.directive';
 import { PopupStateService } from '../../../../core/shell/popup-state.service';
 import { LayoutService } from '../../../../core/shell/layout.service';
-import {
-  PartySessionService,
-  QueueSingerAssignment,
-  UserProfile,
-} from '../../../../core/party/party-session.service';
+import { PartySessionService, QueueSingerAssignment, UserProfile } from '../../../../core/party/party-session.service';
 import { PartyRemoteService } from '../../../../core/party/party-remote.service';
+import { PitchGuideService } from '../../../../core/audio/pitch-guide.service';
+import { PitchScoringService } from '../../../../core/audio/pitch-scoring.service';
 import { PlaybackActions } from '../../../../core/playback/playback-actions.service';
 import { SongsService } from '../../../../core/api/songs.service';
 import { ToastAvatar, ToastService } from '../../../../core/shell/toast.service';
@@ -147,7 +145,28 @@ export class PartyHeaderStrip {
 
   protected readonly party = inject(PartySessionService);
   protected readonly partyRemote = inject(PartyRemoteService);
+  protected readonly pitchGuide = inject(PitchGuideService);
+  protected readonly pitchScoring = inject(PitchScoringService);
   protected readonly hoverGroups = inject(PopupHoverGroupService);
+
+  protected readonly showScorePill = computed(
+    () =>
+      this.pitchScoring.scoringEnabled() &&
+      this.playing() &&
+      this.pitchGuide.status() === 'ready',
+  );
+  protected readonly scoreRingCircumference = 2 * Math.PI * 7.5;
+  protected readonly scoreRingOffset = computed(() => {
+    const score = this.pitchScoring.liveScore();
+    if (score === null) return this.scoreRingCircumference;
+    const clamped = Math.max(0, Math.min(100, score));
+    return this.scoreRingCircumference * (1 - clamped / 100);
+  });
+  protected readonly scorePillLabel = computed(() => {
+    if (!this.pitchScoring.liveScorable()) return 'Free';
+    const score = this.pitchScoring.liveScore();
+    return score === null ? '—' : String(score);
+  });
   private readonly playbackActions = inject(PlaybackActions);
   private readonly songs = inject(SongsService);
   private readonly queue = inject(QueueService);

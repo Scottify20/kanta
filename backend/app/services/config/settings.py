@@ -93,6 +93,10 @@ _FALLBACK_DEFAULTS: dict[str, Any] = {
         "mini_lyrics_scale": 1.0,
         "lyrics_display_mode": "transliteration",
         "pitch_guide_mode": "ribbon",
+        "scoring_enabled": False,
+        "scoring_difficulty": "casual",
+        "scoring_strict_unison": False,
+        "scoring_recap_auto_dismiss_sec": 9,
         "google_transliteration_enabled": True,
         "auto_adjust_key": True,
         "round_robin_enabled": False,
@@ -258,8 +262,14 @@ def sanitize_ui_patch(patch: dict[str, Any]) -> dict[str, Any]:
         cleaned["lyrics_display_mode"] = patch["lyrics_display_mode"]
     if "pitch_guide_mode" in patch and patch["pitch_guide_mode"] in ("off", "ribbon", "dot", "practice"):
         cleaned["pitch_guide_mode"] = patch["pitch_guide_mode"]
+    if "scoring_difficulty" in patch and patch["scoring_difficulty"] in ("casual", "standard", "studio"):
+        cleaned["scoring_difficulty"] = patch["scoring_difficulty"]
+    if "scoring_recap_auto_dismiss_sec" in patch and isinstance(patch["scoring_recap_auto_dismiss_sec"], (int, float)):
+        cleaned["scoring_recap_auto_dismiss_sec"] = int(max(0, min(15, round(float(patch["scoring_recap_auto_dismiss_sec"])))))
     for bool_key in (
         "reduced_glass",
+        "scoring_enabled",
+        "scoring_strict_unison",
         "google_transliteration_enabled",
         "auto_adjust_key",
         "round_robin_enabled",

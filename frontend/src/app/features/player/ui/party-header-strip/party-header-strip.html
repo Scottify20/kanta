@@ -11,6 +11,36 @@
     (trackSelected)="trackSelected.emit($event)"
   />
 
+  <!-- Minimal Unobtrusive Live Scoring Pill (hidden when scoring is off) -->
+  @if (showScorePill()) {
+    <div
+      class="live-score-pill"
+      [class.is-free]="!pitchScoring.liveScorable()"
+      [appTooltip]="
+        pitchScoring.liveScorable()
+          ? 'Live accuracy · ' + (pitchScoring.difficulty() === 'studio' ? 'Studio' : pitchScoring.difficulty() === 'standard' ? 'Standard' : 'Casual')
+          : 'Free Sing track'
+      "
+      tooltipPosition="below"
+      aria-live="off"
+    >
+      <svg class="score-ring" viewBox="0 0 20 20" aria-hidden="true">
+        <circle class="ring-track" cx="10" cy="10" r="7.5" />
+        @if (pitchScoring.liveScorable() && pitchScoring.liveScore() !== null) {
+          <circle
+            class="ring-fill"
+            cx="10"
+            cy="10"
+            r="7.5"
+            [attr.stroke-dasharray]="scoreRingCircumference"
+            [attr.stroke-dashoffset]="scoreRingOffset()"
+          />
+        }
+      </svg>
+      <span class="score-pill-val">{{ scorePillLabel() }}</span>
+    </div>
+  }
+
   <!-- Click-to-arm hover-scrubbing group for Party Header popups -->
   <div #partyPopupGroup class="party-popup-group" data-popup-hover-group="party-header">
     @if (party.roster().length) {

@@ -3,6 +3,7 @@ from typing import Any, Optional
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
+from app.services.catalog.db.performances import get_learned_tessitura_map
 from app.services.config import profiles as profile_service
 
 router = APIRouter(prefix="/api/profiles", tags=["Profiles"])
@@ -31,7 +32,29 @@ class ProfilesSyncRequest(BaseModel):
 
 @router.get("")
 def get_profiles() -> list[dict[str, Any]]:
-    return profile_service.list_profiles()
+    profiles = profile_service.list_profiles()
+    if not profiles:
+        return profiles
+    try:
+        learned_map = get_learned_tessitura_map([p["id"] for p in profiles if p.get("id")])
+    except Exception:
+        return profiles
+    enriched: list[dict[str, Any]] = []
+    for p in profiles:
+        learned = learned_map.get(p.get("id", ""))
+        if learned:
+            enriched.append(
+                {
+                    **p,
+                    "learnedTessituraMinHz": learned["min_hz"],
+                    "learnedTessituraMaxHz": learned["max_hz"],
+                    "learnedTessituraWeight": learned["blend_weight"],
+                    "learnedTessituraPerformances": learned["performance_count"],
+                }
+            )
+        else:
+            enriched.append(p)
+    return enriched
 
 
 @router.put("/{profile_id}")

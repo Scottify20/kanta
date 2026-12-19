@@ -20,6 +20,7 @@ import { LyricsColorService } from '../../../core/playback/lyrics-color.service'
 import { LyricsService } from '../../../core/api/lyrics.service';
 import { MelodyGuideSynthService } from '../../../core/audio/melody-guide-synth.service';
 import { PitchGuideService } from '../../../core/audio/pitch-guide.service';
+import { PitchScoringService } from '../../../core/audio/pitch-scoring.service';
 import {
   MidiKaraokePlayerService,
   MidiPlaybackSource,
@@ -77,6 +78,7 @@ export class PlayerControllerService {
   readonly audioPlayer = inject(AudioPlayerService);
   readonly melodyGuide = inject(MelodyGuideSynthService);
   readonly pitchGuide = inject(PitchGuideService);
+  readonly pitchScoring = inject(PitchScoringService);
   readonly practiceLoop = inject(PracticeLoopService);
   readonly lyricsColors = inject(LyricsColorService);
   readonly playbackSettings = inject(PlaybackSettingsService);
@@ -319,7 +321,30 @@ export class PlayerControllerService {
       setPlaybackMode: (mode) => this.setPlaybackMode(mode),
       playFirstQueued: () => this.playFirstQueuedTrack(),
     });
-    this.destroyRef.onDestroy(() => unbindTransport());
+    const unbindRecap = this.pitchScoring.bindRecapHandlers({
+      onAdvanceNext: () => {
+        void this.playNext().catch((error: unknown) => {
+          console.error('Auto-advance failed:', error);
+          this.playbackError.set('Could not advance to the next track.');
+        });
+      },
+      onSingAgain: () => {
+        this.audioPlayer.seek(0);
+        void this.audioPlayer.play();
+      },
+      onLoopHardestPhrase: (phrase) => {
+        this.pitchGuide.setMode('practice');
+        const dur = this.mediaDurationSeconds() || Math.max(phrase.endMs / 1000 + 2, 10);
+        this.practiceLoop.setRange(phrase.startMs / 1000, phrase.endMs / 1000, dur);
+        this.practiceLoop.enabled.set(true);
+        this.practiceLoop.jumpToLoopStart();
+        void this.audioPlayer.play();
+      },
+    });
+    this.destroyRef.onDestroy(() => {
+      unbindTransport();
+      unbindRecap();
+    });
 
     effect(() => {
       this.transport.sync({
@@ -543,6 +568,13 @@ export class PlayerControllerService {
     });
 
     this.audioPlayer.trackEnded.pipe(takeUntilDestroyed()).subscribe(() => {
+      const recap = this.pitchScoring.finalizeTrackForRecap(
+        this.selectedManifest(),
+        this.hasNext(),
+      );
+      if (recap) {
+        return;
+      }
       void this.playNext().catch((error: unknown) => {
         console.error('Auto-advance failed:', error);
         this.playbackError.set('Could not advance to the next track.');
@@ -934,6 +966,9 @@ export class PlayerControllerService {
   }
 
   async playPrevious(): Promise<void> {
+    if (this.pitchScoring.activeRecap()) {
+      this.pitchScoring.dismissRecap(false);
+    }
     if (this.audioPlayer.currentTime() > 3 || this.currentQueueIndex() <= 0) {
       if (this.selectedManifest()) {
         if (this.gate.isInGatePhase()) {
@@ -948,6 +983,9 @@ export class PlayerControllerService {
   }
 
   async playNext(): Promise<void> {
+    if (this.pitchScoring.activeRecap()) {
+      this.pitchScoring.dismissRecap(false);
+    }
     if (!this.hasNext()) {
       const items = playableQueueItems(this.queueSnapshot().karaoke_queue);
       if (this.currentQueueIndex() >= items.length - 1) {
@@ -965,6 +1003,9 @@ export class PlayerControllerService {
   selectTrack(track: QueueItem, originRect?: DOMRect | null): void {
     if (track.priority !== 1 || ['failed', 'cancelled', 'cancelling'].includes(track.status)) {
       return;
+    }
+    if (this.pitchScoring.activeRecap()) {
+      this.pitchScoring.dismissRecap(false);
     }
     this.gate.setOrigin(originRect);
     this.playbackError.set('');
@@ -1270,6 +1311,7 @@ export class PlayerControllerService {
     this.audioPlayer.release();
     this.melodyGuide.clear();
     this.pitchGuide.clear();
+    this.pitchScoring.dismissRecap(false);
     this.practiceLoop.clearLoop();
     this.audioPlayer.setMediaMetadata(null);
     this.lyricsService.clearLyrics();

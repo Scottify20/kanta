@@ -416,6 +416,7 @@ export class MicPitchService {
   private singerRangeMaxMidi: number | null = null;
   private guideVocalGain = 0;
   private readonly pitchSampleBuffer: MicPitchSample[] = [];
+  private readonly pitchSampleListeners = new Set<(sample: MicPitchSample) => void>();
   private lastUiTelemetryPerfMs = 0;
   private latestSnapshot: LivePitchSnapshot = {
     perfMs: 0,
@@ -657,6 +658,14 @@ export class MicPitchService {
   getLatestPitchSample(): MicPitchSample | null {
     const len = this.pitchSampleBuffer.length;
     return len > 0 ? this.pitchSampleBuffer[len - 1] : null;
+  }
+
+  /** Subscribes to latency-compensated, bleed-gated mic frames outside Angular's zone. */
+  onPitchSample(listener: (sample: MicPitchSample) => void): () => void {
+    this.pitchSampleListeners.add(listener);
+    return () => {
+      this.pitchSampleListeners.delete(listener);
+    };
   }
 
   getLiveRegisterSnapshot(comfortMidMidi?: number | null): LiveRegisterSnapshot | null {
@@ -1898,7 +1907,7 @@ export class MicPitchService {
       this.audioPlayer.getLiveCurrentTime() * 1000 - (inputLatencyMs + stemOutMs) * tempo,
     );
 
-    this.pitchSampleBuffer.push({
+    const sample: MicPitchSample = {
       capturedPerfMs,
       songTimeMs,
       midi: finalMidi,
@@ -1907,9 +1916,15 @@ export class MicPitchService {
       rmsDb: postTrimDb,
       isSinging: singingNow,
       bleedRejected,
-    });
+    };
+    this.pitchSampleBuffer.push(sample);
     if (this.pitchSampleBuffer.length > MAX_PITCH_SAMPLES) {
       this.pitchSampleBuffer.shift();
+    }
+    if (this.pitchSampleListeners.size > 0) {
+      for (const listener of this.pitchSampleListeners) {
+        listener(sample);
+      }
     }
 
     this.latestSnapshot = {

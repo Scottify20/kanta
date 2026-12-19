@@ -1,0 +1,161 @@
+<app-modal-shell
+  [open]="!!recap()"
+  maxWidth="29rem"
+  ariaLabel="Performance recap"
+  (closed)="dismiss.emit()"
+>
+  @if (recap(); as r) {
+    <article class="recap-card" [style.--rank-color]="rankTone()">
+      <header class="recap-head">
+        <div class="recap-art">
+          @if (r.coverUrl) {
+            <img [src]="r.coverUrl" alt="" width="48" height="48" decoding="async" />
+          } @else {
+            <svg lucideMusic [size]="20" aria-hidden="true"></svg>
+          }
+        </div>
+
+        <div class="recap-meta">
+          <h2 class="recap-title">{{ r.displayTitle }}</h2>
+          <p class="recap-sub">
+            <span>{{ r.displayArtist }}</span>
+            @if (r.singerName) {
+              <span aria-hidden="true">·</span>
+              <span class="singer-tag" [style.--singer-color]="r.singerColor">{{ r.singerName }}</span>
+            }
+          </p>
+        </div>
+
+        <button
+          type="button"
+          class="recap-close"
+          aria-label="Close recap"
+          (click)="dismiss.emit()"
+        >
+          <svg lucideX [size]="16" aria-hidden="true"></svg>
+        </button>
+      </header>
+
+      @if (r.scorable && r.score !== null) {
+        <div class="recap-hero">
+          <div class="hero-ring-wrap">
+            <svg class="hero-ring" viewBox="0 0 100 100" aria-hidden="true">
+              <circle class="ring-bg" cx="50" cy="50" r="44" />
+              <circle
+                class="ring-val"
+                cx="50"
+                cy="50"
+                r="44"
+                [attr.stroke-dasharray]="ringCircumference"
+                [attr.stroke-dashoffset]="ringOffset()"
+              />
+            </svg>
+            <div class="hero-score-copy">
+              <strong class="hero-score tabular">{{ r.score }}</strong>
+              <span class="hero-denom">/ 100</span>
+            </div>
+          </div>
+
+          <div class="hero-badges">
+            <span class="rank-badge">
+              <span class="rank-letter">{{ r.rank }}</span>
+              <span class="rank-label">{{ r.rankLabel }}</span>
+            </span>
+
+            <span class="diff-chip">{{ difficultyLabel() }}</span>
+
+            @if (r.isNewBest) {
+              <span class="best-chip">
+                <svg lucideTrophy [size]="12" aria-hidden="true"></svg>
+                <span>New Best</span>
+              </span>
+            } @else if (r.bestScore !== null) {
+              <span class="best-muted tabular">Best {{ r.bestScore }}</span>
+            }
+          </div>
+        </div>
+
+        <div class="metrics-grid" aria-label="Score breakdown">
+          @for (row of subMetricRows(); track row.label) {
+            <div class="metric-row">
+              <div class="metric-head">
+                <span>{{ row.label }}</span>
+                <strong class="tabular">{{ row.value }}</strong>
+              </div>
+              <div class="metric-track" aria-hidden="true">
+                <div
+                  class="metric-fill"
+                  [style.background]="row.color"
+                  [style.width.%]="row.value"
+                ></div>
+              </div>
+            </div>
+          }
+        </div>
+
+        @if (r.isPracticeMode && r.takeaway) {
+          <div class="coaching-box" role="note">
+            <svg lucideSparkles [size]="15" class="coaching-icon" aria-hidden="true"></svg>
+            <div class="coaching-copy">
+              <p>{{ r.takeaway }}</p>
+              @if (r.hardestPhrase) {
+                <small class="tabular">{{ hardestPhraseLabel() }}</small>
+              }
+            </div>
+          </div>
+        }
+      } @else {
+        <div class="free-sing-body">
+          <div class="free-sing-icon" aria-hidden="true">
+            <svg lucideSparkles [size]="28"></svg>
+          </div>
+          <h3>Free Sing Complete</h3>
+          <p>{{ freeSingLabel() }}</p>
+        </div>
+      }
+
+      <footer class="recap-actions">
+        @if (r.isPracticeMode && r.hardestPhrase) {
+          <button type="button" class="recap-btn is-primary" (click)="loopHardest.emit()">
+            <svg lucideRepeat [size]="15" aria-hidden="true"></svg>
+            <span>Loop Hardest Phrase</span>
+          </button>
+          <button type="button" class="recap-btn" (click)="singAgain.emit()">
+            <svg lucideRotateCcw [size]="15" aria-hidden="true"></svg>
+            <span>Sing again</span>
+          </button>
+        } @else {
+          @if (countdownSec() !== null && !r.isPracticeMode) {
+            <button
+              type="button"
+              class="recap-btn is-icon"
+              [attr.aria-label]="countdownPaused() ? 'Resume countdown' : 'Pause countdown'"
+              (click)="togglePauseCountdown.emit()"
+            >
+              @if (countdownPaused()) {
+                <svg lucidePlay [size]="15" aria-hidden="true"></svg>
+              } @else {
+                <svg lucidePause [size]="15" aria-hidden="true"></svg>
+              }
+            </button>
+          }
+
+          <button type="button" class="recap-btn" (click)="singAgain.emit()">
+            <svg lucideRotateCcw [size]="15" aria-hidden="true"></svg>
+            <span>Sing again</span>
+          </button>
+
+          <button type="button" class="recap-btn is-primary" (click)="advanceNext.emit()">
+            <svg lucideSkipForward [size]="15" aria-hidden="true"></svg>
+            <span class="tabular">
+              {{ r.hasNext ? 'Next song' : 'Done' }}
+              @if (countdownSec(); as cd) {
+                ({{ cd }}s)
+              }
+            </span>
+          </button>
+        }
+      </footer>
+    </article>
+  }
+</app-modal-shell>

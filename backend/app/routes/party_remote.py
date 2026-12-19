@@ -95,6 +95,9 @@ class HostNowPlayingRequest(BaseModel):
     lyrics_display_mode: Optional[Literal["original", "transliteration"]] = None
     lyrics_color_mode: Optional[Literal["white", "automatic", "custom", "singer"]] = None
     lyrics_scale: Optional[float] = Field(default=None, ge=0.6, le=2.0)
+    pitch_guide_mode: Optional[Literal["off", "ribbon", "dot", "practice"]] = None
+    scoring_enabled: Optional[bool] = None
+    scoring_difficulty: Optional[Literal["casual", "standard", "studio"]] = None
     host_ui_scale: Optional[float] = Field(default=None, ge=0.8, le=2.0)
     has_next: Optional[bool] = None
     has_previous: Optional[bool] = None
@@ -182,9 +185,19 @@ async def put_host_party_state(body: HostPartyStateRequest) -> dict[str, Any]:
     return {"ok": True, "revision": party_hub.revision}
 
 
+class HostRecapRequest(BaseModel):
+    recap: Optional[dict[str, Any]] = None
+
+
 @router.put("/now-playing")
 async def put_host_now_playing(body: HostNowPlayingRequest) -> dict[str, Any]:
     await party_hub.update_now_playing(body.model_dump(exclude_unset=True))
+    return {"ok": True, "revision": party_hub.revision}
+
+
+@router.put("/recap")
+async def put_host_active_recap(body: HostRecapRequest) -> dict[str, Any]:
+    await party_hub.set_active_recap(body.recap)
     return {"ok": True, "revision": party_hub.revision}
 
 

@@ -116,6 +116,10 @@ describe('player controller queue navigation', () => {
       resetLeadInPadding: vi.fn(),
       cancel: vi.fn(),
     };
+    controller.pitchScoring = {
+      activeRecap: () => null,
+      dismissRecap: vi.fn(),
+    };
     controller.audioPlayer = {
       currentTime: () => seconds,
       seek: vi.fn(),

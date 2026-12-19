@@ -4,6 +4,7 @@ import type {
   RemotePermissionPreset,
   RemotePermissions,
   RemotePlaybackAction,
+  RemoteScoreRecap,
   UserPermissionOverride,
 } from '../../../core/party/party-remote.models';
 import type { DuetVocalRanges } from '../../../core/party/vocal-fit';
@@ -13,6 +14,7 @@ export type {
   RemotePermissionPreset,
   RemotePermissions,
   RemotePlaybackAction,
+  RemoteScoreRecap,
   UserPermissionOverride,
 };
 
@@ -136,6 +138,9 @@ export interface RemoteNowPlaying {
   lyrics_display_mode: 'original' | 'transliteration';
   lyrics_color_mode?: 'white' | 'automatic' | 'custom' | 'singer';
   lyrics_scale: number;
+  pitch_guide_mode?: 'off' | 'ribbon' | 'dot' | 'practice';
+  scoring_enabled?: boolean;
+  scoring_difficulty?: 'casual' | 'standard' | 'studio';
   host_ui_scale?: number;
   has_next: boolean;
   has_previous: boolean;
@@ -187,6 +192,7 @@ export interface RemoteSessionSnapshot {
   saved_profiles: UserProfile[];
   roster: UserProfile[];
   now_playing: RemoteNowPlaying;
+  active_recap?: RemoteScoreRecap | null;
   queue: RemoteQueueItem[];
 }
 

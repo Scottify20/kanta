@@ -1915,6 +1915,7 @@ def segment_guide_notes(
     spoken_mask: Optional[np.ndarray] = None,
     periodicity: Optional[np.ndarray] = None,
     lead_dominance: Optional[np.ndarray] = None,
+    recovered_mask: Optional[np.ndarray] = None,
     hop_ms: int = GUIDE_HOP_MS,
     min_note_ms: int = 80,
     split_semitones: float = 0.75,
@@ -1929,6 +1930,7 @@ def segment_guide_notes(
     spoken = np.asarray(spoken_mask, dtype=bool) if spoken_mask is not None else np.zeros(t.size, dtype=bool)
     per_arr = np.asarray(periodicity, dtype=np.float32) if periodicity is not None else None
     dom_arr = np.asarray(lead_dominance, dtype=np.float32) if lead_dominance is not None else None
+    rec_arr = np.asarray(recovered_mask, dtype=bool) if recovered_mask is not None else None
 
     active = v & (~spoken) & np.isfinite(m)
     if t.size == 0 or not np.any(active):
@@ -1996,6 +1998,7 @@ def segment_guide_notes(
         is_glide, center = detect_glide(n_midi, hop_ms=step_ms)
         vib = detect_vibrato(n_midi, hop_ms=step_ms)
         soft_frac = float(np.mean(n_soft)) if n_soft.size else 0.0
+        rec_frac = float(np.mean(rec_arr[idxs])) if rec_arr is not None and idxs.size else 0.0
         voicing_clarity = float(np.clip(np.mean(n_conf), 0.0, 1.0)) if n_conf.size else 0.0
         harm_periodicity = (
             float(np.clip(np.mean(per_arr[idxs]), 0.0, 1.0))
@@ -2020,6 +2023,7 @@ def segment_guide_notes(
             "vibrato": vib is not None,
             "glide": bool(is_glide or seg["forced_glide"]),
             "harmony": bool(soft_frac >= 0.5),
+            "recovered": bool(rec_frac >= 0.35),
             "spoken": False,
         })
 
@@ -2042,6 +2046,7 @@ def segment_guide_notes(
             prev["vibrato"] = bool(prev["vibrato"] or note["vibrato"])
             prev["glide"] = bool(prev["glide"] or note["glide"])
             prev["harmony"] = bool(prev["harmony"] or note["harmony"])
+            prev["recovered"] = bool(prev.get("recovered") or note.get("recovered"))
         else:
             final_notes.append(note)
 

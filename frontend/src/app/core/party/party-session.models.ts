@@ -19,6 +19,11 @@ export interface UserProfile {
   maxNote: string | null;
   tessituraMinHz: number | null;
   tessituraMaxHz: number | null;
+  /** Passively learned high-confidence comfortable tessitura (read-only; never overwrites manual bounds). */
+  learnedTessituraMinHz?: number | null;
+  learnedTessituraMaxHz?: number | null;
+  learnedTessituraWeight?: number | null;
+  learnedTessituraPerformances?: number | null;
   isGuest: boolean;
 }
 

@@ -16,6 +16,9 @@ import {
 import type { InstrumentStemId } from '../audio/audio-player.util';
 import { MelodyGuideSynthService } from '../audio/melody-guide-synth.service';
 import { MicPitchService } from '../audio/mic-pitch.service';
+import { PitchGuideService } from '../audio/pitch-guide.service';
+import { PitchScoringService } from '../audio/pitch-scoring.service';
+import type { PitchGuideMode, ScoringDifficulty } from '../api/settings.models';
 import { VocalPocketService } from '../audio/vocal-pocket.service';
 import { VocalTimbreService } from '../audio/vocal-timbre.service';
 import { VoiceFxEngineService, VoiceFxPresetId } from '../audio/voice-fx-engine.service';
@@ -36,7 +39,7 @@ import { LayoutService } from '../shell/layout.service';
 import { ToastCategory, ToastIconName, ToastService } from '../shell/toast.service';
 import { PartySessionService } from './party-session.service';
 import { PartyRemoteService } from './party-remote.service';
-import { HostNowPlayingPayload, RemoteHostCommand } from './party-remote.models';
+import { HostNowPlayingPayload, RemoteHostCommand, RemoteScoreRecap } from './party-remote.models';
 
 const PROGRESS_HEARTBEAT_MS = 2500;
 const DISCRETE_PUSH_COALESCE_MS = 40;
@@ -114,6 +117,12 @@ export interface RemoteCommandExecutorDeps {
   setLyricsColorMode?: (mode: LyricsColorMode) => void;
   lyricsScale?: () => number;
   setLyricsScale?: (scale: number) => void;
+  pitchGuideMode?: () => PitchGuideMode;
+  setPitchGuideMode?: (mode: PitchGuideMode) => void;
+  scoringEnabled?: () => boolean;
+  setScoringEnabled?: (enabled: boolean) => void;
+  dismissRecap?: (advanceNext: boolean) => void;
+  toggleRecapCountdownPause?: () => void;
   hostUiScale?: () => number;
   setHostUiScale?: (scale: number) => void;
   roundRobinEnabled?: () => boolean;
@@ -149,6 +158,9 @@ export function remoteCommandToastCategory(action: string): ToastCategory {
   if (
     action.startsWith('lyrics_') ||
     action.startsWith('party_') ||
+    action.startsWith('pitch_guide_') ||
+    action.startsWith('scoring_') ||
+    action.startsWith('recap_') ||
     action === 'host_ui_scale_set'
   ) {
     return 'remote-party';
@@ -858,6 +870,89 @@ export async function executeRemotePlaybackCommand(
       };
     }
 
+    case 'pitch_guide_mode_set': {
+      const mode = String(payload['mode'] ?? '') as PitchGuideMode;
+      if (
+        !deps.setPitchGuideMode ||
+        !['off', 'ribbon', 'dot', 'practice'].includes(mode)
+      ) {
+        return { executed: false, toastText: null, toastIcon: 'sparkles', accentColor: '#94a3b8' };
+      }
+      deps.setPitchGuideMode(mode);
+      const label =
+        mode === 'practice'
+          ? 'Practice Studio'
+          : mode === 'dot'
+            ? 'Pitch Dot'
+            : mode === 'ribbon'
+              ? 'Ribbon'
+              : 'Off';
+      return {
+        executed: true,
+        toastText: `${actor} set pitch guide to ${label}`,
+        toastIcon: mode === 'off' ? 'info' : 'sparkles',
+        accentColor: mode === 'off' ? '#94a3b8' : '#71cfa9',
+        slotKey: 'party-remote-pitch-guide',
+      };
+    }
+
+    case 'scoring_toggle': {
+      if (!deps.scoringEnabled || !deps.setScoringEnabled) {
+        return { executed: false, toastText: null, toastIcon: 'sparkles', accentColor: '#94a3b8' };
+      }
+      const next = !deps.scoringEnabled();
+      deps.setScoringEnabled(next);
+      return {
+        executed: true,
+        toastText: next ? `${actor} turned live scoring on` : `${actor} turned live scoring off`,
+        toastIcon: 'sparkles',
+        accentColor: next ? '#71cfa9' : '#94a3b8',
+        slotKey: 'party-remote-scoring',
+      };
+    }
+
+    case 'recap_dismiss': {
+      if (!deps.dismissRecap) {
+        return { executed: false, toastText: null, toastIcon: 'disc', accentColor: '#94a3b8' };
+      }
+      deps.dismissRecap(false);
+      return {
+        executed: true,
+        toastText: `${actor} closed score recap`,
+        toastIcon: 'disc',
+        accentColor: '#94a3b8',
+        slotKey: 'party-remote-recap',
+      };
+    }
+
+    case 'recap_next': {
+      if (!deps.dismissRecap) {
+        return { executed: false, toastText: null, toastIcon: 'queue', accentColor: '#94a3b8' };
+      }
+      deps.dismissRecap(true);
+      return {
+        executed: true,
+        toastText: `${actor} advanced from recap`,
+        toastIcon: 'queue',
+        accentColor: '#b6a8e6',
+        slotKey: 'party-remote-recap',
+      };
+    }
+
+    case 'recap_pause_timer': {
+      if (!deps.toggleRecapCountdownPause) {
+        return { executed: false, toastText: null, toastIcon: 'disc', accentColor: '#94a3b8' };
+      }
+      deps.toggleRecapCountdownPause();
+      return {
+        executed: true,
+        toastText: `${actor} toggled recap timer`,
+        toastIcon: 'disc',
+        accentColor: '#6fd3e3',
+        slotKey: 'party-remote-recap',
+      };
+    }
+
     case 'host_ui_scale_set': {
       const raw = numPayload(payload, 'scale');
       if (raw === null || !deps.setHostUiScale) {
@@ -920,6 +1015,8 @@ export class PartyRemoteBridgeService {
   private readonly transport = inject(PlaybackTransportService);
   private readonly audioPlayer = inject(AudioPlayerService);
   private readonly melodyGuide = inject(MelodyGuideSynthService);
+  private readonly pitchGuide = inject(PitchGuideService);
+  private readonly pitchScoring = inject(PitchScoringService);
   private readonly vocalPocket = inject(VocalPocketService);
   private readonly vocalTimbre = inject(VocalTimbreService);
   private readonly micPitch = inject(MicPitchService);
@@ -982,6 +1079,9 @@ export class PartyRemoteBridgeService {
       const lyricsMode = this.lyricsDisplay.mode();
       const lyricsColorMode = this.lyricsColor.mode();
       const lyricsScale = this.lyricsSize.scale();
+      const pitchGuideMode = this.pitchGuide.mode();
+      const scoringEnabled = this.pitchScoring.scoringEnabled();
+      const scoringDifficulty = this.pitchScoring.difficulty();
       const hostUiScale = this.layout.uiScale();
       const primary = this.partySession.currentSinger();
       const secondary = this.partySession.currentDuetSinger();
@@ -1031,6 +1131,9 @@ export class PartyRemoteBridgeService {
         lyricsMode,
         lyricsColorMode,
         Math.round(lyricsScale * 100),
+        pitchGuideMode,
+        scoringEnabled ? 1 : 0,
+        scoringDifficulty,
         Math.round(hostUiScale * 100),
         primary?.id ?? '',
         secondary?.id ?? '',
@@ -1055,6 +1158,48 @@ export class PartyRemoteBridgeService {
         clearTimeout(this.coalesceTimer);
         this.coalesceTimer = null;
       }
+    });
+
+    // Mirror active end-of-song score recap card cleanly to PartyStateHub for mobile scorecards.
+    effect(() => {
+      const enabled = this.partyRemote.enabled();
+      const recap = this.pitchScoring.activeRecap();
+      const paused = this.pitchScoring.recapCountdownPaused();
+      if (!enabled) return;
+      untracked(() => {
+        if (!recap) {
+          this.partyRemote.pushActiveRecap(null);
+          return;
+        }
+        const compact: RemoteScoreRecap = {
+          id: recap.id,
+          song_key: recap.songKey,
+          display_title: recap.displayTitle,
+          display_artist: recap.displayArtist,
+          cover_url: recap.coverUrl,
+          singer_id: recap.singerId,
+          singer_name: recap.singerName,
+          singer_color: recap.singerColor,
+          scorable: recap.scorable,
+          free_sing_reason: recap.freeSingReason,
+          score: recap.score,
+          rank: recap.rank,
+          rank_label: recap.rankLabel,
+          pitch_accuracy: recap.subMetrics?.pitchAccuracy ?? null,
+          tone_stability: recap.subMetrics?.toneStability ?? null,
+          timing_phrasing: recap.subMetrics?.timingPhrasing ?? null,
+          dynamics_range: recap.subMetrics?.dynamicsRange ?? null,
+          difficulty: recap.difficulty as ScoringDifficulty,
+          is_new_best: recap.isNewBest,
+          best_score: recap.bestScore,
+          takeaway: recap.takeaway,
+          has_next: recap.hasNext,
+          auto_dismiss_sec: recap.autoDismissSec,
+          countdown_paused: paused,
+          created_at_ms: recap.createdAtMs,
+        };
+        this.partyRemote.pushActiveRecap(compact);
+      });
     });
   }
 
@@ -1135,6 +1280,9 @@ export class PartyRemoteBridgeService {
       lyrics_display_mode: this.lyricsDisplay.mode(),
       lyrics_color_mode: this.lyricsColor.mode(),
       lyrics_scale: this.lyricsSize.scale(),
+      pitch_guide_mode: this.pitchGuide.mode(),
+      scoring_enabled: this.pitchScoring.scoringEnabled(),
+      scoring_difficulty: this.pitchScoring.difficulty(),
       host_ui_scale: this.layout.uiScale(),
       has_next: this.transport.hasNext(),
       has_previous: this.transport.hasPrevious(),
@@ -1265,6 +1413,12 @@ export class PartyRemoteBridgeService {
           setLyricsColorMode: (m) => this.lyricsColor.setMode(m),
           lyricsScale: () => this.lyricsSize.scale(),
           setLyricsScale: (s) => this.lyricsSize.set(s),
+          pitchGuideMode: () => this.pitchGuide.mode(),
+          setPitchGuideMode: (m) => this.pitchGuide.setMode(m),
+          scoringEnabled: () => this.pitchScoring.scoringEnabled(),
+          setScoringEnabled: (en) => this.pitchScoring.setScoringEnabled(en),
+          dismissRecap: (advanceNext) => this.pitchScoring.dismissRecap(advanceNext),
+          toggleRecapCountdownPause: () => this.pitchScoring.toggleRecapCountdownPause(),
           hostUiScale: () => this.layout.uiScale(),
           setHostUiScale: (s) => this.layout.setUiScale(s),
           roundRobinEnabled: () => this.partySession.roundRobinEnabled(),

@@ -86,6 +86,8 @@ import {
   OutputDirectoryStatus,
   OutputMode,
   OutputQuality,
+  PitchGuideMode,
+  ScoringDifficulty,
   SeparationQuality,
   SeparationQualityOption,
   SettingsService,
@@ -640,6 +642,30 @@ export class Settings {
     { sec: 10, label: '10s' },
     { sec: 18, label: '18s' },
     { sec: 30, label: '30s' },
+  ];
+
+  readonly pitchGuideModeOptions: readonly { id: PitchGuideMode; label: string }[] = [
+    { id: 'ribbon', label: 'Ribbon' },
+    { id: 'dot', label: 'Dot' },
+    { id: 'practice', label: 'Practice' },
+    { id: 'off', label: 'Off' },
+  ];
+
+  readonly scoringDifficultyOptions: readonly {
+    id: ScoringDifficulty;
+    label: string;
+    tip: string;
+  }[] = [
+    { id: 'casual', label: 'Casual', tip: '±1.0 st target band · Octave folded (Party default)' },
+    { id: 'standard', label: 'Standard', tip: '±0.5 st target band · Toggleable strict unison' },
+    { id: 'studio', label: 'Studio', tip: '±0.25 st target band · Strict unison & tight timing' },
+  ];
+
+  readonly recapAutoDismissOptions: readonly { sec: number; label: string }[] = [
+    { sec: 0, label: 'Manual' },
+    { sec: 8, label: '8s' },
+    { sec: 9, label: '9s' },
+    { sec: 10, label: '10s' },
   ];
 
   readonly toastDurationOptions: readonly { value: ToastDurationPreset; label: string }[] = [

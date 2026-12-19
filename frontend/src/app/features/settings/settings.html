@@ -573,6 +573,118 @@
               </div>
             </div>
           </app-settings-section>
+
+          <app-settings-section [title]="'Pitch Guide & Scoring'" [flush]="true">
+            <svg section-icon lucideSparkles [size]="19"></svg>
+
+            <div class="list-row">
+              <div class="row-label-stack">
+                <span class="row-label">
+                  <span>Pitch guide display</span>
+                  <app-info-tip
+                    text="Choose Ribbon for the docked glass pitch lane, Dot for a minimal active-line tuning cue, Practice for note labels & A–B looping, or Off."
+                  />
+                </span>
+              </div>
+              <div class="segmented" role="radiogroup" aria-label="Default pitch guide mode">
+                @for (opt of pitchGuideModeOptions; track opt.id) {
+                  <button
+                    type="button"
+                    [class.selected]="playbackSettings.pitchGuideMode() === opt.id"
+                    (click)="playbackSettings.setPitchGuideMode(opt.id)"
+                  >
+                    {{ opt.label }}
+                  </button>
+                }
+              </div>
+            </div>
+
+            <label class="list-row is-clickable">
+              <div class="row-label-stack">
+                <span class="row-label">
+                  <span>Live mic scoring &amp; recap</span>
+                  <app-info-tip
+                    text="Scores your pitch, tone stability, timing, and dynamics against confident melody notes with no floating popups over lyrics. Shows a frosted recap card when a song ends."
+                  />
+                </span>
+                <small class="row-hint">
+                  Opt-in. Tier 4 key-only tracks cleanly show Free Sing instead of a score.
+                </small>
+              </div>
+              <input
+                class="switch"
+                type="checkbox"
+                role="switch"
+                aria-label="Enable live mic scoring"
+                [checked]="playbackSettings.scoringEnabled()"
+                (change)="playbackSettings.setScoringEnabled($any($event.target).checked)"
+              />
+            </label>
+
+            <div
+              class="collapse-block"
+              [class.is-open]="playbackSettings.scoringEnabled()"
+              [attr.inert]="!playbackSettings.scoringEnabled() ? '' : null"
+            >
+              <div class="collapse-inner">
+                <div class="list-row is-sub">
+                  <div class="row-label">
+                    <span>Difficulty preset</span>
+                  </div>
+                  <div class="segmented" role="radiogroup" aria-label="Scoring difficulty">
+                    @for (opt of scoringDifficultyOptions; track opt.id) {
+                      <button
+                        type="button"
+                        [appTooltip]="opt.tip"
+                        [class.selected]="playbackSettings.scoringDifficulty() === opt.id"
+                        (click)="playbackSettings.setScoringDifficulty(opt.id)"
+                      >
+                        {{ opt.label }}
+                      </button>
+                    }
+                  </div>
+                </div>
+
+                @if (playbackSettings.scoringDifficulty() === 'standard') {
+                  <label class="list-row is-sub is-clickable">
+                    <span class="row-label">
+                      <span>Strict unison</span>
+                      <app-info-tip
+                        text="Disables octave folding on Standard so singing an octave above or below is penalized."
+                      />
+                    </span>
+                    <input
+                      class="switch"
+                      type="checkbox"
+                      role="switch"
+                      [checked]="playbackSettings.scoringStrictUnison()"
+                      (change)="playbackSettings.setScoringStrictUnison($any($event.target).checked)"
+                    />
+                  </label>
+                }
+
+                <div class="list-row is-sub">
+                  <div class="row-label">
+                    <span>Party recap auto-advance</span>
+                    <app-info-tip
+                      text="Automatically advances after the recap card countdown in Party mode. Practice mode always waits for you."
+                    />
+                  </div>
+                  <div class="segmented" role="radiogroup" aria-label="Recap auto-advance timer">
+                    @for (opt of recapAutoDismissOptions; track opt.sec) {
+                      <button
+                        type="button"
+                        [class.selected]="playbackSettings.scoringRecapAutoDismissSec() === opt.sec"
+                        (click)="playbackSettings.setScoringRecapAutoDismissSec(opt.sec)"
+                      >
+                        {{ opt.label }}
+                      </button>
+                    }
+                  </div>
+                </div>
+              </div>
+            </div>
+          </app-settings-section>
         </div>
       }
 

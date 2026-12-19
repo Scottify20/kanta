@@ -18,7 +18,7 @@ from app.services.config.settings import get_artist_delimiters, get_protected_na
 logger = logging.getLogger("uvicorn")
 
 DB_PATH = DATA_DIR / "kanta.db"
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 DELIMITERS_LOGIC_VERSION = 4
 MIDI_PARSE_CACHE_VERSION = 4
 
@@ -599,6 +599,29 @@ def _init_schema(conn: sqlite3.Connection) -> None:
             summary_json TEXT NOT NULL,
             updated_at REAL NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS singer_performances (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            singer_id TEXT NOT NULL,
+            song_key TEXT NOT NULL,
+            display_title TEXT,
+            display_artist TEXT,
+            played_at REAL NOT NULL,
+            score INTEGER NOT NULL,
+            pitch_accuracy REAL NOT NULL,
+            tone_stability REAL NOT NULL,
+            timing_phrasing REAL NOT NULL,
+            dynamics_range REAL NOT NULL,
+            key_shift INTEGER NOT NULL DEFAULT 0,
+            difficulty TEXT NOT NULL DEFAULT 'casual',
+            reference_tier INTEGER NOT NULL DEFAULT 2,
+            scorable_ms INTEGER NOT NULL DEFAULT 0,
+            semitone_bins_json TEXT NOT NULL DEFAULT '[]'
+        );
+        CREATE INDEX IF NOT EXISTS idx_singer_perf_singer_played
+            ON singer_performances(singer_id, played_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_singer_perf_singer_song_score
+            ON singer_performances(singer_id, song_key, score DESC);
         """
     )
 

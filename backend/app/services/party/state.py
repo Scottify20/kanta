@@ -355,6 +355,7 @@ class PartyStateHub:
         self.auto_adjust_key: bool = True
 
         self.now_playing: dict[str, Any] = self._empty_now_playing()
+        self.active_recap: Optional[dict[str, Any]] = None
 
         self._guest_counter: int = 0
         self._connected_clients: dict[str, ConnectedGuest] = {}
@@ -429,6 +430,9 @@ class PartyStateHub:
             "lyrics_display_mode": "transliteration",
             "lyrics_scale": 1.0,
             "lyrics_color_mode": "automatic",
+            "pitch_guide_mode": "ribbon",
+            "scoring_enabled": False,
+            "scoring_difficulty": "casual",
             "host_ui_scale": 1.0,
             "has_next": False,
             "has_previous": False,
@@ -566,6 +570,7 @@ class PartyStateHub:
             self.port = None
             self.token = ""
             self.token_generation += 1
+            self.active_recap = None
             self._connected_clients.clear()
             self._host_unlocked_clients.clear()
             self._pin_failures.clear()
@@ -863,6 +868,7 @@ class PartyStateHub:
                 "voice_fx_enabled",
                 "voice_fx_auto_follow",
                 "voice_fx_has_song_profile",
+                "scoring_enabled",
                 "has_next",
                 "has_previous",
             ):
@@ -894,6 +900,19 @@ class PartyStateHub:
                 "singer",
             ):
                 np["lyrics_color_mode"] = payload["lyrics_color_mode"]
+            if "pitch_guide_mode" in payload and payload["pitch_guide_mode"] in (
+                "off",
+                "ribbon",
+                "dot",
+                "practice",
+            ):
+                np["pitch_guide_mode"] = payload["pitch_guide_mode"]
+            if "scoring_difficulty" in payload and payload["scoring_difficulty"] in (
+                "casual",
+                "standard",
+                "studio",
+            ):
+                np["scoring_difficulty"] = payload["scoring_difficulty"]
             if "host_ui_scale" in payload and isinstance(payload["host_ui_scale"], (int, float)):
                 np["host_ui_scale"] = round(max(0.8, min(2.0, float(payload["host_ui_scale"]))), 2)
             if "volume_boost_db" in payload and isinstance(payload["volume_boost_db"], (int, float)):
@@ -923,6 +942,80 @@ class PartyStateHub:
                 ]
             np["updated_at_ms"] = int(time.time() * 1000)
             self.now_playing = np
+            self._bump()
+
+    async def set_active_recap(self, recap: Optional[dict[str, Any]]) -> None:
+        async with self._lock:
+            if recap is None or not isinstance(recap, dict):
+                self.active_recap = None
+                self._bump()
+                return
+
+            def _opt_str(key: str, max_len: int = 256) -> Optional[str]:
+                val = recap.get(key)
+                if isinstance(val, str) and val.strip():
+                    return val.strip()[:max_len]
+                return None
+
+            def _opt_num(key: str, lo: float = 0.0, hi: float = 100.0) -> Optional[float]:
+                val = recap.get(key)
+                if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val)):
+                    return round(max(lo, min(hi, float(val))), 1)
+                return None
+
+            raw_score = recap.get("score")
+            clean_score = (
+                int(max(0, min(100, round(float(raw_score)))))
+                if isinstance(raw_score, (int, float)) and not isinstance(raw_score, bool) and math.isfinite(float(raw_score))
+                else None
+            )
+            raw_best = recap.get("best_score")
+            clean_best = (
+                int(max(0, min(100, round(float(raw_best)))))
+                if isinstance(raw_best, (int, float)) and not isinstance(raw_best, bool) and math.isfinite(float(raw_best))
+                else None
+            )
+            raw_diff = str(recap.get("difficulty") or "casual").strip().lower()
+            clean_diff = raw_diff if raw_diff in ("casual", "standard", "studio") else "casual"
+            raw_auto = recap.get("auto_dismiss_sec")
+            clean_auto = (
+                int(max(0, min(15, round(float(raw_auto)))))
+                if isinstance(raw_auto, (int, float)) and not isinstance(raw_auto, bool) and math.isfinite(float(raw_auto))
+                else 0
+            )
+            raw_created = recap.get("created_at_ms")
+            clean_created = (
+                int(raw_created)
+                if isinstance(raw_created, (int, float)) and not isinstance(raw_created, bool) and math.isfinite(float(raw_created))
+                else int(time.time() * 1000)
+            )
+            self.active_recap = {
+                "id": _opt_str("id", 120) or uuid.uuid4().hex[:12],
+                "song_key": _opt_str("song_key", 512) or "",
+                "display_title": _opt_str("display_title", 256),
+                "display_artist": _opt_str("display_artist", 256),
+                "cover_url": _opt_str("cover_url", 1024),
+                "singer_id": _opt_str("singer_id", 120),
+                "singer_name": _opt_str("singer_name", 64),
+                "singer_color": _clean_accent(recap.get("singer_color"), "#6fd3e3"),
+                "scorable": bool(recap.get("scorable", False)),
+                "free_sing_reason": _opt_str("free_sing_reason", 64),
+                "score": clean_score,
+                "rank": _opt_str("rank", 8),
+                "rank_label": _opt_str("rank_label", 32),
+                "pitch_accuracy": _opt_num("pitch_accuracy"),
+                "tone_stability": _opt_num("tone_stability"),
+                "timing_phrasing": _opt_num("timing_phrasing"),
+                "dynamics_range": _opt_num("dynamics_range"),
+                "difficulty": clean_diff,
+                "is_new_best": bool(recap.get("is_new_best", False)),
+                "best_score": clean_best,
+                "takeaway": _opt_str("takeaway", 240),
+                "has_next": bool(recap.get("has_next", False)),
+                "auto_dismiss_sec": clean_auto,
+                "countdown_paused": bool(recap.get("countdown_paused", False)),
+                "created_at_ms": clean_created,
+            }
             self._bump()
 
     async def join_guest(
@@ -1727,6 +1820,13 @@ class PartyStateHub:
             else:
                 now_playing["cover_url"] = None
 
+            active_recap = copy.deepcopy(self.active_recap) if self.active_recap else None
+            if active_recap is not None:
+                if callable(cover_rewriter):
+                    active_recap["cover_url"] = cover_rewriter(active_recap.get("cover_url"), 128)
+                else:
+                    active_recap["cover_url"] = None
+
             payload: dict[str, Any] = {
                 "revision": self.revision,
                 "permission_mode": self.permission_mode,
@@ -1742,6 +1842,7 @@ class PartyStateHub:
                 "saved_profiles": saved_profiles,
                 "roster": copy.deepcopy(self.roster),
                 "now_playing": now_playing,
+                "active_recap": active_recap,
                 "queue": guest_queue,
             }
             # Only expose admin permission configuration to PIN-unlocked Host phones.

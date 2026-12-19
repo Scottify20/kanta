@@ -8,6 +8,8 @@ export interface PitchGuideFlags {
   harmony_scrubbed_frames?: number;
   spoken_ms?: number;
   alignment_confidence?: number | null;
+  lead_yield_fallback?: boolean;
+  dual_stem_recovered_frames?: number;
 }
 
 export interface PitchGuideNote {
@@ -21,6 +23,8 @@ export interface PitchGuideNote {
   glide: boolean;
   spoken: boolean;
   harmony: boolean;
+  recovered?: boolean;
+  fused?: boolean;
 }
 
 export interface PitchGuideContourPayload {

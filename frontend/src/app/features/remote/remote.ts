@@ -40,6 +40,7 @@ import { RemoteOnboarding } from './ui/remote-onboarding/remote-onboarding';
 import { RemoteProfileEditor } from './ui/remote-profile-editor/remote-profile-editor';
 import { RemoteQrScanner } from './ui/remote-qr-scanner/remote-qr-scanner';
 import { RemoteQueue } from './ui/remote-queue/remote-queue';
+import { RemoteRecapSheet } from './ui/remote-recap-sheet/remote-recap-sheet';
 import { RemoteSelectHost } from './ui/remote-select/remote-select-host';
 import { RemoteVocalRange } from './ui/remote-vocal-range/remote-vocal-range';
 
@@ -61,6 +62,7 @@ const REMOTE_TABS: readonly { id: RemoteTabId; label: string }[] = [
     RemoteVocalRange,
     RemoteProfileEditor,
     RemoteQrScanner,
+    RemoteRecapSheet,
     RemoteMetadataEditor,
     RemoteSelectHost,
     LucideAlertCircle,

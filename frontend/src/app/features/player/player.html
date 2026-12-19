@@ -21,6 +21,7 @@
       [fullscreen]="isFullScreen()"
       [queuePreview]="controller.queuePreview()"
       [upNextActive]="controller.upNextWindowActive()"
+      [playing]="active() && controller.audioPlayer.isPlaying()"
       (announcementOrigin)="onAnnouncementOrigin($event)"
       (trackSelected)="controller.selectTrack($event.item, $event.originRect)"
     />
@@ -310,4 +311,15 @@
       </button>
     </div>
   }
+
+  <app-scoring-recap-modal
+    [recap]="controller.pitchScoring.activeRecap()"
+    [countdownSec]="controller.pitchScoring.recapCountdownSec()"
+    [countdownPaused]="controller.pitchScoring.recapCountdownPaused()"
+    (dismiss)="controller.pitchScoring.dismissRecap(false)"
+    (advanceNext)="controller.pitchScoring.dismissRecap(true)"
+    (singAgain)="controller.pitchScoring.singAgainFromRecap()"
+    (loopHardest)="controller.pitchScoring.loopHardestPhraseFromRecap()"
+    (togglePauseCountdown)="controller.pitchScoring.toggleRecapCountdownPause()"
+  />
 </div>

@@ -24,6 +24,7 @@ import {
   RemotePermissions,
   RemotePlaybackAction,
   RemoteQueueItem,
+  RemoteScoreRecap,
   RemoteSessionSnapshot,
   RemoteSongItem,
   RemoteSongMetadataPatch,
@@ -81,6 +82,11 @@ const COMMAND_PERMISSION_CLIENT_MAP: Record<RemotePlaybackAction, RemotePermissi
   lyrics_script_toggle: 'lyrics_controls',
   lyrics_size_step: 'lyrics_controls',
   lyrics_color_mode_set: 'lyrics_controls',
+  pitch_guide_mode_set: 'lyrics_controls',
+  scoring_toggle: 'lyrics_controls',
+  recap_dismiss: 'playback_play_pause',
+  recap_next: 'playback_skip',
+  recap_pause_timer: 'playback_play_pause',
   host_ui_scale_set: 'host_ui_scale',
   party_round_robin_toggle: 'party_manage',
   party_auto_key_toggle: 'singer_key',
@@ -183,6 +189,16 @@ export class RemoteApiService {
   readonly nowPlaying = computed<RemoteNowPlaying | null>(
     () => this.session()?.now_playing ?? null,
   );
+  readonly activeRecap = computed<RemoteScoreRecap | null>(
+    () => this.session()?.active_recap ?? null,
+  );
+  readonly dismissedRecapId = signal<string | null>(null);
+  readonly visibleRecap = computed<RemoteScoreRecap | null>(() => {
+    const recap = this.activeRecap();
+    if (!recap) return null;
+    if (this.dismissedRecapId() === recap.id) return null;
+    return recap;
+  });
   readonly savedProfiles = computed<UserProfile[]>(() => this.session()?.saved_profiles ?? []);
   readonly roster = computed<UserProfile[]>(() => this.session()?.roster ?? []);
   readonly allSingers = computed<UserProfile[]>(() => {
@@ -277,6 +293,13 @@ export class RemoteApiService {
 
   closeQrScanner(): void {
     this.qrScannerOpen.set(false);
+  }
+
+  dismissRecapLocally(): void {
+    const recap = this.activeRecap();
+    if (recap) {
+      this.dismissedRecapId.set(recap.id);
+    }
   }
 
   async reconnectWithToken(newToken: string): Promise<boolean> {

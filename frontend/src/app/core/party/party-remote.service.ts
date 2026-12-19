@@ -29,6 +29,7 @@ import {
   RemotePermissionKey,
   RemotePermissionPreset,
   RemotePermissions,
+  RemoteScoreRecap,
   UserPermissionOverride,
 } from './party-remote.models';
 
@@ -334,6 +335,14 @@ export class PartyRemoteService {
     if (!this.enabled()) return;
     this.http
       .put(`${API_URL}/api/party-remote/now-playing`, payload)
+      .pipe(catchError(() => EMPTY))
+      .subscribe();
+  }
+
+  pushActiveRecap(recap: RemoteScoreRecap | null): void {
+    if (!this.enabled()) return;
+    this.http
+      .put(`${API_URL}/api/party-remote/recap`, { recap })
       .pipe(catchError(() => EMPTY))
       .subscribe();
   }

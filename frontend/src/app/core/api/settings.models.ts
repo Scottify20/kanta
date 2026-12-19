@@ -8,6 +8,7 @@ export type AnnouncementIntroMode = 'smart' | 'immediate' | 'wait';
 export type ToastDurationPreset = 'short' | 'normal' | 'long';
 export type ToastPosition = 'top' | 'bottom';
 export type PitchGuideMode = 'off' | 'ribbon' | 'dot' | 'practice';
+export type ScoringDifficulty = 'casual' | 'standard' | 'studio';
 
 export interface UiDefaults {
   ui_scale?: number;
@@ -21,6 +22,10 @@ export interface UiDefaults {
   mini_lyrics_scale?: number;
   lyrics_display_mode?: 'original' | 'transliteration';
   pitch_guide_mode?: PitchGuideMode;
+  scoring_enabled?: boolean;
+  scoring_difficulty?: ScoringDifficulty;
+  scoring_strict_unison?: boolean;
+  scoring_recap_auto_dismiss_sec?: number;
   google_transliteration_enabled?: boolean;
   auto_adjust_key?: boolean;
   round_robin_enabled?: boolean;

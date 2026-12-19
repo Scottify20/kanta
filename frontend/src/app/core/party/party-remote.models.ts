@@ -173,8 +173,8 @@ export const REMOTE_PERMISSION_META: readonly PermissionMetaItem[] = [
   },
   {
     key: 'lyrics_controls',
-    label: 'Lyrics script & size',
-    description: 'Toggle romanized lyrics and resize on-screen lyrics.',
+    label: 'Lyrics, pitch guide & scoring',
+    description: 'Toggle romanized lyrics, resize lyrics, switch pitch guide mode, and toggle scoring.',
     group: 'party',
   },
   {
@@ -238,6 +238,11 @@ export type RemotePlaybackAction =
   | 'lyrics_script_toggle'
   | 'lyrics_size_step'
   | 'lyrics_color_mode_set'
+  | 'pitch_guide_mode_set'
+  | 'scoring_toggle'
+  | 'recap_dismiss'
+  | 'recap_next'
+  | 'recap_pause_timer'
   | 'host_ui_scale_set'
   | 'party_round_robin_toggle'
   | 'party_auto_key_toggle';
@@ -337,6 +342,9 @@ export interface HostNowPlayingPayload {
   lyrics_display_mode: 'original' | 'transliteration';
   lyrics_color_mode?: 'white' | 'automatic' | 'custom' | 'singer';
   lyrics_scale: number;
+  pitch_guide_mode?: 'off' | 'ribbon' | 'dot' | 'practice';
+  scoring_enabled?: boolean;
+  scoring_difficulty?: 'casual' | 'standard' | 'studio';
   host_ui_scale?: number;
   has_next: boolean;
   has_previous: boolean;
@@ -344,6 +352,34 @@ export interface HostNowPlayingPayload {
   singer_names: string[];
   primary_singer_id: string | null;
   secondary_singer_id: string | null;
+}
+
+export interface RemoteScoreRecap {
+  id: string;
+  song_key: string;
+  display_title: string | null;
+  display_artist: string | null;
+  cover_url: string | null;
+  singer_id: string | null;
+  singer_name: string | null;
+  singer_color: string;
+  scorable: boolean;
+  free_sing_reason: string | null;
+  score: number | null;
+  rank: string | null;
+  rank_label: string | null;
+  pitch_accuracy: number | null;
+  tone_stability: number | null;
+  timing_phrasing: number | null;
+  dynamics_range: number | null;
+  difficulty: 'casual' | 'standard' | 'studio';
+  is_new_best: boolean;
+  best_score: number | null;
+  takeaway: string | null;
+  has_next: boolean;
+  auto_dismiss_sec: number;
+  countdown_paused: boolean;
+  created_at_ms: number;
 }
 
 export interface HostPartySyncEvent {

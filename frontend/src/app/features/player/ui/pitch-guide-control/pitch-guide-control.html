@@ -127,5 +127,56 @@
         }
       </div>
     }
+
+    <div class="scoring-section" data-keep-open>
+      <label class="scoring-toggle-row" data-keep-open>
+        <span class="scoring-toggle-copy">
+          <strong>Live scoring</strong>
+          <small>{{ pitchScoring.scoringEnabled() ? activeDifficultyHint() : 'Opt-in recap & accuracy ring' }}</small>
+        </span>
+        <input
+          type="checkbox"
+          class="switch"
+          role="switch"
+          data-keep-open
+          aria-label="Enable live vocal scoring"
+          [checked]="pitchScoring.scoringEnabled()"
+          (change)="setScoringEnabled($any($event.target).checked)"
+        />
+      </label>
+
+      @if (pitchScoring.scoringEnabled()) {
+        <div class="difficulty-row" role="radiogroup" aria-label="Scoring difficulty" data-keep-open>
+          @for (d of difficultyOptions; track d.id) {
+            <button
+              type="button"
+              class="diff-pill"
+              role="radio"
+              data-keep-open
+              [attr.aria-checked]="pitchScoring.difficulty() === d.id"
+              [class.is-active]="pitchScoring.difficulty() === d.id"
+              [appTooltip]="d.hint"
+              (click)="setDifficulty(d.id)"
+            >
+              {{ d.label }}
+            </button>
+          }
+        </div>
+
+        @if (pitchScoring.difficulty() === 'standard') {
+          <label class="scoring-sub-toggle" data-keep-open>
+            <span>Strict unison (no octave fold)</span>
+            <input
+              type="checkbox"
+              class="switch"
+              role="switch"
+              data-keep-open
+              [checked]="pitchScoring.strictUnison()"
+              (change)="setStrictUnison($any($event.target).checked)"
+            />
+          </label>
+        }
+      }
+    </div>
   </section>
 </app-popup-panel>

@@ -237,10 +237,36 @@ export function recommendSoloKey(
   const singerTessMinMidi = hzToMidiSafe(singer.tessituraMinHz);
 
   const effSingerMax = singerMaxMidi ?? singerTessMaxMidi! + 2.5;
-  const effSingerTessMax = singerTessMaxMidi ?? effSingerMax - 2.5;
   const effSingerMin =
     singerMinMidi ?? (singerTessMinMidi !== null ? singerTessMinMidi - 2.5 : effSingerMax - 22);
-  const effSingerTessMin = singerTessMinMidi ?? effSingerMin + 3.0;
+  let effSingerTessMin = singerTessMinMidi ?? effSingerMin + 3.0;
+  let effSingerTessMax = singerTessMaxMidi ?? effSingerMax - 2.5;
+
+  // Softly blend passively learned high-confidence tessitura without overwriting manual range limits.
+  const learnedMinMidi = hzToMidiSafe(singer.learnedTessituraMinHz);
+  const learnedMaxMidi = hzToMidiSafe(singer.learnedTessituraMaxHz);
+  const rawWeight = singer.learnedTessituraWeight;
+  const blendW =
+    typeof rawWeight === 'number' && Number.isFinite(rawWeight)
+      ? Math.max(0, Math.min(0.45, rawWeight))
+      : 0;
+  if (
+    blendW > 0 &&
+    learnedMinMidi !== null &&
+    learnedMaxMidi !== null &&
+    learnedMaxMidi > learnedMinMidi
+  ) {
+    const clampedLearnedMin = Math.max(effSingerMin, Math.min(effSingerMax, learnedMinMidi));
+    const clampedLearnedMax = Math.max(effSingerMin, Math.min(effSingerMax, learnedMaxMidi));
+    effSingerTessMin = effSingerTessMin * (1 - blendW) + clampedLearnedMin * blendW;
+    effSingerTessMax = effSingerTessMax * (1 - blendW) + clampedLearnedMax * blendW;
+    if (effSingerTessMax < effSingerTessMin + 2) {
+      const mid = (effSingerTessMin + effSingerTessMax) / 2;
+      effSingerTessMin = Math.max(effSingerMin, mid - 1);
+      effSingerTessMax = Math.min(effSingerMax, mid + 1);
+    }
+  }
+
   const singerCenter = (effSingerTessMin + effSingerTessMax) / 2;
 
   // Respect both the physical ceiling and comfortable sweet-spot headroom (guards against falsetto-skewed peaks).

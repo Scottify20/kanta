@@ -15,6 +15,7 @@ from app.routes.lyrics import blyrics_router, router as lyrics_router
 from app.routes.media import router as media_router, shutdown_media_executor
 from app.routes.models import router as models_router
 from app.routes.party_remote import router as party_remote_router
+from app.routes.performances import router as performances_router
 from app.routes.playlists import router as playlists_router
 from app.routes.profiles import router as profiles_router
 from app.routes.queue import router as queue_router
@@ -140,6 +141,7 @@ app.include_router(playlists_router)
 app.include_router(artists_router)
 app.include_router(search_router)
 app.include_router(party_remote_router)
+app.include_router(performances_router)
 
 
 @app.get("/health")

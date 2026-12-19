@@ -701,6 +701,7 @@ def _extract_pitch_guide(
                 "glide": False,
                 "spoken": False,
                 "harmony": False,
+                "recovered": False,
             })
         dur_ms = max(sc_dur_ms, int(midi_ref.get("duration_ms") or 0), notes_out[-1]["end_ms"])
         contour = _synthesize_midi_contour(notes_out, dur_ms)
@@ -750,6 +751,7 @@ def _extract_pitch_guide(
     dual_stem_recovered_frames = 0
     periodicity_arr: Optional[np.ndarray] = None
     dominance_arr: Optional[np.ndarray] = None
+    recovered_arr: Optional[np.ndarray] = None
 
     if is_three_stem and primary is not None and backing is not None:
         _check_preempt()
@@ -833,6 +835,7 @@ def _extract_pitch_guide(
             conf_arr = arb["conf"]
             db_arr = arb["db"]
             periodicity_arr = arb["periodicity"]
+            recovered_arr = arb.get("recovered_mask")
             dual_stem_recovered_frames = int(arb["recovered_frames"])
     else:
         if primary is not None and "(lead vocals)" in primary.stem.casefold():
@@ -910,6 +913,7 @@ def _extract_pitch_guide(
         spoken_mask=spoken_mask,
         periodicity=periodicity_arr,
         lead_dominance=dominance_arr,
+        recovered_mask=recovered_arr,
         hop_ms=GUIDE_HOP_MS,
     )
 
@@ -950,6 +954,7 @@ def _extract_pitch_guide(
             "glide": False,
             "spoken": True,
             "harmony": False,
+            "recovered": False,
         })
 
     all_notes = sorted(pitched_notes + spoken_notes, key=lambda n: (n["start_ms"], n["end_ms"]))
