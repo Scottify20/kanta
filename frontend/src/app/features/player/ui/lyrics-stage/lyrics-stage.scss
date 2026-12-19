@@ -235,6 +235,38 @@
   }
 }
 
+.pitch-ribbon-slot {
+  display: grid;
+  grid-template-rows: 0fr;
+  flex: 0 0 auto;
+  opacity: 0;
+  margin: 0 0.5rem 0 var(--cue-gutter);
+  transition:
+    grid-template-rows 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 200ms var(--ease-out),
+    margin-bottom 240ms cubic-bezier(0.22, 1, 0.36, 1);
+
+  &.is-open {
+    grid-template-rows: 1fr;
+    opacity: 1;
+    margin-bottom: 0.35rem;
+  }
+}
+
+.pitch-ribbon-slot-inner {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.lyrics-viewport-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-height: 0;
+  width: 100%;
+}
+
 .lyrics-stage {
   position: relative;
   display: flex;
@@ -246,6 +278,49 @@
   overflow: hidden;
   isolation: isolate;
   contain: layout style;
+
+  /* When ribbon or practice studio is open: short top feather, top-edge anchor, high ui_scale guard */
+  &.has-pitch-ribbon braccato-lyrics {
+    --pitch-top-feather: clamp(2rem, 4.2vh, 2.65rem);
+    mask-image: linear-gradient(
+      to bottom,
+      transparent 0,
+      #000 var(--pitch-top-feather),
+      #000 calc(100% - 3.5rem),
+      transparent 100%
+    );
+    -webkit-mask-image: linear-gradient(
+      to bottom,
+      transparent 0,
+      #000 var(--pitch-top-feather),
+      #000 calc(100% - 3.5rem),
+      transparent 100%
+    );
+    scroll-padding-top: calc(var(--pitch-top-feather) + 0.2rem);
+    --blyrics-target-scroll-pos-ratio: 0.04;
+    --blyrics-font-size: min(
+      calc(clamp(1.85rem, 2.55vw + 0.45rem, 3.75rem) * var(--lyrics-scale, 1)),
+      6.2vh
+    );
+    --blyrics-padding: clamp(0.65rem, 1.85vh, 1.55rem);
+  }
+
+  &.has-pitch-ribbon.is-practice braccato-lyrics {
+    --blyrics-font-size: min(
+      calc(clamp(1.75rem, 2.4vw + 0.4rem, 3.45rem) * var(--lyrics-scale, 1)),
+      5.5vh
+    );
+  }
+
+  &.has-pitch-ribbon braccato-lyrics::ng-deep .blyrics-container {
+    padding-top: calc(var(--pitch-top-feather, 2.35rem) + 0.25rem) !important;
+  }
+
+  /* Subtly soften Braccato's active-word cursor intensity when ribbon timed words are active */
+  &.has-ribbon-words braccato-lyrics {
+    --blyrics-highlight-glow-radius-from: 0.22rem;
+    --blyrics-glow-color: color-mix(in srgb, var(--blyrics-lyric-active-color) 26%, transparent);
+  }
 
   braccato-lyrics {
     display: block;
@@ -457,10 +532,16 @@
     .lyrics-stage {
       margin-left: 0;
     }
+
+    .pitch-ribbon-slot {
+      margin-left: 0;
+      margin-right: 0;
+    }
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .pitch-ribbon-slot,
   .cover-and-lyrics-container .album-art-wrap,
   .lyrics-stage braccato-lyrics::ng-deep [data-instrumental='true'],
   .lyrics-stage braccato-lyrics::ng-deep .blyrics-instrumental,

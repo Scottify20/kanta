@@ -104,6 +104,9 @@ export class SettingsService {
       if (defaults.lyrics_display_mode) {
         seed('kanta.lyricsDisplayMode', defaults.lyrics_display_mode);
       }
+      if (defaults.pitch_guide_mode) {
+        seed('kanta.pitchGuideMode', defaults.pitch_guide_mode);
+      }
       if (typeof defaults.google_transliteration_enabled === 'boolean') {
         seed('kanta.googleTranslateEnabled', String(defaults.google_transliteration_enabled));
       }

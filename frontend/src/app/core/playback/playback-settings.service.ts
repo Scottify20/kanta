@@ -1,6 +1,11 @@
 import { Injectable, inject, signal } from '@angular/core';
 import { Subject, catchError, debounceTime, EMPTY, switchMap } from 'rxjs';
-import { AnnouncementIntroMode, SettingsService, UiDefaults } from '../api/settings.service';
+import {
+  AnnouncementIntroMode,
+  PitchGuideMode,
+  SettingsService,
+  UiDefaults,
+} from '../api/settings.service';
 
 export type VocalTimbreMode = 'match' | 'original' | 'deeper' | 'brighter' | 'custom';
 
@@ -21,6 +26,14 @@ interface StoredPlaybackSettings {
   midiAutoLevelEnabled: boolean;
   autoReflowMidiLyrics: boolean;
   autoFetchMissingMetadata: boolean;
+  pitchGuideMode: PitchGuideMode;
+}
+
+const PITCH_GUIDE_MODE_KEY = 'kanta.pitchGuideMode';
+const PITCH_GUIDE_CYCLE_ORDER: readonly PitchGuideMode[] = ['ribbon', 'dot', 'practice', 'off'];
+
+function isValidPitchGuideMode(value: unknown): value is PitchGuideMode {
+  return value === 'off' || value === 'ribbon' || value === 'dot' || value === 'practice';
 }
 
 const DEFAULTS: StoredPlaybackSettings = {
@@ -35,6 +48,7 @@ const DEFAULTS: StoredPlaybackSettings = {
   midiAutoLevelEnabled: true,
   autoReflowMidiLyrics: true,
   autoFetchMissingMetadata: true,
+  pitchGuideMode: 'ribbon',
 };
 
 function clamp(value: number, min: number, max: number): number {
@@ -111,6 +125,12 @@ function readLocal(): StoredPlaybackSettings {
         typeof parsed.autoFetchMissingMetadata === 'boolean'
           ? parsed.autoFetchMissingMetadata
           : DEFAULTS.autoFetchMissingMetadata,
+      pitchGuideMode: isValidPitchGuideMode(parsed.pitchGuideMode)
+        ? parsed.pitchGuideMode
+        : (() => {
+            const seeded = globalThis.localStorage?.getItem(PITCH_GUIDE_MODE_KEY);
+            return isValidPitchGuideMode(seeded) ? seeded : DEFAULTS.pitchGuideMode;
+          })(),
     };
   } catch {
     return { ...DEFAULTS };
@@ -135,6 +155,7 @@ export class PlaybackSettingsService {
   readonly midiAutoLevelEnabled = signal(this.initial.midiAutoLevelEnabled);
   readonly autoReflowMidiLyrics = signal(this.initial.autoReflowMidiLyrics);
   readonly autoFetchMissingMetadata = signal(this.initial.autoFetchMissingMetadata);
+  readonly pitchGuideMode = signal<PitchGuideMode>(this.initial.pitchGuideMode);
 
   private pendingPatch: UiDefaults = {};
   private readonly syncRequests = new Subject<void>();
@@ -193,6 +214,9 @@ export class PlaybackSettingsService {
     }
     if (typeof ui.auto_fetch_missing_metadata === 'boolean') {
       this.autoFetchMissingMetadata.set(ui.auto_fetch_missing_metadata);
+    }
+    if (isValidPitchGuideMode(ui.pitch_guide_mode)) {
+      this.pitchGuideMode.set(ui.pitch_guide_mode);
     }
     this.persistLocal();
   }
@@ -276,6 +300,20 @@ export class PlaybackSettingsService {
     this.queueSync({ auto_fetch_missing_metadata: enabled });
   }
 
+  setPitchGuideMode(mode: PitchGuideMode): void {
+    if (!isValidPitchGuideMode(mode)) return;
+    this.pitchGuideMode.set(mode);
+    this.persistLocal();
+    this.queueSync({ pitch_guide_mode: mode });
+  }
+
+  cyclePitchGuideMode(): PitchGuideMode {
+    const idx = PITCH_GUIDE_CYCLE_ORDER.indexOf(this.pitchGuideMode());
+    const next = PITCH_GUIDE_CYCLE_ORDER[(idx + 1) % PITCH_GUIDE_CYCLE_ORDER.length];
+    this.setPitchGuideMode(next);
+    return next;
+  }
+
   private queueSync(patch: UiDefaults): void {
     this.pendingPatch = { ...this.pendingPatch, ...patch };
     this.syncRequests.next();
@@ -295,8 +333,10 @@ export class PlaybackSettingsService {
         midiAutoLevelEnabled: this.midiAutoLevelEnabled(),
         autoReflowMidiLyrics: this.autoReflowMidiLyrics(),
         autoFetchMissingMetadata: this.autoFetchMissingMetadata(),
+        pitchGuideMode: this.pitchGuideMode(),
       };
       globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify(snapshot));
+      globalThis.localStorage?.setItem(PITCH_GUIDE_MODE_KEY, snapshot.pitchGuideMode);
     } catch {
       // Ignore unavailable storage.
     }

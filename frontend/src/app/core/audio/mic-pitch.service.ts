@@ -45,6 +45,7 @@ import {
   MicInputChannelMode,
   MicMonitorInsertBus,
   MicPermissionState,
+  MicPitchSample,
   MicSensitivity,
   SENSITIVITY_PRESETS,
   VocalRegisterEstimate,
@@ -71,6 +72,11 @@ import {
   writeStoredProfiles,
 } from './mic-pitch.util';
 import {
+  computeSpectralBleedMetrics,
+  evaluateBleedGate,
+  resolveOctaveContinuityMidi,
+} from './pitch-guide.util';
+import {
   NativeMicMonitorService,
   defaultNativeMonitorParams,
 } from './native-mic-monitor.service';
@@ -89,12 +95,15 @@ export type {
   MicInputChannelMode,
   MicMonitorInsertBus,
   MicPermissionState,
+  MicPitchSample,
   MicSensitivity,
   VocalRegisterEstimate,
 };
 export { hzToFractionalMidi, midiToNoteName };
 
 const UI_TELEMETRY_INTERVAL_MS = 50;
+const MAX_PITCH_SAMPLES = 320;
+const WORKLET_WINDOW_LATENCY_MS = 32;
 const LN10_OVER_20 = Math.LN10 / 20;
 
 function makeZeroLatencySoftClipperCurve(): Float32Array<ArrayBuffer> {
@@ -402,14 +411,23 @@ export class MicPitchService {
   private gateIsCurrentlyOpen = true;
   private smoothedLevel = 0;
   private pitchHistory: number[] = [];
+  private lastAcceptedMidi: number | null = null;
+  private singerRangeMinMidi: number | null = null;
+  private singerRangeMaxMidi: number | null = null;
+  private guideVocalGain = 0;
+  private readonly pitchSampleBuffer: MicPitchSample[] = [];
   private lastUiTelemetryPerfMs = 0;
   private latestSnapshot: LivePitchSnapshot = {
     perfMs: 0,
+    capturedPerfMs: 0,
     rmsDb: -96,
     level: 0,
     hz: null,
     midi: null,
     clarity: 0,
+    hnrDb: 0,
+    vocalBandRatio: 0,
+    bleedRejected: false,
     isSinging: false,
   };
 
@@ -531,13 +549,18 @@ export class MicPitchService {
       this.detectedMidi.set(null);
       this.detectedNote.set(null);
       this.clarity.set(0);
+      const nowPerf = performance.now();
       this.latestSnapshot = {
-        perfMs: performance.now(),
+        perfMs: nowPerf,
+        capturedPerfMs: nowPerf,
         rmsDb: -96,
         level: 0,
         hz: null,
         midi: null,
         clarity: 0,
+        hnrDb: 0,
+        vocalBandRatio: 0,
+        bleedRejected: false,
         isSinging: false,
       };
     } else {
@@ -583,6 +606,57 @@ export class MicPitchService {
 
   getLiveSnapshot(): LivePitchSnapshot {
     return this.latestSnapshot;
+  }
+
+  /** Pushed by MelodyGuideSynthService so speaker-bleed rejection scales with guide vocal gain. */
+  setGuideVocalGain(gain: number): void {
+    this.guideVocalGain = Number.isFinite(gain) ? clamp(gain, 0, 1.5) : 0;
+  }
+
+  /** Pushed by PitchGuideService with the active singer's calibrated vocal range (soft octave prior). */
+  setSingerRangePrior(minMidi: number | null, maxMidi: number | null): void {
+    this.singerRangeMinMidi =
+      typeof minMidi === 'number' && Number.isFinite(minMidi) ? minMidi : null;
+    this.singerRangeMaxMidi =
+      typeof maxMidi === 'number' && Number.isFinite(maxMidi) ? maxMidi : null;
+  }
+
+  /** Returns calibrated/live mic capture latency (ms) used to align pitch timestamps backward. */
+  getMonitoringInputLatencyMs(): number {
+    let hwMs = 0;
+    if (this.nativeMonitor.running()) {
+      const rt = this.nativeMonitor.status()?.estimatedRoundtripMs ?? 0;
+      hwMs = rt > 0 ? rt * 0.55 : 12;
+    } else if (this.context) {
+      const baseSec = Number.isFinite(this.context.baseLatency) ? this.context.baseLatency : 0;
+      hwMs = baseSec * 1000;
+    } else {
+      const saved = this.lastCalibration()?.measuredLatencyMs;
+      if (typeof saved === 'number' && Number.isFinite(saved) && saved > 0) {
+        return clamp(saved, 15, 180);
+      }
+    }
+    return clamp(Math.round(WORKLET_WINDOW_LATENCY_MS + hwMs), 15, 180);
+  }
+
+  /** Latency-compensated pitch history ring buffer for zero-CD canvas rendering. */
+  getRecentPitchSamples(sincePerfMs?: number): readonly MicPitchSample[] {
+    if (sincePerfMs === undefined || !this.pitchSampleBuffer.length) {
+      return this.pitchSampleBuffer;
+    }
+    let startIdx = 0;
+    while (
+      startIdx < this.pitchSampleBuffer.length &&
+      this.pitchSampleBuffer[startIdx].capturedPerfMs < sincePerfMs
+    ) {
+      startIdx++;
+    }
+    return startIdx === 0 ? this.pitchSampleBuffer : this.pitchSampleBuffer.slice(startIdx);
+  }
+
+  getLatestPitchSample(): MicPitchSample | null {
+    const len = this.pitchSampleBuffer.length;
+    return len > 0 ? this.pitchSampleBuffer[len - 1] : null;
   }
 
   getLiveRegisterSnapshot(comfortMidMidi?: number | null): LiveRegisterSnapshot | null {
@@ -914,6 +988,7 @@ export class MicPitchService {
       profileKey: this.activeProfileKey(),
       deviceLabel: this.activeDeviceLabel(),
       captureMode: this.captureMode(),
+      estimatedLatencyMs: this.getMonitoringInputLatencyMs(),
     });
 
     this.applyCalibrationChain();
@@ -1546,6 +1621,8 @@ export class MicPitchService {
     this.gateIsCurrentlyOpen = startGateOpen;
     this.smoothedLevel = 0;
     this.pitchHistory = [];
+    this.lastAcceptedMidi = null;
+    this.pitchSampleBuffer.length = 0;
     this.lastUiTelemetryPerfMs = 0;
     this.gateOpen.set(startGateOpen);
     this.isClipping.set(false);
@@ -1556,13 +1633,18 @@ export class MicPitchService {
     this.detectedMidi.set(null);
     this.detectedNote.set(null);
     this.clarity.set(0);
+    const nowPerf = performance.now();
     this.latestSnapshot = {
-      perfMs: performance.now(),
+      perfMs: nowPerf,
+      capturedPerfMs: nowPerf,
       rmsDb: -96,
       level: 0,
       hz: null,
       midi: null,
       clarity: 0,
+      hnrDb: 0,
+      vocalBandRatio: 0,
+      bleedRejected: false,
       isSinging: false,
     };
   }
@@ -1708,19 +1790,60 @@ export class MicPitchService {
         ? this.smoothedLevel * 0.45 + rawLevel * 0.55
         : this.smoothedLevel * 0.8 + rawLevel * 0.2;
 
-    const effectiveFloorThreshold = Math.max(
-      preset.rmsDbThreshold,
-      Math.min(-18, this.noiseFloorDb + preset.noiseMarginDb),
-    );
-    const frameVoiced =
-      frame.voiced &&
-      frame.hz > 0 &&
-      workletDb >= effectiveFloorThreshold &&
-      frame.clarity >= preset.clarityThreshold;
+    const calibratedFloorDb = this.lastCalibration()?.noiseFloorDb ?? this.noiseFloorDb;
+    const playbackGainScale =
+      this.audioPlayer.getPlaybackBleedGainScale() + this.guideVocalGain * 0.45;
+    let hnrDb = 0;
+    let vocalBandRatio = 0;
+    let bleedRejected = false;
+    let frameVoiced = false;
+
+    if (frame.voiced && frame.hz > 0) {
+      if (
+        !this.calibration.isRunning &&
+        this.calAnalyser &&
+        this.calFreqBins &&
+        this.context
+      ) {
+        this.calAnalyser.getFloatFrequencyData(this.calFreqBins);
+        const metrics = computeSpectralBleedMetrics(
+          this.calFreqBins,
+          this.context.sampleRate,
+          this.calAnalyser.fftSize,
+          frame.hz,
+        );
+        hnrDb = metrics.hnrDb;
+        vocalBandRatio = metrics.vocalBandRatio;
+      }
+
+      if (this.calibration.isRunning) {
+        const calFloorThreshold = Math.max(
+          preset.rmsDbThreshold,
+          Math.min(-18, this.noiseFloorDb + preset.noiseMarginDb),
+        );
+        frameVoiced = workletDb >= calFloorThreshold && frame.clarity >= preset.clarityThreshold;
+      } else {
+        const gate = evaluateBleedGate({
+          workletDb,
+          calibratedFloorDb: Math.max(this.noiseFloorDb, calibratedFloorDb - 4),
+          clarity: frame.clarity,
+          hnrDb,
+          vocalBandRatio,
+          playbackGainScale,
+          echoCancellation: this.echoCancellation(),
+          sensitivity: this.sensitivity(),
+          baseRmsThresholdDb: preset.rmsDbThreshold,
+          baseNoiseMarginDb: preset.noiseMarginDb,
+          baseClarityThreshold: preset.clarityThreshold,
+        });
+        frameVoiced = gate.accepted;
+        bleedRejected = gate.bleedRejected;
+      }
+    }
 
     this.updateNoiseGate(rawDb, frameVoiced, now);
 
-    if (!frameVoiced && rawDb < -16) {
+    if (!frameVoiced && !bleedRejected && rawDb < -16) {
       const alpha = rawDb < this.noiseFloorDb ? 0.08 : 0.012;
       this.noiseFloorDb = this.noiseFloorDb * (1 - alpha) + rawDb * alpha;
     }
@@ -1746,7 +1869,14 @@ export class MicPitchService {
     let finalNote: string | null = null;
     if (frameVoiced) {
       const rawMidi = hzToFractionalMidi(frame.hz);
-      this.pitchHistory.push(rawMidi);
+      const continuityMidi = resolveOctaveContinuityMidi(
+        rawMidi,
+        this.lastAcceptedMidi,
+        this.singerRangeMinMidi,
+        this.singerRangeMaxMidi,
+      );
+      this.lastAcceptedMidi = continuityMidi;
+      this.pitchHistory.push(continuityMidi);
       if (this.pitchHistory.length > 3) this.pitchHistory.shift();
       const sorted = [...this.pitchHistory].sort((a, b) => a - b);
       finalMidi = sorted[sorted.length >> 1];
@@ -1754,15 +1884,45 @@ export class MicPitchService {
       finalNote = midiToNoteName(finalMidi);
     } else if (now - this.lastVoicedPerfMs > 180) {
       this.pitchHistory = [];
+      if (now - this.lastVoicedPerfMs > 300) {
+        this.lastAcceptedMidi = null;
+      }
+    }
+
+    const inputLatencyMs = this.getMonitoringInputLatencyMs();
+    const capturedPerfMs = now - inputLatencyMs;
+    const tempo = Math.max(0.5, this.audioPlayer.tempo());
+    const stemOutMs = this.audioPlayer.getStemOutputLatencySeconds() * 1000;
+    const songTimeMs = Math.max(
+      0,
+      this.audioPlayer.getLiveCurrentTime() * 1000 - (inputLatencyMs + stemOutMs) * tempo,
+    );
+
+    this.pitchSampleBuffer.push({
+      capturedPerfMs,
+      songTimeMs,
+      midi: finalMidi,
+      hz: finalHz,
+      clarity: frame.clarity,
+      rmsDb: postTrimDb,
+      isSinging: singingNow,
+      bleedRejected,
+    });
+    if (this.pitchSampleBuffer.length > MAX_PITCH_SAMPLES) {
+      this.pitchSampleBuffer.shift();
     }
 
     this.latestSnapshot = {
       perfMs: now,
+      capturedPerfMs,
       rmsDb: postTrimDb,
       level: this.smoothedLevel,
       hz: finalHz,
       midi: finalMidi,
       clarity: frame.clarity,
+      hnrDb,
+      vocalBandRatio,
+      bleedRejected,
       isSinging: singingNow,
     };
 

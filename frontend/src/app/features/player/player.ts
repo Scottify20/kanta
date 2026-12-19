@@ -226,6 +226,9 @@ export class Player implements OnDestroy {
         ) {
           event.preventDefault();
           this.controller.cycleGuideMelodyModeShortcut();
+        } else if (this.shortcuts.matches('cycle-pitch-guide', event)) {
+          event.preventDefault();
+          this.controller.cyclePitchGuideModeShortcut();
         } else if (
           this.shortcuts.matches('toggle-playback-mode', event) &&
           this.controller.canSwitchPlaybackMode()

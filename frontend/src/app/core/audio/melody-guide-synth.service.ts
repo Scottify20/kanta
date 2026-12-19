@@ -185,6 +185,7 @@ export class MelodyGuideSynthService {
       untracked(() => {
         this.midiPlayer.setMelodyVolume(vol);
         this.midiPlayer.setGuideVolume(vol);
+        this.micPitch.setGuideVocalGain(vol);
       });
     });
 

@@ -37,12 +37,27 @@ export interface MicMonitorInsertBus {
 
 export interface LivePitchSnapshot {
   perfMs: number;
+  capturedPerfMs: number;
   rmsDb: number;
   level: number;
   hz: number | null;
   midi: number | null;
   clarity: number;
+  hnrDb: number;
+  vocalBandRatio: number;
+  bleedRejected: boolean;
   isSinging: boolean;
+}
+
+export interface MicPitchSample {
+  capturedPerfMs: number;
+  songTimeMs: number;
+  midi: number | null;
+  hz: number | null;
+  clarity: number;
+  rmsDb: number;
+  isSinging: boolean;
+  bleedRejected: boolean;
 }
 
 export interface LiveRegisterSnapshot {
@@ -81,6 +96,8 @@ export interface MicCalibrationResult {
   levelerMakeupDb: number;
   dynamicRangeDb: number;
   clipped: boolean;
+  /** Estimated monitoring/input latency (ms) recorded during calibration for live pitch alignment. */
+  measuredLatencyMs?: number;
 }
 
 export interface WorkletPitchMessage {
@@ -382,6 +399,9 @@ function sanitizeStoredProfile(
       typeof p.levelerMakeupDb === 'number' ? clamp(p.levelerMakeupDb, 0, 1.4) : 0.4,
     dynamicRangeDb: typeof p.dynamicRangeDb === 'number' ? p.dynamicRangeDb : 8,
     clipped: Boolean(p.clipped),
+    ...(typeof p.measuredLatencyMs === 'number' && Number.isFinite(p.measuredLatencyMs)
+      ? { measuredLatencyMs: clamp(p.measuredLatencyMs, 0, 250) }
+      : {}),
   };
 }
 

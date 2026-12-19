@@ -30,6 +30,7 @@
     "lyrics_scale": 1.0,
     "mini_lyrics_scale": 1.0,
     "lyrics_display_mode": "transliteration",
+    "pitch_guide_mode": "ribbon",
     "google_transliteration_enabled": true,
     "auto_adjust_key": true,
     "round_robin_enabled": false,

@@ -31,6 +31,7 @@ export interface CalibrationStartContext {
   profileKey: string;
   deviceLabel: string;
   captureMode: MicCaptureMode;
+  estimatedLatencyMs?: number;
 }
 
 export interface CalibrationFrameInput {
@@ -504,6 +505,9 @@ export class MicCalibrationEngine {
       levelerMakeupDb,
       dynamicRangeDb,
       clipped,
+      ...(typeof ctx.estimatedLatencyMs === 'number' && Number.isFinite(ctx.estimatedLatencyMs)
+        ? { measuredLatencyMs: Math.round(clamp(ctx.estimatedLatencyMs, 0, 250)) }
+        : {}),
     };
 
     const sign = appliedTrimDb > 0 ? '+' : '';

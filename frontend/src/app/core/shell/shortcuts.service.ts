@@ -16,6 +16,7 @@ export type ShortcutActionId =
   | 'toggle-mic-monitor'
   | 'toggle-voice-fx'
   | 'cycle-guide-melody'
+  | 'cycle-pitch-guide'
   | 'toggle-auto-key'
   | 'toggle-lyrics-script'
   | 'lyrics-offset-back'
@@ -53,7 +54,7 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
     category: 'playback',
     label: 'Previous track / Restart',
     description: 'Restart current track or jump to previous queued track',
-    defaultCombo: 'P',
+    defaultCombo: 'Shift+P',
   },
   {
     id: 'next-track',
@@ -112,6 +113,13 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
     label: 'Cycle guide melody',
     description: 'Cycle guide melody between Off, Manual, and Auto',
     defaultCombo: 'G',
+  },
+  {
+    id: 'cycle-pitch-guide',
+    category: 'vocals',
+    label: 'Cycle pitch guide mode',
+    description: 'Cycle pitch guide between Ribbon, Dot, Practice, and Off',
+    defaultCombo: 'P',
   },
   {
     id: 'toggle-auto-key',

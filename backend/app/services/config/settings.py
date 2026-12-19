@@ -92,6 +92,7 @@ _FALLBACK_DEFAULTS: dict[str, Any] = {
         "lyrics_scale": 1.0,
         "mini_lyrics_scale": 1.0,
         "lyrics_display_mode": "transliteration",
+        "pitch_guide_mode": "ribbon",
         "google_transliteration_enabled": True,
         "auto_adjust_key": True,
         "round_robin_enabled": False,
@@ -255,6 +256,8 @@ def sanitize_ui_patch(patch: dict[str, Any]) -> dict[str, Any]:
         cleaned["mini_lyrics_scale"] = round(max(0.6, min(2.0, float(patch["mini_lyrics_scale"]))), 2)
     if "lyrics_display_mode" in patch and patch["lyrics_display_mode"] in ("original", "transliteration"):
         cleaned["lyrics_display_mode"] = patch["lyrics_display_mode"]
+    if "pitch_guide_mode" in patch and patch["pitch_guide_mode"] in ("off", "ribbon", "dot", "practice"):
+        cleaned["pitch_guide_mode"] = patch["pitch_guide_mode"]
     for bool_key in (
         "reduced_glass",
         "google_transliteration_enabled",

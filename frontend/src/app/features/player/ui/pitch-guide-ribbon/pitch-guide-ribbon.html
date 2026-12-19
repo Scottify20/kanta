@@ -1,0 +1,115 @@
+<div
+  class="pitch-ribbon"
+  [class.is-practice]="mode() === 'practice'"
+  [style.--ribbon-accent]="accentColor()"
+  aria-label="Pitch guide"
+>
+  @if (mode() === 'practice') {
+    <div class="practice-strip">
+      <div #meterPillEl class="cents-meter-pill" aria-live="off">
+        <span #liveNoteEl class="meter-note">—</span>
+        <span class="meter-track" aria-hidden="true">
+          <span class="meter-center"></span>
+          <span #meterNeedleEl class="meter-needle"></span>
+        </span>
+        <span #liveCentsEl class="meter-cents">0¢</span>
+      </div>
+
+      <div class="practice-controls">
+        <button
+          type="button"
+          class="strip-btn"
+          [class.is-set]="practiceLoop.startSec() !== null"
+          appTooltip="Set loop start (A) to current time"
+          (click)="setPointA()"
+        >
+          <span>A</span>
+          @if (practiceLoop.startSec() !== null) {
+            <small>{{ loopStartLabel() }}</small>
+          }
+        </button>
+
+        <button
+          type="button"
+          class="strip-btn"
+          [class.is-set]="practiceLoop.endSec() !== null"
+          appTooltip="Set loop end (B) to current time"
+          (click)="setPointB()"
+        >
+          <span>B</span>
+          @if (practiceLoop.endSec() !== null) {
+            <small>{{ loopEndLabel() }}</small>
+          }
+        </button>
+
+        <button
+          type="button"
+          class="strip-btn is-icon"
+          [class.is-active]="practiceLoop.activeLoop()"
+          [appTooltip]="practiceLoop.activeLoop() ? 'Disable A–B loop' : 'Enable A–B loop'"
+          aria-label="Toggle A-B loop"
+          (click)="toggleLoop()"
+        >
+          <svg lucideRepeat [size]="12" aria-hidden="true"></svg>
+        </button>
+
+        @if (practiceLoop.hasRange()) {
+          <button
+            type="button"
+            class="strip-btn is-icon"
+            appTooltip="Jump to loop start with count-in"
+            aria-label="Jump to loop start"
+            (click)="jumpToA()"
+          >
+            <svg lucideRotateCcw [size]="12" aria-hidden="true"></svg>
+          </button>
+
+          <button
+            type="button"
+            class="strip-btn"
+            appTooltip="Cycle pre-roll count-in duration"
+            (click)="cycleCountIn()"
+          >
+            {{ countInLabel() }}
+          </button>
+
+          <button
+            type="button"
+            class="strip-btn is-icon"
+            appTooltip="Clear A–B loop"
+            aria-label="Clear loop"
+            (click)="clearLoop()"
+          >
+            <svg lucideX [size]="12" aria-hidden="true"></svg>
+          </button>
+        }
+
+        @if (audioPlayer.canAdjustTempo()) {
+          <span class="strip-sep" aria-hidden="true"></span>
+          <div class="tempo-chips" role="group" aria-label="Practice tempo">
+            @for (step of tempoSteps; track step) {
+              <button
+                type="button"
+                class="strip-btn is-compact"
+                [class.is-active]="isTempoSelected(step)"
+                (click)="setTempo(step)"
+              >
+                {{ step }}×
+              </button>
+            }
+          </div>
+        }
+      </div>
+    </div>
+  }
+
+  <div #canvasShell class="ribbon-canvas-shell">
+    <canvas #ribbonCanvas class="ribbon-canvas"></canvas>
+
+    @if (statusLabel(); as msg) {
+      <span class="ribbon-badge is-status" role="status">{{ msg }}</span>
+    } @else if (isTier4() && keyBadgeLabel(); as keyName) {
+      <span class="ribbon-badge is-key">Key: {{ keyName }}</span>
+    }
+  </div>
+</div>

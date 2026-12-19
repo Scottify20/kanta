@@ -30,14 +30,17 @@ import {
 } from '../../../../shared/ui/popup-panel/popup-panel';
 import { Tooltip } from '../../../../shared/directives/tooltip.directive';
 import { AudioPlayerService } from '../../../../core/audio/audio-player.service';
+import { PitchGuideService } from '../../../../core/audio/pitch-guide.service';
 import { PlaylistsService } from '../../../../core/api/playlists.service';
 import { songAlbum, songArtist, songTitle } from '../../../../core/api/songs.service';
+import { PracticeLoopService } from '../../../../core/playback/practice-loop.service';
 import { NavigationGuideService } from '../../../../core/shell/navigation-guide.service';
 import { PlayerControllerService } from '../../data-access/player-controller.service';
 import { KeyAdjustmentControl } from '../key-adjustment-control/key-adjustment-control';
 import { LyricsSizeControl } from '../lyrics-size-control/lyrics-size-control';
 import { LyricsTimingControl } from '../lyrics-timing-control/lyrics-timing-control';
 import { MicVoiceFxControl } from '../mic-voice-fx-control/mic-voice-fx-control';
+import { PitchGuideControl } from '../pitch-guide-control/pitch-guide-control';
 import { StemVolumeControl } from '../stem-volume-control/stem-volume-control';
 import { TempoAdjustmentControl } from '../tempo-adjustment-control/tempo-adjustment-control';
 
@@ -51,6 +54,7 @@ import { TempoAdjustmentControl } from '../tempo-adjustment-control/tempo-adjust
     LyricsSizeControl,
     LyricsTimingControl,
     MicVoiceFxControl,
+    PitchGuideControl,
     StemVolumeControl,
     TempoAdjustmentControl,
     KeyAdjustmentControl,
@@ -70,6 +74,8 @@ import { TempoAdjustmentControl } from '../tempo-adjustment-control/tempo-adjust
 export class PlayerDock {
   readonly controller = inject(PlayerControllerService);
   readonly audioPlayer = inject(AudioPlayerService);
+  readonly pitchGuide = inject(PitchGuideService);
+  readonly practiceLoop = inject(PracticeLoopService);
   readonly playlistsService = inject(PlaylistsService);
   readonly navGuide = inject(NavigationGuideService);
   protected readonly hoverGroups = inject(PopupHoverGroupService);
@@ -108,8 +114,50 @@ export class PlayerDock {
       !this.navGuide.fullscreenHintDismissed(),
   );
 
+  readonly showLoopOverlay = computed(
+    () =>
+      this.pitchGuide.isPracticeMode() &&
+      this.practiceLoop.hasRange() &&
+      this.controller.displayDurationSeconds() > 0,
+  );
+
+  readonly loopStartRatio = computed(() => {
+    const a = this.practiceLoop.startSec();
+    const total = this.controller.displayDurationSeconds();
+    if (a === null || total <= 0) return 0;
+    const pad = this.controller.leadInTotalSec();
+    return Math.max(0, Math.min(1, (pad + a) / total));
+  });
+
+  readonly loopEndRatio = computed(() => {
+    const b = this.practiceLoop.endSec();
+    const total = this.controller.displayDurationSeconds();
+    if (b === null || total <= 0) return 0;
+    const pad = this.controller.leadInTotalSec();
+    return Math.max(0, Math.min(1, (pad + b) / total));
+  });
+
+  readonly loopCountInStartRatio = computed(() => {
+    const a = this.practiceLoop.startSec();
+    const pre = this.practiceLoop.countInSec();
+    const total = this.controller.displayDurationSeconds();
+    if (a === null || pre <= 0 || total <= 0) return this.loopStartRatio();
+    const pad = this.controller.leadInTotalSec();
+    return Math.max(0, Math.min(1, (pad + Math.max(0, a - pre)) / total));
+  });
+
+  readonly loopWidthPct = computed(
+    () => Math.max(0, (this.loopEndRatio() - this.loopStartRatio()) * 100),
+  );
+
+  readonly loopCountInWidthPct = computed(
+    () => Math.max(0, (this.loopStartRatio() - this.loopCountInStartRatio()) * 100),
+  );
+
   private resumeAfterSeek = false;
   private seekPointerId: number | null = null;
+  private draggingLoopHandle: 'a' | 'b' | null = null;
+  private loopPointerId: number | null = null;
 
   constructor() {
     effect((onCleanup) => {
@@ -296,6 +344,64 @@ export class PlayerDock {
     }
     this.controller.seekDisplaySeconds(time);
     this.revealRequested.emit();
+  }
+
+  startLoopDrag(handle: 'a' | 'b', event: PointerEvent): void {
+    if (event.button !== 0) return;
+    event.stopPropagation();
+    event.preventDefault();
+    this.revealRequested.emit();
+    this.draggingLoopHandle = handle;
+    this.loopPointerId = event.pointerId;
+    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+  }
+
+  updateLoopDrag(event: PointerEvent): void {
+    if (!this.draggingLoopHandle || this.loopPointerId !== event.pointerId) return;
+    event.stopPropagation();
+    const track = (event.currentTarget as HTMLElement).closest('.progress-track') as HTMLElement | null;
+    if (!track) return;
+    const bounds = track.getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(1, (event.clientX - bounds.left) / bounds.width));
+    const displaySec = ratio * this.controller.displayDurationSeconds();
+    const mediaSec = Math.max(0, displaySec - this.controller.leadInTotalSec());
+    const mediaDur = Math.max(1.5, this.controller.mediaDurationSeconds());
+    const curA = this.practiceLoop.startSec() ?? 0;
+    const curB = this.practiceLoop.endSec() ?? mediaDur;
+    if (this.draggingLoopHandle === 'a') {
+      this.practiceLoop.setRange(Math.min(mediaSec, curB - 1.5), curB, mediaDur);
+    } else {
+      this.practiceLoop.setRange(curA, Math.max(mediaSec, curA + 1.5), mediaDur);
+    }
+  }
+
+  finishLoopDrag(event: PointerEvent): void {
+    if (!this.draggingLoopHandle || this.loopPointerId !== event.pointerId) return;
+    event.stopPropagation();
+    const target = event.currentTarget as HTMLElement;
+    if (target.hasPointerCapture(event.pointerId)) {
+      target.releasePointerCapture(event.pointerId);
+    }
+    this.draggingLoopHandle = null;
+    this.loopPointerId = null;
+  }
+
+  nudgeLoopHandle(handle: 'a' | 'b', event: KeyboardEvent): void {
+    const step = event.shiftKey ? 5 : 1;
+    let delta = 0;
+    if (event.key === 'ArrowLeft') delta = -step;
+    else if (event.key === 'ArrowRight') delta = step;
+    if (delta === 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const mediaDur = Math.max(1.5, this.controller.mediaDurationSeconds());
+    const curA = this.practiceLoop.startSec() ?? 0;
+    const curB = this.practiceLoop.endSec() ?? mediaDur;
+    if (handle === 'a') {
+      this.practiceLoop.setRange(curA + delta, curB, mediaDur);
+    } else {
+      this.practiceLoop.setRange(curA, curB + delta, mediaDur);
+    }
   }
 
   private ratioAtPointer(event: PointerEvent): number {

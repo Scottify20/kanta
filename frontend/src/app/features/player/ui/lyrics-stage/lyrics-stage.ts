@@ -9,17 +9,24 @@ import {
   inject,
   input,
   output,
+  signal,
+  untracked,
   viewChild,
 } from '@angular/core';
 import { LucideMusic } from '@lucide/angular';
 import type { BraccatoLyricsElement } from '@braccato/core/element';
 import type { Lyric } from '@braccato/parsers';
 
+import { PitchGuideService } from '../../../../core/audio/pitch-guide.service';
+import { extractTimedWordsFromLyrics } from '../../../../core/audio/pitch-guide.util';
+import { PartySessionService } from '../../../../core/party/party-session.service';
 import { LyricsColorService } from '../../../../core/playback/lyrics-color.service';
 import { LyricsDisplayService } from '../../../../core/playback/lyrics-display.service';
 import { LyricsSizeService } from '../../../../core/playback/lyrics-size.service';
 import { lyricsForDisplay } from '../../../../shared/util/lyrics-display';
 import type { PrePlayClock } from '../../data-access/player-controller.service';
+import { PitchGuideDot } from '../pitch-guide-dot/pitch-guide-dot';
+import { PitchGuideRibbon } from '../pitch-guide-ribbon/pitch-guide-ribbon';
 import { LyricsCountdownCue } from './lyrics-countdown-cue';
 import { computeCueTargets, shortenInstrumentalsForCues } from './lyrics-cue.util';
 import { stabilizeLyricsLayout } from './lyrics-layout';
@@ -28,7 +35,7 @@ import { scheduleAlbumPaletteExtraction } from './lyrics-palette.util';
 @Component({
   selector: 'app-lyrics-stage',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [LucideMusic, LyricsCountdownCue],
+  imports: [LucideMusic, LyricsCountdownCue, PitchGuideRibbon, PitchGuideDot],
   templateUrl: './lyrics-stage.html',
   styleUrl: './lyrics-stage.scss',
   schemas: [CUSTOM_ELEMENTS_SCHEMA],
@@ -37,6 +44,8 @@ export class LyricsStage {
   protected readonly size = inject(LyricsSizeService);
   protected readonly colors = inject(LyricsColorService);
   protected readonly lyricDisplay = inject(LyricsDisplayService);
+  protected readonly pitchGuide = inject(PitchGuideService);
+  private readonly party = inject(PartySessionService);
   private readonly hostRef = inject<ElementRef<HTMLElement>>(ElementRef);
 
   protected readonly containerRef = viewChild<ElementRef<HTMLElement>>('containerEl');
@@ -77,6 +86,29 @@ export class LyricsStage {
   });
 
   readonly hasLyrics = computed(() => (this.lyrics()?.length ?? 0) > 0);
+  readonly showRibbon = computed(() => !this.compact() && this.pitchGuide.isRibbonOpen());
+  readonly showDot = computed(
+    () => !this.compact() && this.pitchGuide.isDotMode() && this.hasLyrics(),
+  );
+  readonly ribbonMode = computed<'ribbon' | 'practice'>(() =>
+    this.pitchGuide.isPracticeMode() ? 'practice' : 'ribbon',
+  );
+  readonly ribbonMounted = signal(false);
+  readonly timedWordsCount = computed(() =>
+    this.showRibbon()
+      ? extractTimedWordsFromLyrics(this.displayLyrics(), this.offsetMs() ?? 0).length
+      : 0,
+  );
+  readonly ribbonWordsActive = computed(
+    () => this.showRibbon() && this.timedWordsCount() > 0,
+  );
+  readonly pitchAccentColor = computed(() => {
+    const singer = this.party.currentSinger();
+    if (singer?.accentColor) return singer.accentColor;
+    const palette = this.colors.colors();
+    if (palette[0] && palette[0].toLowerCase() !== '#f8f8f8') return palette[0];
+    return '#4ade80';
+  });
   protected readonly cueTargets = computed(() =>
     this.compact() ? [] : computeCueTargets(this.lyrics()),
   );
@@ -172,6 +204,49 @@ export class LyricsStage {
     });
 
     effect(() => this.lyricDisplay.prepareLyrics(this.lyrics(), this.lyricDisplay.mode()));
+
+    // Keep ribbon canvas mounted during the 240ms CSS Grid collapse, then tear down completely when off/dot.
+    effect((onCleanup) => {
+      const open = this.showRibbon();
+      if (open) {
+        untracked(() => this.ribbonMounted.set(true));
+        return;
+      }
+      const reducedMotion =
+        typeof window !== 'undefined' &&
+        Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+      if (reducedMotion) {
+        untracked(() => this.ribbonMounted.set(false));
+        return;
+      }
+      const timer = setTimeout(() => {
+        if (!this.showRibbon()) this.ribbonMounted.set(false);
+      }, 260);
+      onCleanup(() => clearTimeout(timer));
+    });
+
+    // Invalidate Braccato CSS value caches (`--blyrics-target-scroll-pos-ratio`, glow tokens) when ribbon mode toggles.
+    let lastLayoutSig = '';
+    effect((onCleanup) => {
+      const sig = `${this.showRibbon() ? 1 : 0}|${this.pitchGuide.isPracticeMode() ? 1 : 0}|${this.ribbonWordsActive() ? 1 : 0}`;
+      if (sig === lastLayoutSig) return;
+      const isInitial = lastLayoutSig === '';
+      lastLayoutSig = sig;
+      if (isInitial) return;
+
+      const refresh = (): void => {
+        const el = this.lyricsEl();
+        if (!el?.isConnected) return;
+        el.renderer?.setTheme('');
+        el.currentTime = this.effectiveBraccatoTime();
+      };
+      const frame = requestAnimationFrame(refresh);
+      const settle = setTimeout(refresh, 260);
+      onCleanup(() => {
+        cancelAnimationFrame(frame);
+        clearTimeout(settle);
+      });
+    });
 
     effect((onCleanup) => {
       if (this.compact()) return;

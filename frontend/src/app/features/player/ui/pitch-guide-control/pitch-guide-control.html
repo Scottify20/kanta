@@ -1,0 +1,131 @@
+<app-popup-panel
+  popupId="pitch-guide"
+  group="player"
+  hoverGroup="dock-actions"
+  placement="above"
+  align="end"
+  label="Pitch guide"
+>
+  <button
+    popup-trigger
+    type="button"
+    class="pitch-trigger"
+    [class.is-active]="pitchGuide.mode() !== 'off'"
+    [attr.aria-label]="'Pitch guide mode: ' + activeOption().label"
+    [appTooltip]="triggerTooltip()"
+  >
+    @switch (pitchGuide.mode()) {
+      @case ('ribbon') {
+        <svg lucideAudioWaveform [size]="15" aria-hidden="true"></svg>
+      }
+      @case ('dot') {
+        <svg lucideCircleDot [size]="15" aria-hidden="true"></svg>
+      }
+      @case ('practice') {
+        <svg lucideTarget [size]="15" aria-hidden="true"></svg>
+      }
+      @default {
+        <svg lucideEyeOff [size]="15" aria-hidden="true"></svg>
+      }
+    }
+    <span class="trigger-label">{{ activeOption().shortLabel }}</span>
+  </button>
+
+  <section popup-content class="pitch-popover">
+    <header class="popover-header">
+      <div class="header-title">
+        <strong>Pitch guide</strong>
+        <kbd>{{ shortcutLabel() }}</kbd>
+      </div>
+      @if (tierBadge() || keyLabel()) {
+        <span class="header-meta">
+          @if (tierBadge(); as tier) {
+            <span>{{ tier }}</span>
+          }
+          @if (tierBadge() && keyLabel()) {
+            <span aria-hidden="true">·</span>
+          }
+          @if (keyLabel(); as key) {
+            <span>{{ key }}</span>
+          }
+        </span>
+      }
+    </header>
+
+    <div class="mode-list" role="radiogroup" aria-label="Pitch guide display mode">
+      @for (opt of options; track opt.id) {
+        <button
+          type="button"
+          class="mode-row"
+          data-keep-open
+          [class.selected]="pitchGuide.mode() === opt.id"
+          [attr.aria-checked]="pitchGuide.mode() === opt.id"
+          role="radio"
+          (click)="selectMode(opt.id)"
+        >
+          <span class="mode-icon" aria-hidden="true">
+            @switch (opt.id) {
+              @case ('ribbon') {
+                <svg lucideAudioWaveform [size]="15"></svg>
+              }
+              @case ('dot') {
+                <svg lucideCircleDot [size]="15"></svg>
+              }
+              @case ('practice') {
+                <svg lucideTarget [size]="15"></svg>
+              }
+              @default {
+                <svg lucideEyeOff [size]="15"></svg>
+              }
+            }
+          </span>
+          <span class="mode-copy">
+            <strong>{{ opt.label }}</strong>
+            <small>{{ opt.description }}</small>
+          </span>
+        </button>
+      }
+    </div>
+
+    @if (pitchGuide.mode() !== 'off') {
+      <div class="popover-footer">
+        <button
+          type="button"
+          class="footer-pill"
+          data-keep-open
+          [class.is-on]="micPitch.active() && !micPitch.muted()"
+          (click)="toggleMic()"
+        >
+          @if (micPitch.active() && !micPitch.muted()) {
+            <svg lucideMic [size]="13" aria-hidden="true"></svg>
+          } @else {
+            <svg lucideMicOff [size]="13" aria-hidden="true"></svg>
+          }
+          <span>{{ micStatusText() }}</span>
+        </button>
+
+        @if (pitchGuide.isPracticeMode()) {
+          <button
+            type="button"
+            class="footer-pill"
+            data-keep-open
+            [class.is-on]="practiceLoop.activeLoop()"
+            (click)="toggleLoop()"
+          >
+            <svg lucideRepeat [size]="13" aria-hidden="true"></svg>
+            <span>{{ practiceLoop.activeLoop() ? 'Loop on' : 'A–B loop' }}</span>
+          </button>
+
+          <button
+            type="button"
+            class="footer-pill"
+            data-keep-open
+            (click)="cycleCountIn()"
+          >
+            <span>{{ practiceLoop.countInSec() > 0 ? practiceLoop.countInSec() + 's pre' : 'No pre' }}</span>
+          </button>
+        }
+      </div>
+    }
+  </section>
+</app-popup-panel>

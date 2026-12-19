@@ -50,11 +50,52 @@
             @if (controller.leadInDividerRatio(); as divider) {
               <span class="progress-lead-in-zone" [style.width.%]="divider * 100"></span>
             }
+            @if (showLoopOverlay()) {
+              <span
+                class="progress-loop-countin"
+                [style.left.%]="loopCountInStartRatio() * 100"
+                [style.width.%]="loopCountInWidthPct()"
+              ></span>
+              <span
+                class="progress-loop-region"
+                [class.is-active]="practiceLoop.activeLoop()"
+                [style.left.%]="loopStartRatio() * 100"
+                [style.width.%]="loopWidthPct()"
+              ></span>
+            }
             <span class="progress-fill"></span>
             @if (controller.leadInDividerRatio(); as divider) {
               <span class="progress-lead-in-tick" [style.left.%]="divider * 100"></span>
             }
           </span>
+          @if (showLoopOverlay()) {
+            <button
+              type="button"
+              class="progress-loop-handle is-a"
+              [class.is-active]="practiceLoop.activeLoop()"
+              [style.left.%]="loopStartRatio() * 100"
+              aria-label="Loop start handle A"
+              appTooltip="Drag loop start (A)"
+              (pointerdown)="startLoopDrag('a', $event)"
+              (pointermove)="updateLoopDrag($event)"
+              (pointerup)="finishLoopDrag($event)"
+              (pointercancel)="finishLoopDrag($event)"
+              (keydown)="nudgeLoopHandle('a', $event)"
+            >A</button>
+            <button
+              type="button"
+              class="progress-loop-handle is-b"
+              [class.is-active]="practiceLoop.activeLoop()"
+              [style.left.%]="loopEndRatio() * 100"
+              aria-label="Loop end handle B"
+              appTooltip="Drag loop end (B)"
+              (pointerdown)="startLoopDrag('b', $event)"
+              (pointermove)="updateLoopDrag($event)"
+              (pointerup)="finishLoopDrag($event)"
+              (pointercancel)="finishLoopDrag($event)"
+              (keydown)="nudgeLoopHandle('b', $event)"
+            >B</button>
+          }
           <span class="progress-thumb-track" aria-hidden="true">
             <span class="progress-thumb"></span>
           </span>
@@ -230,6 +271,8 @@
               (reset)="controller.resetLyricsOffset()"
               (autoSync)="controller.autoSyncLyrics()"
             />
+
+            <app-pitch-guide-control />
 
             <app-mic-voice-fx-control />
 

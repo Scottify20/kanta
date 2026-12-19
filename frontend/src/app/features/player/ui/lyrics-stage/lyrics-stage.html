@@ -47,39 +47,66 @@
     </section>
   }
 
-  @if (compact() || hasLyrics()) {
+  @if (compact() || hasLyrics() || showRibbon()) {
     <section
       #stageEl
       class="lyrics-stage"
       [class.is-idle-reset]="idleReset()"
+      [class.has-pitch-ribbon]="showRibbon()"
+      [class.is-practice]="pitchGuide.isPracticeMode()"
+      [class.has-ribbon-words]="ribbonWordsActive()"
       [class.colored]="colors.mode() !== 'white'"
       [class.automatic]="colors.mode() === 'automatic' && !colors.automaticUsesCustom() && !colors.automaticUsesSingers()"
       aria-label="Lyrics"
     >
-      @if (!compact() && syncingLyrics()) {
-        <div class="lyrics-sync-pill" role="status" aria-live="polite">
-          <i class="sync-dot" aria-hidden="true"></i>
-          <span>Syncing lyrics…</span>
+      @if (!compact()) {
+        <div class="pitch-ribbon-slot" [class.is-open]="showRibbon()">
+          <div class="pitch-ribbon-slot-inner">
+            @if (ribbonMounted()) {
+              <app-pitch-guide-ribbon
+                [active]="showRibbon()"
+                [mode]="ribbonMode()"
+                [lyrics]="displayLyrics()"
+                [lyricsOffsetMs]="offsetMs() ?? 0"
+                [songKey]="songKey()"
+                [playing]="playing() && !announcing() && !idleReset()"
+                [tempo]="tempo()"
+                [effectiveSemitones]="effectiveSemitones()"
+                [accentColor]="pitchAccentColor()"
+              />
+            }
+          </div>
         </div>
       }
 
-      <braccato-lyrics
-        #lyricsHost
-        [lyricsOptions]="lyricsOptions()"
-        [lyrics]="displayLyrics() ?? []"
-        [currentTime]="effectiveBraccatoTime()"
-        [playing]="effectiveBraccatoPlaying()"
-        [style.--kanta-lyric-primary]="colors.colors()[0]"
-        [style.--kanta-lyric-secondary]="colors.colors()[1]"
-        [style.--kanta-lyric-combined]="colors.combined()"
-        [style.--kanta-inactive-color-primary]="colors.automaticInactiveColors()[0]"
-        [style.--kanta-inactive-color-secondary]="colors.automaticInactiveColors()[1]"
-        [style.--kanta-inactive-color-combined]="colors.automaticInactiveCombined()"
-        [style.--kanta-inactive-primary]="colors.automaticInactiveOpacities()[0]"
-        [style.--kanta-inactive-secondary]="colors.automaticInactiveOpacities()[1]"
-        [style.--kanta-inactive-combined]="colors.automaticInactiveOpacities()[2]"
-      >
-      </braccato-lyrics>
+      @if (compact() || hasLyrics()) {
+        <div class="lyrics-viewport-wrap">
+          @if (!compact() && syncingLyrics()) {
+            <div class="lyrics-sync-pill" role="status" aria-live="polite">
+              <i class="sync-dot" aria-hidden="true"></i>
+              <span>Syncing lyrics…</span>
+            </div>
+          }
+
+          <braccato-lyrics
+            #lyricsHost
+            [lyricsOptions]="lyricsOptions()"
+            [lyrics]="displayLyrics() ?? []"
+            [currentTime]="effectiveBraccatoTime()"
+            [playing]="effectiveBraccatoPlaying()"
+            [style.--kanta-lyric-primary]="colors.colors()[0]"
+            [style.--kanta-lyric-secondary]="colors.colors()[1]"
+            [style.--kanta-lyric-combined]="colors.combined()"
+            [style.--kanta-inactive-color-primary]="colors.automaticInactiveColors()[0]"
+            [style.--kanta-inactive-color-secondary]="colors.automaticInactiveColors()[1]"
+            [style.--kanta-inactive-color-combined]="colors.automaticInactiveCombined()"
+            [style.--kanta-inactive-primary]="colors.automaticInactiveOpacities()[0]"
+            [style.--kanta-inactive-secondary]="colors.automaticInactiveOpacities()[1]"
+            [style.--kanta-inactive-combined]="colors.automaticInactiveOpacities()[2]"
+          >
+          </braccato-lyrics>
+        </div>
+      }
     </section>
   }
 
@@ -94,6 +121,18 @@
       [prePlayClock]="prePlayClock()"
       [tempo]="tempo()"
       [songKey]="songKey()"
+    />
+  }
+
+  @if (showDot()) {
+    <app-pitch-guide-dot
+      [lyricsEl]="lyricsEl()"
+      [active]="showDot() && !idleReset() && !announcing()"
+      [playing]="playing()"
+      [songKey]="songKey()"
+      [tempo]="tempo()"
+      [effectiveSemitones]="effectiveSemitones()"
+      [accentColor]="pitchAccentColor()"
     />
   }
 </div>

@@ -333,6 +333,34 @@ export class AudioPlayerService {
     return this.playbackMode() === 'audio' ? this.stems.getOutputLatencySeconds() : 0;
   }
 
+  /**
+   * Normalized 0..1.5 playback loudness scalar for live-mic speaker-bleed rejection.
+   * Returns 0 whenever playback is paused so singing a cappella is never gated out.
+   */
+  getPlaybackBleedGainScale(): number {
+    if (!this.isPlaying()) return 0;
+    const boostLin = 10 ** (Math.min(6, Math.max(0, this.volumeBoostDb())) / 20);
+    const inst = this.instrumentalVolume();
+    const lead = this.playbackMode() === 'audio' ? this.vocalsVolume() : 0;
+    const back = this.playbackMode() === 'audio' && this.hasBackingVocals()
+      ? this.backingVocalsVolume()
+      : 0;
+    let gainScale = (inst * 0.72 + lead * 0.85 + back * 0.45) * boostLin;
+    if (this.mixAnalyser && this.mixTimeBins) {
+      this.mixAnalyser.getFloatTimeDomainData(this.mixTimeBins);
+      let sumSq = 0;
+      const len = this.mixTimeBins.length;
+      for (let i = 0; i < len; i++) {
+        const s = this.mixTimeBins[i];
+        sumSq += s * s;
+      }
+      const rms = Math.sqrt(sumSq / len);
+      const levelWeight = Math.max(0.25, Math.min(1.2, rms * 8));
+      gainScale *= levelWeight;
+    }
+    return Math.max(0, Math.min(1.5, gainScale));
+  }
+
   setVocalPocketDepth(depth: number): void {
     const clamped = clampVocalPocketDepth(depth);
     this.vocalPocketDepth.set(clamped);

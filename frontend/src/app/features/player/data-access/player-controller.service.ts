@@ -19,6 +19,7 @@ import { CatalogService, songCover, songKey } from '../../../core/catalog/catalo
 import { LyricsColorService } from '../../../core/playback/lyrics-color.service';
 import { LyricsService } from '../../../core/api/lyrics.service';
 import { MelodyGuideSynthService } from '../../../core/audio/melody-guide-synth.service';
+import { PitchGuideService } from '../../../core/audio/pitch-guide.service';
 import {
   MidiKaraokePlayerService,
   MidiPlaybackSource,
@@ -27,6 +28,7 @@ import { PartySessionService } from '../../../core/party/party-session.service';
 import { findPlaybackStems } from '../../../core/playback/playback-actions.service';
 import { PlaybackSettingsService } from '../../../core/playback/playback-settings.service';
 import { PlaybackTransportService } from '../../../core/playback/playback-transport.service';
+import { PracticeLoopService } from '../../../core/playback/practice-loop.service';
 import { SearchHistoryService } from '../../../core/catalog/search-history.service';
 import {
   SongManifest,
@@ -74,6 +76,8 @@ export class PlayerControllerService {
   readonly lyricsService = inject(LyricsService);
   readonly audioPlayer = inject(AudioPlayerService);
   readonly melodyGuide = inject(MelodyGuideSynthService);
+  readonly pitchGuide = inject(PitchGuideService);
+  readonly practiceLoop = inject(PracticeLoopService);
   readonly lyricsColors = inject(LyricsColorService);
   readonly playbackSettings = inject(PlaybackSettingsService);
 
@@ -382,7 +386,7 @@ export class PlayerControllerService {
       });
     });
 
-    // Load symbolic MIDI/KAR melody guide whenever song or mode updates (skipped while actively switching).
+    // Load symbolic MIDI/KAR melody guide & 4-tier pitch guide whenever song or mode updates.
     effect(() => {
       const manifest = this.selectedManifest();
       const mode = this.playbackMode();
@@ -390,6 +394,7 @@ export class PlayerControllerService {
       if (switching) return;
       untracked(() => {
         void this.melodyGuide.loadForSong(manifest, mode);
+        void this.pitchGuide.loadForSong(manifest);
         if (manifest && manifest.has_midi_karaoke && !manifest.is_midi_only) {
           this.loader.prewarmLyricsUrl(manifest, mode === 'audio' ? 'midi' : 'audio');
         }
@@ -712,6 +717,28 @@ export class PlayerControllerService {
     this.toast.toggle('guide-melody', `Guide melody: ${label}`, {
       icon: 'music',
       accentColor: next === 'off' ? '#94a3b8' : next === 'auto' ? '#71cfa9' : '#6fd3e3',
+    });
+  }
+
+  /** Keyboard shortcut helper (default 'P'): cycles Pitch Guide Ribbon -> Dot -> Practice -> Off. */
+  cyclePitchGuideModeShortcut(): void {
+    const next = this.pitchGuide.cycleMode();
+    const label =
+      next === 'ribbon'
+        ? 'Ribbon'
+        : next === 'dot'
+          ? 'Pitch Dot'
+          : next === 'practice'
+            ? 'Practice Studio'
+            : 'Off';
+    this.toast.toggle('pitch-guide', `Pitch guide: ${label}`, {
+      icon: next === 'off' ? 'info' : 'sparkles',
+      accentColor:
+        next === 'off'
+          ? '#94a3b8'
+          : next === 'practice'
+            ? '#6fd3e3'
+            : '#71cfa9',
     });
   }
 
@@ -1105,6 +1132,7 @@ export class PlayerControllerService {
       this.audioPlayer.pause();
     }
     this.audioPlayer.seek(0);
+    this.practiceLoop.clearLoop();
     this.selectedTrack.set(track);
     this.queuedAutoplayTaskId = null;
     this.stagedTrackPendingPlay = true;
@@ -1241,6 +1269,8 @@ export class PlayerControllerService {
     this.audioPlayer.transitioning.set(false);
     this.audioPlayer.release();
     this.melodyGuide.clear();
+    this.pitchGuide.clear();
+    this.practiceLoop.clearLoop();
     this.audioPlayer.setMediaMetadata(null);
     this.lyricsService.clearLyrics();
     this.selectedTrack.set(null);
@@ -1273,6 +1303,7 @@ export class PlayerControllerService {
     this.switchingMode.set(false);
     this.switchingToMode.set(null);
     this.melodyGuide.resume();
+    this.practiceLoop.clearLoop();
     this.audioPlayer.transitioning.set(isCompleted);
     this.audioPlayer.release(true);
     this.lyricsService.clearLyrics();
@@ -1387,6 +1418,7 @@ export class PlayerControllerService {
     this.switchingMode.set(false);
     this.switchingToMode.set(null);
     this.melodyGuide.resume();
+    this.practiceLoop.clearLoop();
     this.audioPlayer.transitioning.set(true);
     this.audioPlayer.release(true);
     this.lyricsService.clearLyrics();
