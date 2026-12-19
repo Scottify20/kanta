@@ -8,6 +8,16 @@
   aria-label="Playback controls"
 >
   <div class="dock-inner">
+    @if (showStemSplitHint()) {
+      <div class="stem-split-hint-anchor">
+        <app-stem-split-hint-pill
+          [swapping]="swappingVocalStems()"
+          (swapStems)="swapCurrentSongStems()"
+          (keepBacking)="keepCurrentBackingUnmuted()"
+          (dismiss)="dismissStemSplitHint()"
+        />
+      </div>
+    }
     @if (controller.selectedTrackProcessing()) {
       <div class="player-processing" role="status" aria-live="polite">
         <span class="player-loading-indicator" aria-hidden="true"></span>

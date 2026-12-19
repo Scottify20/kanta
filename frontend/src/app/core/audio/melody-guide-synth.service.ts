@@ -1,4 +1,4 @@
-import { Injectable, computed, effect, inject, signal, untracked } from '@angular/core';
+import { DestroyRef, Injectable, computed, effect, inject, signal, untracked } from '@angular/core';
 
 import { API_URL } from '../api/api-config';
 import { AudioPlayerService, PlaybackSourceMode } from './audio-player.service';
@@ -101,6 +101,7 @@ export class MelodyGuideSynthService {
   private readonly audioPlayer = inject(AudioPlayerService);
   private readonly midiPlayer = inject(MidiKaraokePlayerService);
   private readonly micPitch = inject(MicPitchService);
+  private readonly destroyRef = inject(DestroyRef);
 
   private readonly initialVolume = readStoredNumber(MELODY_VOLUME_KEY, 0, 0, 1);
 
@@ -179,6 +180,16 @@ export class MelodyGuideSynthService {
   private duckRampRafId: number | null = null;
 
   constructor() {
+    this.destroyRef.onDestroy(() => {
+      this.micPitch.setPitchTelemetryDemand?.('melody-auto-duck', false);
+    });
+
+    // Keep live pitch telemetry demand synced when Auto-duck is enabled.
+    effect(() => {
+      const autoActive = this.mode() === 'auto';
+      untracked(() => this.micPitch.setPitchTelemetryDemand?.('melody-auto-duck', autoActive));
+    });
+
     // 1. Feed effective volume continuously to both MIDI Karaoke melody channel and Studio Guide Synth.
     effect(() => {
       const vol = this.effectiveVolume();

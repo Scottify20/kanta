@@ -67,6 +67,26 @@ export interface NativeMonitorParams {
   reverbTone: number;
 }
 
+export interface NativePitchTelemetryFrame {
+  seq: number;
+  timestampMs: number;
+  captureLatencyMs: number;
+  f0Hz: number;
+  midiNote: number | null;
+  clarity: number;
+  rmsDb: number;
+  peak: number;
+  hnrDb: number;
+  vocalBandRatio: number;
+  voiced: boolean;
+}
+
+export interface NativePitchTelemetryConfig {
+  enabled: boolean;
+  minMidi: number | null;
+  maxMidi: number | null;
+}
+
 interface TauriInternals {
   invoke: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 }
@@ -144,6 +164,7 @@ export class NativeMicMonitorService {
   readonly running = signal(false);
   readonly status = signal<NativeMonitorStatus | null>(null);
   readonly error = signal('');
+  readonly pitchTelemetryActive = signal(false);
 
   /** Emits whenever the native Rust WASAPI stream drops unexpectedly (e.g. USB mic/speaker unplugged). */
   readonly disconnected = new Subject<NativeMonitorStatus>();
@@ -178,6 +199,16 @@ export class NativeMicMonitorService {
   private startSeq = 0;
   private unlistenStatus: (() => void) | null = null;
 
+  private readonly pitchFrameListeners = new Set<(frame: NativePitchTelemetryFrame) => void>();
+  private pitchTelemetryEnabled = false;
+  private pitchTelemetryConfig: NativePitchTelemetryConfig = {
+    enabled: false,
+    minMidi: null,
+    maxMidi: null,
+  };
+  private pitchChannel: unknown | null = null;
+  private pitchTelemetrySeq = 0;
+
   constructor() {
     if (this.isTauriRuntime) {
       void this.probeSupport();
@@ -186,8 +217,88 @@ export class NativeMicMonitorService {
     this.destroyRef.onDestroy(() => {
       this.unlistenStatus?.();
       this.unlistenStatus = null;
+      this.pitchFrameListeners.clear();
+      this.pitchTelemetryEnabled = false;
+      this.pitchChannel = null;
+      this.pitchTelemetryActive.set(false);
       void this.stop();
     });
+  }
+
+  /** Subscribes to native ~50 Hz pitch + HNR telemetry frames outside Angular's zone. */
+  onPitchFrame(listener: (frame: NativePitchTelemetryFrame) => void): () => void {
+    this.pitchFrameListeners.add(listener);
+    return () => {
+      this.pitchFrameListeners.delete(listener);
+    };
+  }
+
+  /** Enables/disables native pitch telemetry streaming and updates singer range priors without restarting WASAPI. */
+  async setPitchTelemetry(
+    enabled: boolean,
+    minMidi: number | null,
+    maxMidi: number | null,
+  ): Promise<boolean> {
+    const seq = ++this.pitchTelemetrySeq;
+    const normMin = typeof minMidi === 'number' && Number.isFinite(minMidi) ? minMidi : null;
+    const normMax = typeof maxMidi === 'number' && Number.isFinite(maxMidi) ? maxMidi : null;
+    const nextConfig: NativePitchTelemetryConfig = {
+      enabled,
+      minMidi: enabled ? normMin : null,
+      maxMidi: enabled ? normMax : null,
+    };
+    this.pitchTelemetryEnabled = enabled;
+    this.pitchTelemetryConfig = nextConfig;
+
+    const tauri = getTauriInternals();
+    if (!tauri || !this.supported()) {
+      this.pitchChannel = null;
+      this.pitchTelemetryActive.set(false);
+      return false;
+    }
+
+    try {
+      const { invoke, Channel } = await import('@tauri-apps/api/core');
+      if (seq !== this.pitchTelemetrySeq) return this.pitchTelemetryActive();
+
+      if (!enabled) {
+        this.pitchChannel = null;
+        this.pitchTelemetryActive.set(false);
+        await invoke('mic_monitor_set_pitch_telemetry', { config: nextConfig });
+        return false;
+      }
+
+      if (!this.pitchChannel) {
+        let created: unknown = null;
+        this.ngZone.runOutsideAngular(() => {
+          const ch = new Channel<NativePitchTelemetryFrame>();
+          ch.onmessage = (frame) => {
+            if (!this.pitchTelemetryEnabled || !this.running() || !frame) return;
+            for (const listener of this.pitchFrameListeners) {
+              listener(frame);
+            }
+          };
+          created = ch;
+        });
+        this.pitchChannel = created;
+        await invoke('mic_monitor_subscribe_pitch_telemetry', {
+          config: nextConfig,
+          onFrame: created,
+        });
+      } else {
+        await invoke('mic_monitor_set_pitch_telemetry', { config: nextConfig });
+      }
+
+      if (seq !== this.pitchTelemetrySeq) return this.pitchTelemetryActive();
+      const active = this.running();
+      this.pitchTelemetryActive.set(active);
+      return active;
+    } catch {
+      if (seq === this.pitchTelemetrySeq) {
+        this.pitchTelemetryActive.set(false);
+      }
+      return false;
+    }
   }
 
   setPreferNative(enabled: boolean): void {
@@ -271,6 +382,18 @@ export class NativeMicMonitorService {
       }
       this.status.set(st);
       this.running.set(Boolean(st.running));
+      if (st.running && this.pitchTelemetryEnabled) {
+        this.pitchTelemetryActive.set(true);
+        if (!this.pitchChannel) {
+          void this.setPitchTelemetry(
+            true,
+            this.pitchTelemetryConfig.minMidi,
+            this.pitchTelemetryConfig.maxMidi,
+          );
+        }
+      } else if (!st.running) {
+        this.pitchTelemetryActive.set(false);
+      }
       return Boolean(st.running);
     } catch (err) {
       if (seq !== this.startSeq) return false;
@@ -287,6 +410,7 @@ export class NativeMicMonitorService {
     const tauri = getTauriInternals();
     const wasRunning = this.running();
     this.running.set(false);
+    this.pitchTelemetryActive.set(false);
     if (!tauri || !wasRunning) return;
     try {
       const st = await tauri.invoke<NativeMonitorStatus>('mic_monitor_stop');
@@ -330,6 +454,9 @@ export class NativeMicMonitorService {
         this.ngZone.run(() => {
           this.status.set(st);
           this.running.set(Boolean(st.running));
+          if (!st.running) {
+            this.pitchTelemetryActive.set(false);
+          }
           if (st.error) {
             this.error.set(st.error);
           }

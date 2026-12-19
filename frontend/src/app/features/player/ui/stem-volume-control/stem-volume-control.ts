@@ -12,6 +12,7 @@ import {
 } from '@lucide/angular';
 
 import { PopupPanel } from '../../../../shared/ui/popup-panel/popup-panel';
+import { StemSplitHintPill } from '../../../../shared/ui/stem-split-hint-pill/stem-split-hint-pill';
 import { Tooltip } from '../../../../shared/directives/tooltip.directive';
 import {
   AudioPlayerService,
@@ -21,11 +22,13 @@ import {
 import type { InstrumentStemId } from '../../../../core/audio/audio-player.util';
 import { MelodyGuideSynthService } from '../../../../core/audio/melody-guide-synth.service';
 import { MicPitchService } from '../../../../core/audio/mic-pitch.service';
+import { PitchGuideService } from '../../../../core/audio/pitch-guide.service';
 import {
   MIDI_GUIDE_PROGRAM_OPTIONS,
   MidiKaraokePlayerService,
 } from '../../../../core/audio/midi-karaoke-player.service';
 import { resolveSongMidiMelodyChannels } from '../../../../core/api/songs.service';
+import { SongEditorTasksService } from '../../../../core/catalog/song-editor-tasks.service';
 import { PlayerControllerService } from '../../data-access/player-controller.service';
 
 export type MixPreset = 'karaoke' | 'guide' | 'original';
@@ -44,6 +47,7 @@ const PRESET_ORDER: readonly MixPreset[] = ['karaoke', 'guide', 'original'];
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     PopupPanel,
+    StemSplitHintPill,
     Tooltip,
     LucideChevronDown,
     LucideGuitar,
@@ -63,6 +67,8 @@ export class StemVolumeControl {
   readonly melodyGuide = inject(MelodyGuideSynthService);
   readonly midiPlayer = inject(MidiKaraokePlayerService);
   readonly micPitch = inject(MicPitchService);
+  readonly pitchGuide = inject(PitchGuideService);
+  private readonly songTasks = inject(SongEditorTasksService);
   private readonly controller = inject(PlayerControllerService, { optional: true });
 
   readonly maxBoostDb = MAX_VOLUME_BOOST_DB;
@@ -90,6 +96,15 @@ export class StemVolumeControl {
   );
   readonly switchingToMode = computed(() => this.controller?.switchingToMode() ?? null);
   readonly hasBacking = computed(() => !this.isMidiMode() && this.audioPlayer.hasBackingVocals());
+  readonly showStemSplitHint = computed(
+    () =>
+      this.hasBacking() &&
+      this.pitchGuide.showStemSplitHint() &&
+      Boolean(this.controller?.currentSong()),
+  );
+  readonly swappingVocalStems = computed(() =>
+    this.songTasks.isTaskRunning(this.controller?.currentSong(), 'swap-vocals'),
+  );
   readonly instrumentStems = computed(() =>
     this.isMidiMode() ? [] : this.audioPlayer.availableInstrumentStems(),
   );
@@ -433,5 +448,23 @@ export class StemVolumeControl {
   resetBoost(): void {
     this.draggingChannel.set(null);
     this.audioPlayer.setVolumeBoostDb(0);
+  }
+
+  swapVocalStemsFromHint(): void {
+    const song = this.controller?.currentSong();
+    if (!song || this.swappingVocalStems()) return;
+    void this.songTasks.swapVocalStems(song);
+  }
+
+  keepBackingUnmutedFromHint(): void {
+    const song = this.controller?.currentSong();
+    if (!song) return;
+    this.pitchGuide.keepBackingUnmutedForSong(song);
+  }
+
+  dismissStemSplitHint(): void {
+    const song = this.controller?.currentSong();
+    if (!song) return;
+    this.pitchGuide.dismissStemSplitHint(song);
   }
 }

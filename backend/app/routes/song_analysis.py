@@ -367,6 +367,7 @@ async def swap_song_vocal_stems(
     """Swap (Lead Vocals) and (Backing Vocals) stem files on disk."""
     song_dir, _, _ = _locate(artist, album, title)
     lead_name, backing_name = await asyncio.to_thread(_swap_lead_and_backing_files, song_dir)
+    await asyncio.to_thread(pitch_guide.invalidate_pitch_guide, song_dir)
     library.invalidate(song_dir)
     manifest = await asyncio.to_thread(library.get_song, artist, album, title, str(request.base_url))
     return {

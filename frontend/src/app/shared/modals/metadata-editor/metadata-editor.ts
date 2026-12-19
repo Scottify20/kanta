@@ -49,8 +49,10 @@ import { firstValueFrom } from 'rxjs';
 
 import { InfoTip } from '../../ui/info-tip/info-tip';
 import { ModalShell } from '../../ui/modal-shell/modal-shell';
+import { StemSplitHintPill } from '../../ui/stem-split-hint-pill/stem-split-hint-pill';
 import { Tooltip } from '../../directives/tooltip.directive';
 import { AudioPlayerService } from '../../../core/audio/audio-player.service';
+import { PitchGuideService } from '../../../core/audio/pitch-guide.service';
 import { LayoutService } from '../../../core/shell/layout.service';
 import {
   CatalogService,
@@ -445,6 +447,7 @@ function extractSavedMuted(
     FormsModule,
     InfoTip,
     ModalShell,
+    StemSplitHintPill,
     Tooltip,
     ArtistPhotoPanel,
     CoverDropZone,
@@ -492,6 +495,7 @@ export class MetadataEditor {
   private readonly songsService = inject(SongsService);
   private readonly library = inject(CatalogService);
   private readonly audioPlayer = inject(AudioPlayerService);
+  private readonly pitchGuide = inject(PitchGuideService);
   private readonly melodySynth = inject(MelodyGuideSynthService);
   private readonly midiPlayer = inject(MidiKaraokePlayerService);
   private readonly layout = inject(LayoutService);
@@ -631,6 +635,11 @@ export class MetadataEditor {
   );
   readonly swappingVocals = computed(() =>
     this.tasks.isTaskRunning(this.manifest(), 'swap-vocals'),
+  );
+  readonly showStemSplitHint = computed(
+    () =>
+      this.karaokeStemsAvailable() &&
+      this.pitchGuide.isStemSplitHintVisibleForSong(this.manifest()),
   );
   readonly analyzingMusicalKey = computed(() =>
     this.tasks.isTaskRunning(this.manifest(), 'musical-key'),
@@ -1847,6 +1856,18 @@ export class MetadataEditor {
         this.extractError(err, 'Could not swap lead and backing vocal stems.'),
       );
     }
+  }
+
+  keepBackingUnmutedFromHint(): void {
+    const current = this.manifest();
+    if (!current) return;
+    this.pitchGuide.keepBackingUnmutedForSong(current);
+  }
+
+  dismissStemSplitHint(): void {
+    const current = this.manifest();
+    if (!current) return;
+    this.pitchGuide.dismissStemSplitHint(current);
   }
 
   async onMelodyFileSelected(event: Event): Promise<void> {

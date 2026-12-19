@@ -126,8 +126,17 @@
 }
 
 .dock-inner {
+  position: relative;
   width: 100%;
   box-sizing: border-box;
+}
+
+.stem-split-hint-anchor {
+  position: absolute;
+  bottom: calc(100% + 0.6rem);
+  left: 0;
+  z-index: 6;
+  max-width: min(30rem, 100%);
 }
 
 .timeline {

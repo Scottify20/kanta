@@ -22,6 +22,7 @@ from app.services.analysis.vocal_pitch import (
     _contiguous_runs,
     arbitrate_dual_stem_tracks,
     audit_lead_vocal_yield,
+    classify_stem_split_health,
     compute_lead_dominance,
     compute_stereo_center_dominance,
     detect_spoken_frames,
@@ -383,7 +384,25 @@ def load_current_pitch_guide(song_dir: Path) -> Optional[dict[str, Any]]:
         return None
     if data.get("fingerprint") != compute_inputs_fingerprint(song_dir):
         return None
+    if data.get("tier") != 1 and "stem_split_health" not in data:
+        primary, _, backing = _find_vocal_stems_lazy(song_dir)
+        is_three_stem = (
+            primary is not None
+            and "(lead vocals)" in primary.stem.casefold()
+            and backing is not None
+        )
+        if is_three_stem:
+            return None
     return data
+
+
+def invalidate_pitch_guide(song_dir: Path) -> None:
+    """Remove cached pitch guide sidecar so next fetch recomputes fresh telemetry."""
+    with _song_lock(song_dir):
+        try:
+            _pitch_guide_path(song_dir).unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def _write_pitch_guide_atomic(song_dir: Path, payload: dict[str, Any]) -> Path:
@@ -597,8 +616,11 @@ def _build_payload(
     contour: Optional[dict[str, Any]],
     lead_yield_fallback: bool = False,
     dual_stem_recovered_frames: int = 0,
+    stem_split_health: Optional[str] = None,
+    lead_coverage_ratio: Optional[float] = None,
+    backing_dominance_ratio: Optional[float] = None,
 ) -> dict[str, Any]:
-    return {
+    payload: dict[str, Any] = {
         "schema": PITCH_GUIDE_SCHEMA,
         "version": PITCH_GUIDE_VERSION,
         "tier": tier,
@@ -629,6 +651,19 @@ def _build_payload(
         "notes": notes,
         "contour": contour,
     }
+    if stem_split_health is not None:
+        payload["stem_split_health"] = stem_split_health
+        payload["lead_coverage_ratio"] = (
+            round(float(max(0.0, min(1.0, lead_coverage_ratio))), 4)
+            if lead_coverage_ratio is not None
+            else None
+        )
+        payload["backing_dominance_ratio"] = (
+            round(float(max(0.0, min(1.0, backing_dominance_ratio))), 4)
+            if backing_dominance_ratio is not None
+            else None
+        )
+    return payload
 
 
 def _build_key_only_payload(
@@ -749,6 +784,9 @@ def _extract_pitch_guide(
 
     lead_yield_fallback = False
     dual_stem_recovered_frames = 0
+    stem_split_health: Optional[str] = None
+    lead_coverage_ratio: Optional[float] = None
+    backing_dominance_ratio: Optional[float] = None
     periodicity_arr: Optional[np.ndarray] = None
     dominance_arr: Optional[np.ndarray] = None
     recovered_arr: Optional[np.ndarray] = None
@@ -806,6 +844,9 @@ def _extract_pitch_guide(
             fused_grid["db"],
             lyric_spans_ms=lyric_spans,
         )
+        lead_coverage_ratio = round(float(audit["lead_coverage"]), 4)
+        backing_dominance_ratio = round(float(audit["backing_dominance"]), 4)
+        active_voiced_count = int(np.sum(lead_grid["voiced"] | fused_grid["voiced"]))
         dominance_arr = compute_lead_dominance(lead_grid["db"], backing_db_grid)
         t_ms = common_t_ms
 
@@ -837,6 +878,18 @@ def _extract_pitch_guide(
             periodicity_arr = arb["periodicity"]
             recovered_arr = arb.get("recovered_mask")
             dual_stem_recovered_frames = int(arb["recovered_frames"])
+
+        recovered_ratio = (
+            (dual_stem_recovered_frames / active_voiced_count)
+            if active_voiced_count > 0
+            else 0.0
+        )
+        stem_split_health = classify_stem_split_health(
+            lead_coverage_ratio,
+            backing_dominance_ratio,
+            reliable=bool(audit["reliable"]),
+            recovered_ratio=recovered_ratio,
+        )
     else:
         if primary is not None and "(lead vocals)" in primary.stem.casefold():
             stem_path = primary
@@ -992,6 +1045,9 @@ def _extract_pitch_guide(
         contour=contour,
         lead_yield_fallback=lead_yield_fallback,
         dual_stem_recovered_frames=dual_stem_recovered_frames,
+        stem_split_health=stem_split_health,
+        lead_coverage_ratio=lead_coverage_ratio,
+        backing_dominance_ratio=backing_dominance_ratio,
     )
 
 

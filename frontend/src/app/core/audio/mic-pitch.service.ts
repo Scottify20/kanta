@@ -78,6 +78,7 @@ import {
 } from './pitch-guide.util';
 import {
   NativeMicMonitorService,
+  NativePitchTelemetryFrame,
   defaultNativeMonitorParams,
 } from './native-mic-monitor.service';
 import { ToastService } from '../shell/toast.service';
@@ -400,9 +401,36 @@ export class MicPitchService {
   private outputDeviceId = '';
 
   private startSeq = 0;
+  private webAudioSeq = 0;
+  private webAudioBypassedForNative = false;
+  private lastNativeSeq = 0;
+  private latestNativeCaptureLatencyMs: number | null = null;
+  private unsubscribeNativePitch: (() => void) | null = null;
   private nativeSyncSeq = 0;
   private clipHoldTimer: ReturnType<typeof setTimeout> | null = null;
   private pausedPlaybackForCal = false;
+
+  private readonly pitchTelemetryOwners = signal<ReadonlySet<string>>(new Set());
+  private readonly webAudioAnalysisHolders = signal(0);
+  private readonly singerRangeMinMidiSig = signal<number | null>(null);
+  private readonly singerRangeMaxMidiSig = signal<number | null>(null);
+
+  readonly pitchTelemetryNeeded = computed(() => this.pitchTelemetryOwners().size > 0);
+  readonly webAudioAnalysisRequired = computed(
+    () => this.calibrating() || this.webAudioAnalysisHolders() > 0,
+  );
+  readonly useNativePitchTelemetry = computed(
+    () =>
+      this.active() &&
+      this.nativeMonitor.running() &&
+      this.pitchTelemetryNeeded() &&
+      !this.webAudioAnalysisRequired(),
+  );
+  readonly activePitchSource = computed<'native' | 'worklet' | 'off'>(() => {
+    if (!this.active() || this.muted()) return 'off';
+    if (this.useNativePitchTelemetry()) return 'native';
+    return 'worklet';
+  });
 
   private noiseFloorDb = -62;
   private voicedStartPerfMs: number | null = null;
@@ -444,6 +472,8 @@ export class MicPitchService {
       .subscribe((st) => {
         if (!this.active()) return;
         this.feedbackGuard.reset();
+        this.lastNativeSeq = 0;
+        this.latestNativeCaptureLatencyMs = null;
         this.monitorEnabled.set(false);
         writeStorage(MIC_MONITOR_ENABLED_KEY, 'false');
         this.syncWebMonitorBranch();
@@ -459,6 +489,39 @@ export class MicPitchService {
         });
         void this.refreshDevices();
       });
+
+    this.ngZone.runOutsideAngular(() => {
+      this.unsubscribeNativePitch = this.nativeMonitor.onPitchFrame((frame) => {
+        this.handleNativePitchFrame(frame);
+      });
+    });
+
+    effect(() => {
+      const useNative = this.useNativePitchTelemetry();
+      const minMidi = this.singerRangeMinMidiSig();
+      const maxMidi = this.singerRangeMaxMidiSig();
+      untracked(() => {
+        void this.nativeMonitor.setPitchTelemetry(useNative, minMidi, maxMidi);
+      });
+    });
+
+    effect(() => {
+      const isMicOn = this.active();
+      const useNative = this.useNativePitchTelemetry();
+      untracked(() => {
+        if (useNative) {
+          this.resetPitchTrackingState();
+          this.pauseWebAudioCaptureForNative();
+        } else if (isMicOn) {
+          this.resetPitchTrackingState();
+          this.latestNativeCaptureLatencyMs = null;
+          if (!this.context && this.webAudioBypassedForNative) {
+            this.webAudioBypassedForNative = false;
+            void this.resumeWebAudioCapture();
+          }
+        }
+      });
+    });
 
     effect(() => {
       const matchDb = this.appliedMixMatchDb();
@@ -507,6 +570,8 @@ export class MicPitchService {
       });
     }
     this.destroyRef.onDestroy(() => {
+      this.unsubscribeNativePitch?.();
+      this.unsubscribeNativePitch = null;
       if (typeof navigator !== 'undefined' && navigator.mediaDevices?.removeEventListener) {
         navigator.mediaDevices.removeEventListener('devicechange', this.onDeviceChange);
       }
@@ -543,6 +608,7 @@ export class MicPitchService {
         this.monitorGain.gain.setTargetAtTime(0, now, 0.008);
       }
       this.muted.set(true);
+      this.resetPitchTrackingState();
       this.isSinging.set(false);
       this.inputLevel.set(0);
       this.rmsDb.set(-96);
@@ -614,16 +680,57 @@ export class MicPitchService {
     this.guideVocalGain = Number.isFinite(gain) ? clamp(gain, 0, 1.5) : 0;
   }
 
+  /** Registers/unregisters a consumer that needs live pitch telemetry frames. */
+  setPitchTelemetryDemand(owner: string, needed: boolean): void {
+    this.pitchTelemetryOwners.update((cur) => {
+      const has = cur.has(owner);
+      if (needed === has) return cur;
+      const next = new Set(cur);
+      if (needed) next.add(owner);
+      else next.delete(owner);
+      return next;
+    });
+  }
+
+  /**
+   * Acquires a ref-counted hold on the Web Audio `AnalyserNode` graph (for F1-F3 formant
+   * profiling, register estimation, or calibration), seamlessly resuming Web Audio capture
+   * while native telemetry stays paused.
+   */
+  acquireWebAudioAnalysis(): () => void {
+    let released = false;
+    this.webAudioAnalysisHolders.update((n) => n + 1);
+    return () => {
+      if (released) return;
+      released = true;
+      this.webAudioAnalysisHolders.update((n) => Math.max(0, n - 1));
+    };
+  }
+
+  /** Clears transient pitch continuity and history buffers (track switch, mute, source handoff). */
+  resetPitchTrackingState(): void {
+    this.voicedStartPerfMs = null;
+    this.lastVoicedPerfMs = 0;
+    this.pitchHistory = [];
+    this.lastAcceptedMidi = null;
+    this.pitchSampleBuffer.length = 0;
+  }
+
   /** Pushed by PitchGuideService with the active singer's calibrated vocal range (soft octave prior). */
   setSingerRangePrior(minMidi: number | null, maxMidi: number | null): void {
-    this.singerRangeMinMidi =
-      typeof minMidi === 'number' && Number.isFinite(minMidi) ? minMidi : null;
-    this.singerRangeMaxMidi =
-      typeof maxMidi === 'number' && Number.isFinite(maxMidi) ? maxMidi : null;
+    const normMin = typeof minMidi === 'number' && Number.isFinite(minMidi) ? minMidi : null;
+    const normMax = typeof maxMidi === 'number' && Number.isFinite(maxMidi) ? maxMidi : null;
+    this.singerRangeMinMidi = normMin;
+    this.singerRangeMaxMidi = normMax;
+    this.singerRangeMinMidiSig.set(normMin);
+    this.singerRangeMaxMidiSig.set(normMax);
   }
 
   /** Returns calibrated/live mic capture latency (ms) used to align pitch timestamps backward. */
   getMonitoringInputLatencyMs(): number {
+    if (this.useNativePitchTelemetry() && this.latestNativeCaptureLatencyMs !== null) {
+      return Math.round(clamp(this.latestNativeCaptureLatencyMs, 10, 180));
+    }
     let hwMs = 0;
     if (this.nativeMonitor.running()) {
       const rt = this.nativeMonitor.status()?.estimatedRoundtripMs ?? 0;
@@ -985,6 +1092,9 @@ export class MicPitchService {
     if (!this.active()) {
       const ok = await this.start();
       if (!ok) return false;
+    } else if (!this.context) {
+      const ok = await this.ensureWebAudioGraph();
+      if (!ok) return false;
     }
 
     if (this.audioPlayer.isPlaying()) {
@@ -1041,6 +1151,10 @@ export class MicPitchService {
     if (this.starting() && !forceRestart) return false;
 
     const seq = ++this.startSeq;
+    this.webAudioSeq++;
+    this.webAudioBypassedForNative = false;
+    this.lastNativeSeq = 0;
+    this.latestNativeCaptureLatencyMs = null;
     this.teardownGraph();
     this.starting.set(true);
     this.muted.set(false);
@@ -1177,7 +1291,12 @@ export class MicPitchService {
     this.cancelCalibration();
     this.feedbackGuard.reset();
     this.startSeq++;
+    this.webAudioSeq++;
+    this.webAudioBypassedForNative = false;
+    this.lastNativeSeq = 0;
+    this.latestNativeCaptureLatencyMs = null;
     this.nativeSyncSeq++;
+    void this.nativeMonitor.setPitchTelemetry(false, null, null);
     void this.nativeMonitor.stop();
     this.teardownGraph();
     this.starting.set(false);
@@ -1189,6 +1308,126 @@ export class MicPitchService {
     this.estimatedWebAudioLatencyMs.set(null);
     this.resetTelemetry();
     this.monitorGraphRevision.update((v) => v + 1);
+  }
+
+  private pauseWebAudioCaptureForNative(): void {
+    this.webAudioSeq++;
+    if (!this.context && !this.stream) return;
+    this.teardownGraph();
+    this.webAudioBypassedForNative = true;
+    this.monitorGraphRevision.update((v) => v + 1);
+  }
+
+  private async resumeWebAudioCapture(): Promise<boolean> {
+    if (!this.active() || this.context || this.useNativePitchTelemetry()) return false;
+    return this.ensureWebAudioGraph();
+  }
+
+  private async ensureWebAudioGraph(): Promise<boolean> {
+    if (this.context) return true;
+    if (!this.supported()) return false;
+    const seq = this.startSeq;
+    const waSeq = ++this.webAudioSeq;
+    this.webAudioBypassedForNative = false;
+
+    try {
+      const deviceId = this.selectedDeviceId();
+      const mode = this.captureMode();
+      const audioConstraints: ExtendedAudioTrackConstraints = {
+        echoCancellation: this.echoCancellation() && !this.monitorEnabled(),
+        autoGainControl: false,
+        noiseSuppression: mode === 'denoise',
+        voiceIsolation: mode === 'os-voice' || mode === 'denoise',
+        ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
+      };
+
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints, video: false });
+      } catch (firstErr) {
+        if (!deviceId) throw firstErr;
+        const fallbackConstraints: ExtendedAudioTrackConstraints = { ...audioConstraints };
+        delete fallbackConstraints.deviceId;
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: fallbackConstraints,
+          video: false,
+        });
+      }
+
+      if (seq !== this.startSeq || waSeq !== this.webAudioSeq || this.useNativePitchTelemetry()) {
+        stream.getTracks().forEach((t) => t.stop());
+        return false;
+      }
+
+      const audioTrack = stream.getAudioTracks()[0];
+      const settings = audioTrack?.getSettings?.();
+      const trackSr =
+        typeof settings?.sampleRate === 'number' &&
+        settings.sampleRate >= 16000 &&
+        settings.sampleRate <= 96000
+          ? settings.sampleRate
+          : undefined;
+
+      let context: AudioContext;
+      try {
+        context = new AudioContext({
+          latencyHint: 0,
+          ...(trackSr ? { sampleRate: trackSr } : {}),
+        });
+      } catch {
+        try {
+          context = new AudioContext({
+            latencyHint: 'interactive',
+            ...(trackSr ? { sampleRate: trackSr } : {}),
+          });
+        } catch {
+          context = new AudioContext({ latencyHint: 'interactive' });
+        }
+      }
+
+      const sinkCtx = context as AudioContext & {
+        setSinkId?: (deviceId: string) => Promise<void>;
+      };
+      if (this.outputDeviceId && sinkCtx.setSinkId) {
+        void sinkCtx.setSinkId(this.outputDeviceId).catch(() => undefined);
+      }
+
+      await context.audioWorklet.addModule(WORKLET_URL);
+      if (seq !== this.startSeq || waSeq !== this.webAudioSeq || this.useNativePitchTelemetry()) {
+        stream.getTracks().forEach((t) => t.stop());
+        void context.close().catch(() => undefined);
+        return false;
+      }
+
+      if (context.state === 'suspended') {
+        await context.resume();
+      }
+      if (seq !== this.startSeq || waSeq !== this.webAudioSeq || this.useNativePitchTelemetry()) {
+        stream.getTracks().forEach((t) => t.stop());
+        void context.close().catch(() => undefined);
+        return false;
+      }
+
+      this.buildAudioGraph(context, stream, seq);
+      audioTrack?.addEventListener(
+        'ended',
+        () => {
+          if (seq === this.startSeq && waSeq === this.webAudioSeq && this.active()) {
+            this.ngZone.run(() => this.stop());
+          }
+        },
+        { once: true },
+      );
+
+      this.applyCalibrationChain();
+      this.syncWebMonitorBranch();
+      this.applyMonitorGain();
+      this.updateReportedLatency();
+      this.monitorGraphRevision.update((v) => v + 1);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   private async syncNativeMonitorLifecycle(
@@ -1724,11 +1963,43 @@ export class MicPitchService {
     });
   }
 
+  private handleNativePitchFrame(frame: NativePitchTelemetryFrame): void {
+    if (!this.active() || this.muted() || !this.useNativePitchTelemetry()) return;
+    if (!frame || frame.seq <= this.lastNativeSeq) return;
+    this.lastNativeSeq = frame.seq;
+
+    const captureLatencyMs = Number.isFinite(frame.captureLatencyMs)
+      ? clamp(frame.captureLatencyMs, 10, 180)
+      : 32;
+    this.latestNativeCaptureLatencyMs = captureLatencyMs;
+
+    const rawDb = Number.isFinite(frame.rmsDb) ? clamp(frame.rmsDb, -96, 0) : -96;
+    const rawPeak = Number.isFinite(frame.peak) ? frame.peak : 0;
+    const hz = Number.isFinite(frame.f0Hz) ? frame.f0Hz : 0;
+    const clarity = Number.isFinite(frame.clarity) ? clamp(frame.clarity, 0, 1) : 0;
+    const hnrDb = Number.isFinite(frame.hnrDb) ? frame.hnrDb : 0;
+    const vocalBandRatio = Number.isFinite(frame.vocalBandRatio)
+      ? clamp(frame.vocalBandRatio, 0, 1)
+      : 0;
+
+    this.processPitchTelemetryFrame({
+      rawDb,
+      workletDb: rawDb,
+      rawPeak,
+      voiced: Boolean(frame.voiced && hz > 0),
+      hz,
+      clarity,
+      hnrDb,
+      vocalBandRatio,
+      inputLatencyMs: captureLatencyMs,
+      fromNative: true,
+    });
+  }
+
   private handleWorkletFrame(frame: WorkletPitchMessage): void {
-    if (this.muted()) return;
+    if (this.muted() || this.useNativePitchTelemetry()) return;
 
     const now = performance.now();
-    const preset = SENSITIVITY_PRESETS[this.sensitivity()];
     const workletDb = Number.isFinite(frame.rmsDb) ? clamp(frame.rmsDb, -96, 0) : -96;
     const monitorOn = this.monitorEnabled();
     const needsFullBand = this.calibration.isRunning || monitorOn;
@@ -1738,19 +2009,6 @@ export class MicPitchService {
       Number.isFinite(frame.peak) ? frame.peak : 0,
       fullBand ? fullBand.peak : 0,
     );
-
-    if (rawPeak >= 0.96) {
-      if (!this.isClipping()) {
-        this.ngZone.run(() => this.isClipping.set(true));
-      }
-      if (this.clipHoldTimer !== null) clearTimeout(this.clipHoldTimer);
-      this.clipHoldTimer = setTimeout(() => {
-        this.clipHoldTimer = null;
-        if (this.isClipping()) {
-          this.ngZone.run(() => this.isClipping.set(false));
-        }
-      }, 900);
-    }
 
     const postTrimDb = clamp(rawDb + this.inputTrimDb(), -96, 0);
 
@@ -1793,6 +2051,73 @@ export class MicPitchService {
       });
     }
 
+    let hnrDb = 0;
+    let vocalBandRatio = 0;
+    if (
+      frame.voiced &&
+      frame.hz > 0 &&
+      !this.calibration.isRunning &&
+      this.calAnalyser &&
+      this.calFreqBins &&
+      this.context
+    ) {
+      this.calAnalyser.getFloatFrequencyData(this.calFreqBins);
+      const metrics = computeSpectralBleedMetrics(
+        this.calFreqBins,
+        this.context.sampleRate,
+        this.calAnalyser.fftSize,
+        frame.hz,
+      );
+      hnrDb = metrics.hnrDb;
+      vocalBandRatio = metrics.vocalBandRatio;
+    }
+
+    this.processPitchTelemetryFrame({
+      now,
+      rawDb,
+      workletDb,
+      rawPeak,
+      voiced: Boolean(frame.voiced && frame.hz > 0),
+      hz: frame.hz,
+      clarity: frame.clarity,
+      hnrDb,
+      vocalBandRatio,
+      inputLatencyMs: this.getMonitoringInputLatencyMs(),
+      fromNative: false,
+    });
+  }
+
+  private processPitchTelemetryFrame(input: {
+    now?: number;
+    rawDb: number;
+    workletDb: number;
+    rawPeak: number;
+    voiced: boolean;
+    hz: number;
+    clarity: number;
+    hnrDb: number;
+    vocalBandRatio: number;
+    inputLatencyMs: number;
+    fromNative: boolean;
+  }): void {
+    const now = input.now ?? performance.now();
+    const { rawDb, workletDb, rawPeak, voiced, hz, clarity, hnrDb, vocalBandRatio } = input;
+    const preset = SENSITIVITY_PRESETS[this.sensitivity()];
+
+    if (rawPeak >= 0.96) {
+      if (!this.isClipping()) {
+        this.ngZone.run(() => this.isClipping.set(true));
+      }
+      if (this.clipHoldTimer !== null) clearTimeout(this.clipHoldTimer);
+      this.clipHoldTimer = setTimeout(() => {
+        this.clipHoldTimer = null;
+        if (this.isClipping()) {
+          this.ngZone.run(() => this.isClipping.set(false));
+        }
+      }, 900);
+    }
+
+    const postTrimDb = clamp(rawDb + this.inputTrimDb(), -96, 0);
     const rawLevel = clamp((postTrimDb + 54) / 48, 0, 1);
     this.smoothedLevel =
       rawLevel > this.smoothedLevel
@@ -1802,40 +2127,21 @@ export class MicPitchService {
     const calibratedFloorDb = this.lastCalibration()?.noiseFloorDb ?? this.noiseFloorDb;
     const playbackGainScale =
       this.audioPlayer.getPlaybackBleedGainScale() + this.guideVocalGain * 0.45;
-    let hnrDb = 0;
-    let vocalBandRatio = 0;
     let bleedRejected = false;
     let frameVoiced = false;
 
-    if (frame.voiced && frame.hz > 0) {
-      if (
-        !this.calibration.isRunning &&
-        this.calAnalyser &&
-        this.calFreqBins &&
-        this.context
-      ) {
-        this.calAnalyser.getFloatFrequencyData(this.calFreqBins);
-        const metrics = computeSpectralBleedMetrics(
-          this.calFreqBins,
-          this.context.sampleRate,
-          this.calAnalyser.fftSize,
-          frame.hz,
-        );
-        hnrDb = metrics.hnrDb;
-        vocalBandRatio = metrics.vocalBandRatio;
-      }
-
-      if (this.calibration.isRunning) {
+    if (voiced && hz > 0) {
+      if (!input.fromNative && this.calibration.isRunning) {
         const calFloorThreshold = Math.max(
           preset.rmsDbThreshold,
           Math.min(-18, this.noiseFloorDb + preset.noiseMarginDb),
         );
-        frameVoiced = workletDb >= calFloorThreshold && frame.clarity >= preset.clarityThreshold;
+        frameVoiced = workletDb >= calFloorThreshold && clarity >= preset.clarityThreshold;
       } else {
         const gate = evaluateBleedGate({
           workletDb,
           calibratedFloorDb: Math.max(this.noiseFloorDb, calibratedFloorDb - 4),
-          clarity: frame.clarity,
+          clarity,
           hnrDb,
           vocalBandRatio,
           playbackGainScale,
@@ -1877,7 +2183,7 @@ export class MicPitchService {
     let finalMidi: number | null = null;
     let finalNote: string | null = null;
     if (frameVoiced) {
-      const rawMidi = hzToFractionalMidi(frame.hz);
+      const rawMidi = hzToFractionalMidi(hz);
       const continuityMidi = resolveOctaveContinuityMidi(
         rawMidi,
         this.lastAcceptedMidi,
@@ -1898,7 +2204,7 @@ export class MicPitchService {
       }
     }
 
-    const inputLatencyMs = this.getMonitoringInputLatencyMs();
+    const inputLatencyMs = input.inputLatencyMs;
     const capturedPerfMs = now - inputLatencyMs;
     const tempo = Math.max(0.5, this.audioPlayer.tempo());
     const stemOutMs = this.audioPlayer.getStemOutputLatencySeconds() * 1000;
@@ -1912,7 +2218,7 @@ export class MicPitchService {
       songTimeMs,
       midi: finalMidi,
       hz: finalHz,
-      clarity: frame.clarity,
+      clarity,
       rmsDb: postTrimDb,
       isSinging: singingNow,
       bleedRejected,
@@ -1934,7 +2240,7 @@ export class MicPitchService {
       level: this.smoothedLevel,
       hz: finalHz,
       midi: finalMidi,
-      clarity: frame.clarity,
+      clarity,
       hnrDb,
       vocalBandRatio,
       bleedRejected,
@@ -1955,7 +2261,7 @@ export class MicPitchService {
     const noteChanged = finalNote !== this.detectedNote();
     const hzChanged = finalHz !== this.detectedHz();
     const midiChanged = finalMidi !== this.detectedMidi();
-    const clarityChanged = Math.abs(frame.clarity - this.clarity()) >= 0.02;
+    const clarityChanged = Math.abs(clarity - this.clarity()) >= 0.02;
 
     if (
       !singingChanged &&
@@ -1973,7 +2279,7 @@ export class MicPitchService {
       if (singingChanged) this.isSinging.set(singingNow);
       if (levelChanged) this.inputLevel.set(nextLevel);
       if (rmsChanged) this.rmsDb.set(nextRmsDb);
-      if (clarityChanged) this.clarity.set(frame.clarity);
+      if (clarityChanged) this.clarity.set(clarity);
       if (noteChanged) this.detectedNote.set(finalNote);
       if (hzChanged) this.detectedHz.set(finalHz);
       if (midiChanged) this.detectedMidi.set(finalMidi);

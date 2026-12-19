@@ -625,6 +625,7 @@ export class VocalRangeModal implements OnInit, AfterViewInit, OnDestroy {
       void this.micPitch.setMonitorEnabled(false);
     }
 
+    this.syncWebAudioHold(this.mode() === 'mic');
     void this.micPitch.refreshDevices();
     void this.ensureMicRunning();
     this.startAnimationLoop();
@@ -657,6 +658,7 @@ export class VocalRangeModal implements OnInit, AfterViewInit, OnDestroy {
     if (this.guideKeyTimer) clearTimeout(this.guideKeyTimer);
     this.audioCue.dispose();
 
+    this.releaseWebAudioHold();
     if (this.micPitch.calibrating()) {
       this.micPitch.cancelCalibration();
     }
@@ -716,10 +718,28 @@ export class VocalRangeModal implements OnInit, AfterViewInit, OnDestroy {
     this.customGuideMidi.set(null);
     this.error.set('');
     this.resetStepAccumulators();
+    this.syncWebAudioHold(next === 'mic');
     if (next === 'mic') {
       void this.micPitch.refreshDevices();
       void this.ensureMicRunning();
     }
+  }
+
+  private releaseWebAudioHoldFn: (() => void) | null = null;
+
+  private syncWebAudioHold(active: boolean): void {
+    if (active) {
+      if (!this.releaseWebAudioHoldFn) {
+        this.releaseWebAudioHoldFn = this.micPitch.acquireWebAudioAnalysis?.() ?? null;
+      }
+    } else {
+      this.releaseWebAudioHold();
+    }
+  }
+
+  private releaseWebAudioHold(): void {
+    this.releaseWebAudioHoldFn?.();
+    this.releaseWebAudioHoldFn = null;
   }
 
   selectStep(next: VocalRangeStep): void {

@@ -149,3 +149,39 @@ impl Default for MonitorParams {
         }
     }
 }
+
+/// Lock-free pitch + HNR telemetry frame emitted at ~50 Hz by the companion analysis thread.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativePitchTelemetryFrame {
+    pub seq: u64,
+    pub timestamp_ms: f64,
+    pub capture_latency_ms: f32,
+    pub f0_hz: f32,
+    pub midi_note: Option<f32>,
+    pub clarity: f32,
+    pub rms_db: f32,
+    pub peak: f32,
+    pub hnr_db: f32,
+    pub vocal_band_ratio: f32,
+    pub voiced: bool,
+}
+
+/// Runtime toggle and optional singer vocal-range soft prior for native pitch tracking.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PitchTelemetryConfig {
+    pub enabled: bool,
+    pub min_midi: Option<f32>,
+    pub max_midi: Option<f32>,
+}
+
+impl Default for PitchTelemetryConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            min_midi: None,
+            max_midi: None,
+        }
+    }
+}

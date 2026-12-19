@@ -12,13 +12,42 @@ import {
   DecodedPitchGuide,
   PitchGuideDeferredResponse,
   PitchGuidePayload,
+  StemSplitHealth,
   decodePitchGuide,
+  shouldShowStemSplitHint,
 } from './pitch-guide.util';
 
 export type PitchGuideLoadStatus = 'idle' | 'loading' | 'ready' | 'deferred' | 'error';
 
 const MAX_CACHED_GUIDES = 8;
 const DEFAULT_RETRY_AFTER_MS = 5000;
+const DISMISSED_STEM_HEALTH_KEY = 'kanta.pitchGuide.dismissedStemHealth.v1';
+const MAX_DISMISSED_STEM_HEALTH = 200;
+
+function readDismissedStemHints(): ReadonlySet<string> {
+  try {
+    const raw = globalThis.localStorage?.getItem(DISMISSED_STEM_HEALTH_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((v): v is string => typeof v === 'string' && v.length > 0));
+  } catch {
+    return new Set();
+  }
+}
+
+function writeDismissedStemHints(keys: ReadonlySet<string>): void {
+  try {
+    const list = Array.from(keys);
+    const trimmed =
+      list.length > MAX_DISMISSED_STEM_HEALTH
+        ? list.slice(list.length - MAX_DISMISSED_STEM_HEALTH)
+        : list;
+    globalThis.localStorage?.setItem(DISMISSED_STEM_HEALTH_KEY, JSON.stringify(trimmed));
+  } catch {
+    // storage unavailable
+  }
+}
 
 function buildSongCacheKey(
   song: Pick<SongManifest, 'artist' | 'album' | 'title'>,
@@ -50,6 +79,20 @@ export class PitchGuideService {
     () => this.mode() !== 'off' || Boolean(this.playbackSettings.scoringEnabled?.()),
   );
 
+  private readonly cacheRevision = signal(0);
+  private readonly dismissedStemHints = signal<ReadonlySet<string>>(readDismissedStemHints());
+
+  readonly activeStemSplitHealth = computed<StemSplitHealth | null>(
+    () => this.guide()?.payload.stem_split_health ?? null,
+  );
+  readonly showStemSplitHint = computed<boolean>(() =>
+    shouldShowStemSplitHint(
+      this.activeStemSplitHealth(),
+      this.activeSongKey(),
+      this.dismissedStemHints(),
+    ),
+  );
+
   private readonly cache = new Map<string, DecodedPitchGuide>();
   private pendingSong: Pick<SongManifest, 'artist' | 'album' | 'title'> | null = null;
   private loadedKey: string | null = null;
@@ -60,8 +103,15 @@ export class PitchGuideService {
 
   constructor() {
     this.destroyRef.onDestroy(() => {
+      this.micPitch.setPitchTelemetryDemand?.('pitch-guide', false);
       this.cancelInFlight();
       this.releaseOwnedMic();
+    });
+
+    // Keep live pitch telemetry demand synced with Pitch Guide & Scoring.
+    effect(() => {
+      const needed = this.isGuideNeeded();
+      untracked(() => this.micPitch.setPitchTelemetryDemand?.('pitch-guide', needed));
     });
 
     // Keep live mic octave-continuity prior synced with the active singer's calibrated vocal range.
@@ -130,6 +180,87 @@ export class PitchGuideService {
     return this.playbackSettings.cyclePitchGuideMode();
   }
 
+  getCachedStemSplitHealth(
+    song: Pick<SongManifest, 'artist' | 'album' | 'title'> | null | undefined,
+  ): StemSplitHealth | null {
+    if (!song?.artist || !song.album || !song.title) return null;
+    this.cacheRevision();
+    const key = buildSongCacheKey(song);
+    if (this.activeSongKey() === key) {
+      return this.guide()?.payload.stem_split_health ?? null;
+    }
+    return this.cache.get(key)?.payload.stem_split_health ?? null;
+  }
+
+  isStemSplitHintVisibleForSong(
+    song: Pick<SongManifest, 'artist' | 'album' | 'title'> | null | undefined,
+  ): boolean {
+    if (!song?.artist || !song.album || !song.title) return false;
+    const key = buildSongCacheKey(song);
+    return shouldShowStemSplitHint(
+      this.getCachedStemSplitHealth(song),
+      key,
+      this.dismissedStemHints(),
+    );
+  }
+
+  dismissStemSplitHint(
+    songOrKey?: Pick<SongManifest, 'artist' | 'album' | 'title'> | string | null,
+  ): void {
+    const key = this.resolveHintKey(songOrKey);
+    if (!key) return;
+    this.dismissedStemHints.update((cur) => {
+      if (cur.has(key)) return cur;
+      const next = new Set(cur);
+      next.add(key);
+      writeDismissedStemHints(next);
+      return next;
+    });
+  }
+
+  clearStemSplitHintDismissal(
+    songOrKey: Pick<SongManifest, 'artist' | 'album' | 'title'> | string,
+  ): void {
+    const key = this.resolveHintKey(songOrKey);
+    if (!key) return;
+    this.dismissedStemHints.update((cur) => {
+      if (!cur.has(key)) return cur;
+      const next = new Set(cur);
+      next.delete(key);
+      writeDismissedStemHints(next);
+      return next;
+    });
+  }
+
+  keepBackingUnmutedForSong(
+    songOrKey?: Pick<SongManifest, 'artist' | 'album' | 'title'> | string | null,
+  ): void {
+    this.audioPlayer.setBackingVocalsVolume?.(1);
+    this.dismissStemSplitHint(songOrKey);
+  }
+
+  invalidateSong(
+    song: Pick<SongManifest, 'artist' | 'album' | 'title'>,
+    reloadIfActive = true,
+  ): void {
+    const key = buildSongCacheKey(song);
+    if (this.cache.delete(key)) {
+      this.cacheRevision.update((v) => v + 1);
+    }
+    this.clearStemSplitHintDismissal(key);
+    const isActive = this.activeSongKey() === key || this.loadedKey === key;
+    if (isActive) {
+      this.cancelInFlight();
+      this.loadedKey = null;
+      this.guide.set(null);
+      this.status.set('idle');
+      this.deferredRetryMs.set(null);
+      if (reloadIfActive && this.isGuideNeeded()) {
+        void this.loadForSong(song, true);
+      }
+    }
+  }
+
   async loadForSong(
     song: Pick<SongManifest, 'artist' | 'album' | 'title'> | null,
     refresh = false,
@@ -141,8 +272,12 @@ export class PitchGuideService {
     }
 
     const key = buildSongCacheKey(song);
+    const songChanged = this.activeSongKey() !== key;
     this.pendingSong = { artist: song.artist, album: song.album, title: song.title };
     this.activeSongKey.set(key);
+    if (songChanged) {
+      this.micPitch.resetPitchTrackingState?.();
+    }
 
     if (!this.isGuideNeeded()) {
       // Zero network or mic overhead while disabled; remembered in `pendingSong` for instant wake-up.
@@ -229,6 +364,7 @@ export class PitchGuideService {
         if (oldest) this.cache.delete(oldest);
       }
       this.cache.set(key, decoded);
+      this.cacheRevision.update((v) => v + 1);
       this.loadedKey = key;
       this.guide.set(decoded);
       this.status.set('ready');
@@ -253,7 +389,18 @@ export class PitchGuideService {
     this.guide.set(null);
     this.status.set('idle');
     this.deferredRetryMs.set(null);
+    this.micPitch.resetPitchTrackingState?.();
     this.releaseOwnedMic();
+  }
+
+  private resolveHintKey(
+    songOrKey?: Pick<SongManifest, 'artist' | 'album' | 'title'> | string | null,
+  ): string {
+    if (typeof songOrKey === 'string') return songOrKey;
+    if (songOrKey?.artist && songOrKey.album && songOrKey.title) {
+      return buildSongCacheKey(songOrKey);
+    }
+    return this.activeSongKey();
   }
 
   private scheduleDeferredRetry(

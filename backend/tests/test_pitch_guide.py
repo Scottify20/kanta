@@ -18,6 +18,8 @@ from app.services.analysis.vocal_pitch import (
     GUIDE_HOP_MS,
     LOUDNESS_GATE_DB_BELOW_PEAK,
     PITCH_SR,
+    audit_lead_vocal_yield,
+    classify_stem_split_health,
     detect_glide,
     detect_spoken_frames,
     detect_vibrato,
@@ -545,6 +547,11 @@ class PitchGuideWaterfallAndPersistenceTests(unittest.TestCase):
         self.assertEqual(payload["tier"], 3)
         self.assertEqual(payload["source"], "combined_vocals_f0")
         self.assertTrue(payload["flags"]["lead_yield_fallback"])
+        self.assertEqual(payload["stem_split_health"], "inverted_or_wide")
+        self.assertGreaterEqual(payload["lead_coverage_ratio"], 0.0)
+        self.assertLessEqual(payload["lead_coverage_ratio"], 1.0)
+        self.assertGreaterEqual(payload["backing_dominance_ratio"], 0.0)
+        self.assertLessEqual(payload["backing_dominance_ratio"], 1.0)
         self.assertTrue(payload["notes"])
         self.assertTrue(any(n["midi_note"] == 64 for n in payload["notes"]))
         for n in payload["notes"]:
@@ -607,6 +614,11 @@ class PitchGuideWaterfallAndPersistenceTests(unittest.TestCase):
         self.assertEqual(payload["tier"], 2)
         self.assertEqual(payload["source"], "lead_vocals_f0")
         self.assertFalse(payload["flags"]["lead_yield_fallback"])
+        self.assertEqual(payload["stem_split_health"], "partial_dropouts")
+        self.assertGreaterEqual(payload["lead_coverage_ratio"], 0.4)
+        self.assertLessEqual(payload["lead_coverage_ratio"], 1.0)
+        self.assertGreaterEqual(payload["backing_dominance_ratio"], 0.0)
+        self.assertLessEqual(payload["backing_dominance_ratio"], 1.0)
         self.assertGreater(payload["flags"]["dual_stem_recovered_frames"], 0)
         self.assertGreater(payload["flags"]["harmony_scrubbed_frames"], 0)
 
@@ -747,6 +759,83 @@ class PitchGuideUpgradeHookTests(unittest.TestCase):
 
             self.assertEqual((lead, backing), (lead_out, backing_out))
             mock_refresh.assert_called_once_with(song_dir)
+
+
+class StemSplitHealthTests(unittest.TestCase):
+    def test_classify_stem_split_health_tiers(self):
+        self.assertEqual(
+            classify_stem_split_health(0.92, 0.12, reliable=True, recovered_ratio=0.04),
+            "clean",
+        )
+        self.assertEqual(
+            classify_stem_split_health(0.75, 0.20, reliable=True, recovered_ratio=0.05),
+            "partial_dropouts",
+        )
+        self.assertEqual(
+            classify_stem_split_health(0.92, 0.15, reliable=True, recovered_ratio=0.18),
+            "partial_dropouts",
+        )
+        self.assertEqual(
+            classify_stem_split_health(0.92, 0.40, reliable=True, recovered_ratio=0.02),
+            "partial_dropouts",
+        )
+        self.assertEqual(
+            classify_stem_split_health(0.25, 0.80, reliable=False, recovered_ratio=0.0),
+            "inverted_or_wide",
+        )
+
+    def test_audit_lead_vocal_yield_includes_health(self):
+        n = 100
+        t_ms = np.arange(n, dtype=np.int64) * 20
+        lead_v = np.ones(n, dtype=bool)
+        fused_v = np.ones(n, dtype=bool)
+        lead_db = np.full(n, -10.0, dtype=np.float32)
+        back_db = np.full(n, -24.0, dtype=np.float32)
+        fused_db = np.full(n, -10.0, dtype=np.float32)
+        clean = audit_lead_vocal_yield(t_ms, lead_v, fused_v, lead_db, back_db, fused_db)
+        self.assertEqual(clean["stem_split_health"], "clean")
+
+        inv = audit_lead_vocal_yield(
+            t_ms,
+            np.zeros(n, dtype=bool),
+            fused_v,
+            np.full(n, -40.0, dtype=np.float32),
+            np.full(n, -10.0, dtype=np.float32),
+            fused_db,
+        )
+        self.assertEqual(inv["stem_split_health"], "inverted_or_wide")
+
+    def test_non_3stem_omits_health_and_legacy_3stem_recomputes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            song_dir = Path(tmp).resolve() / "Artist" / "Album" / "Song"
+            stems = song_dir / "stems"
+            stems.mkdir(parents=True)
+            (song_dir / "Song.flac").write_bytes(b"audio")
+            (stems / "Song (Vocals).flac").write_bytes(b"voc")
+
+            track = _make_synthetic_track(np.full(100, 60.0, dtype=np.float32), np.ones(100, dtype=bool))
+            with patch.object(pitch_guide, "_track_vocal_f0", return_value=track):
+                payload_2stem = pitch_guide.build_and_save_pitch_guide(song_dir, force=True)
+            self.assertNotIn("stem_split_health", payload_2stem)
+            self.assertNotIn("lead_coverage_ratio", payload_2stem)
+            self.assertNotIn("backing_dominance_ratio", payload_2stem)
+
+            # Now simulate legacy v2 3-stem sidecar lacking stem_split_health.
+            (stems / "Song (Lead Vocals).flac").write_bytes(b"lead")
+            (stems / "Song (Backing Vocals).flac").write_bytes(b"back")
+            fp = pitch_guide.compute_inputs_fingerprint(song_dir)
+            legacy_3stem = {
+                **payload_2stem,
+                "version": pitch_guide.PITCH_GUIDE_VERSION,
+                "tier": 2,
+                "source": "lead_vocals_f0",
+                "fingerprint": fp,
+            }
+            pitch_guide._write_pitch_guide_atomic(song_dir, legacy_3stem)
+            self.assertIsNone(pitch_guide.load_current_pitch_guide(song_dir))
+
+            pitch_guide.invalidate_pitch_guide(song_dir)
+            self.assertFalse((song_dir / "melody" / pitch_guide.PITCH_GUIDE_FILE).exists())
 
 
 if __name__ == "__main__":

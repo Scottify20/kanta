@@ -1069,6 +1069,9 @@ STEREO_CORR_MIN = 0.35
 STEREO_MID_ENERGY_RATIO = 0.70
 LEAD_YIELD_MIN_COVERAGE = 0.40
 BACKING_DOMINANCE_MAX_RATIO = 0.65
+STEM_SPLIT_CLEAN_MIN_COVERAGE = 0.85
+STEM_SPLIT_CLEAN_MAX_BACKING_DOM = 0.30
+STEM_SPLIT_PARTIAL_RECOVERY_RATIO = 0.12
 DUAL_STEM_DROPOUT_DB = 12.0
 LEAD_STRONG_CONF = 0.72
 FUSED_RECOVERY_CONF_LYRIC = 0.72
@@ -1327,6 +1330,25 @@ def _build_aligned_lyric_mask(
     return mask, True
 
 
+def classify_stem_split_health(
+    lead_coverage: float,
+    backing_dominance: float,
+    *,
+    reliable: bool,
+    recovered_ratio: float = 0.0,
+) -> str:
+    """Classify 3-stem vocal split health into 'clean', 'partial_dropouts', or 'inverted_or_wide'."""
+    if not reliable:
+        return "inverted_or_wide"
+    if (
+        lead_coverage < STEM_SPLIT_CLEAN_MIN_COVERAGE
+        or backing_dominance > STEM_SPLIT_CLEAN_MAX_BACKING_DOM
+        or recovered_ratio >= STEM_SPLIT_PARTIAL_RECOVERY_RATIO
+    ):
+        return "partial_dropouts"
+    return "clean"
+
+
 def audit_lead_vocal_yield(
     t_ms: np.ndarray,
     lead_voiced: np.ndarray,
@@ -1355,6 +1377,7 @@ def audit_lead_vocal_yield(
             "lead_coverage": 0.0,
             "backing_dominance": 0.0,
             "lyric_weighted": False,
+            "stem_split_health": "clean",
         }
 
     in_lyric, lyric_weighted = _build_aligned_lyric_mask(t_ms, active_voiced, lyric_spans_ms)
@@ -1369,11 +1392,17 @@ def audit_lead_vocal_yield(
     backing_dominates = bdb > ldb
     backing_dominance = float(np.sum(weights[active_voiced & backing_dominates])) / max(total_w, 1e-9)
     reliable = (lead_coverage >= LEAD_YIELD_MIN_COVERAGE) and (backing_dominance <= BACKING_DOMINANCE_MAX_RATIO)
+    health = classify_stem_split_health(
+        lead_coverage,
+        backing_dominance,
+        reliable=bool(reliable),
+    )
     return {
         "reliable": bool(reliable),
         "lead_coverage": round(lead_coverage, 4),
         "backing_dominance": round(backing_dominance, 4),
         "lyric_weighted": bool(lyric_weighted),
+        "stem_split_health": health,
     }
 
 

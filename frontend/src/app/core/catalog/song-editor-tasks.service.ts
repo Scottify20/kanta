@@ -13,6 +13,7 @@ import {
   songKey,
 } from './catalog.service';
 import { MelodyGuideSynthService } from '../audio/melody-guide-synth.service';
+import { PitchGuideService } from '../audio/pitch-guide.service';
 import { PlaylistsService } from '../api/playlists.service';
 import {
   BatchEditProgressEvent,
@@ -103,6 +104,7 @@ export class SongEditorTasksService {
   private readonly playlists = inject(PlaylistsService);
   private readonly audioPlayer = inject(AudioPlayerService);
   private readonly melodySynth = inject(MelodyGuideSynthService);
+  private readonly pitchGuide = inject(PitchGuideService);
   private readonly layout = inject(LayoutService);
   private readonly artistInfo = inject(ArtistInfoService);
   private readonly entryActions = inject(EntryActionsService);
@@ -318,6 +320,7 @@ export class SongEditorTasksService {
           this.songsService.getManifest(song.artist, song.album, song.title),
         ));
       this.commitSongUpdate(song, updated, [], false);
+      this.pitchGuide.invalidateSong?.(updated, true);
       this.toast.notify({
         slotKey,
         kind: 'success',

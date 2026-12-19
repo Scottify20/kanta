@@ -1402,6 +1402,15 @@
                     <strong>{{ lyricsLevelLabel() }}</strong>
                   </div>
                 </div>
+                @if (showStemSplitHint()) {
+                  <app-stem-split-hint-pill
+                    [compact]="true"
+                    [swapping]="swappingVocals()"
+                    (swapStems)="swapVocalStems()"
+                    (keepBacking)="keepBackingUnmutedFromHint()"
+                    (dismiss)="dismissStemSplitHint()"
+                  />
+                }
                 @if (karaokeSplitError()) {
                   <p class="inline-error" role="alert">{{ karaokeSplitError() }}</p>
                 }

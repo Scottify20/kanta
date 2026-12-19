@@ -250,6 +250,16 @@
         </div>
       }
 
+      @if (showStemSplitHint()) {
+        <app-stem-split-hint-pill
+          [compact]="true"
+          [swapping]="swappingVocalStems()"
+          (swapStems)="swapVocalStemsFromHint()"
+          (keepBacking)="keepBackingUnmutedFromHint()"
+          (dismiss)="dismissStemSplitHint()"
+        />
+      }
+
       <div
         class="channel-row"
         [class.is-muted]="instrumentalPercent() === 0"

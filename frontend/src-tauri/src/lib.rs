@@ -4,8 +4,9 @@ use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
 use audio_monitor::{
-  mic_monitor_list_devices, mic_monitor_set_params, mic_monitor_start, mic_monitor_status,
-  mic_monitor_stop, AudioMonitorState,
+  mic_monitor_list_devices, mic_monitor_set_params, mic_monitor_set_pitch_telemetry,
+  mic_monitor_start, mic_monitor_status, mic_monitor_stop, mic_monitor_subscribe_pitch_telemetry,
+  AudioMonitorState,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{window::Color, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
@@ -966,6 +967,8 @@ pub fn run() {
       mic_monitor_start,
       mic_monitor_stop,
       mic_monitor_set_params,
+      mic_monitor_subscribe_pitch_telemetry,
+      mic_monitor_set_pitch_telemetry,
       mic_monitor_status,
     ])
     .setup(|app| {

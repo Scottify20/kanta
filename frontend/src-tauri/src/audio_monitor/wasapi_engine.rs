@@ -1,12 +1,13 @@
 use std::sync::{
     atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering},
-    Arc, Mutex,
+    Arc, Condvar, Mutex,
 };
 use std::thread::JoinHandle;
 
 use arc_swap::ArcSwap;
+use tauri::ipc::Channel;
 
-use super::params::{MonitorParams, MonitorStatus};
+use super::params::{MonitorParams, MonitorStatus, NativePitchTelemetryFrame, PitchTelemetryConfig};
 
 /// Lock-free telemetry written by the real-time audio render thread and read on status queries.
 struct MonitorTelemetry {
@@ -45,6 +46,10 @@ pub struct NativeAudioEngine {
     pub params: Arc<ArcSwap<MonitorParams>>,
     pub status: Arc<Mutex<MonitorStatus>>,
     telemetry: Arc<MonitorTelemetry>,
+    pitch_enabled: Arc<AtomicBool>,
+    pitch_config: Arc<ArcSwap<PitchTelemetryConfig>>,
+    pitch_channel: Arc<ArcSwap<Option<Channel<NativePitchTelemetryFrame>>>>,
+    pitch_wake: Arc<(Mutex<()>, Condvar)>,
 }
 
 impl NativeAudioEngine {
@@ -57,11 +62,36 @@ impl NativeAudioEngine {
             params: Arc::new(ArcSwap::from_pointee(MonitorParams::default())),
             status: Arc::new(Mutex::new(MonitorStatus::default())),
             telemetry: Arc::new(MonitorTelemetry::new()),
+            pitch_enabled: Arc::new(AtomicBool::new(false)),
+            pitch_config: Arc::new(ArcSwap::from_pointee(PitchTelemetryConfig::default())),
+            pitch_channel: Arc::new(ArcSwap::from_pointee(None)),
+            pitch_wake: Arc::new((Mutex::new(()), Condvar::new())),
         }
     }
 
     pub fn update_params(&self, next: MonitorParams) {
         self.params.store(Arc::new(next));
+    }
+
+    /// Updates pitch telemetry configuration and optional streaming channel without restarting WASAPI.
+    /// Never called from real-time audio threads.
+    pub fn set_pitch_telemetry(
+        &self,
+        config: PitchTelemetryConfig,
+        channel: Option<Channel<NativePitchTelemetryFrame>>,
+    ) {
+        self.pitch_config.store(Arc::new(config));
+        if !config.enabled {
+            self.pitch_enabled.store(false, Ordering::Release);
+            self.pitch_channel.store(Arc::new(None));
+            self.pitch_wake.1.notify_one();
+            return;
+        }
+        if channel.is_some() {
+            self.pitch_channel.store(Arc::new(channel));
+        }
+        self.pitch_enabled.store(true, Ordering::Release);
+        self.pitch_wake.1.notify_one();
     }
 
     pub fn status(&self) -> MonitorStatus {
@@ -76,6 +106,7 @@ impl NativeAudioEngine {
 
     pub fn stop(&mut self) {
         self.stop_flag.store(true, Ordering::SeqCst);
+        self.pitch_wake.1.notify_all();
         #[cfg(windows)]
         if let Some(ref ev) = self.stop_event {
             ev.signal();
@@ -168,6 +199,7 @@ mod win_impl {
 
     use super::super::dsp::VocalDspChain;
     use super::super::params::{AudioDeviceInfo, AudioDeviceList, MonitorStatus};
+    use super::super::pitch_telemetry::PitchAnalyzer;
     use super::NativeAudioEngine;
 
     const WAVE_FORMAT_PCM: u32 = 1;
@@ -881,6 +913,10 @@ mod win_impl {
             let status_ref = Arc::clone(&self.status);
             let telemetry_ref = Arc::clone(&self.telemetry);
             let ren_stop_ev = Arc::clone(&stop_event);
+            let pitch_enabled_ref = Arc::clone(&self.pitch_enabled);
+            let pitch_config_ref = Arc::clone(&self.pitch_config);
+            let pitch_channel_ref = Arc::clone(&self.pitch_channel);
+            let pitch_wake_ref = Arc::clone(&self.pitch_wake);
 
             let handle = thread::Builder::new()
                 .name("kanta-wasapi-render".into())
@@ -1022,6 +1058,10 @@ mod win_impl {
                     let rb = HeapRb::<f32>::new(rb_cap);
                     let (mut prod, mut cons) = rb.split();
 
+                    let pitch_rb = HeapRb::<f32>::new(16_384);
+                    let (mut pitch_prod, mut pitch_cons) = pitch_rb.split();
+                    let start_instant = std::time::Instant::now();
+
                     if let Err(e) = unsafe { cap_client.Start() } {
                         let _ = tx_ready.send(Err(format!("Could not start WASAPI capture: {e}")));
                         return;
@@ -1050,6 +1090,7 @@ mod win_impl {
                     let cap_stop_ev = Arc::clone(&ren_stop_ev);
                     let cap_params = Arc::clone(&params_ref);
                     let cap_status = Arc::clone(&status_ref);
+                    let cap_pitch_enabled = Arc::clone(&pitch_enabled_ref);
                     let cap_thread = thread::Builder::new()
                         .name("kanta-wasapi-capture".into())
                         .spawn(move || {
@@ -1084,6 +1125,7 @@ mod win_impl {
                                 let p_cur = cap_params.load();
                                 let trim_db = p_cur.input_trim_db;
                                 let channel_mode = p_cur.input_channel_mode;
+                                let tap_pitch = cap_pitch_enabled.load(Ordering::Relaxed);
 
                                 loop {
                                     let packet = match unsafe { send_cap.service.GetNextPacketSize() }
@@ -1148,10 +1190,16 @@ mod win_impl {
                                             pre_resampler.push(s, &mut |s48| {
                                                 dn.push_48k_sample(s48, trim_db, &mut |clean| {
                                                     let _ = prod.try_push(clean);
+                                                    if tap_pitch {
+                                                        let _ = pitch_prod.try_push(clean);
+                                                    }
                                                 });
                                             });
                                         } else {
                                             let _ = prod.try_push(s);
+                                            if tap_pitch {
+                                                let _ = pitch_prod.try_push(s);
+                                            }
                                         }
                                     }
 
@@ -1159,6 +1207,66 @@ mod win_impl {
                                 }
                             }
                             let _ = unsafe { send_cap.client.Stop() };
+                        })
+                        .ok();
+
+                    let pitch_stop = Arc::clone(&stop_flag);
+                    let pitch_en = Arc::clone(&pitch_enabled_ref);
+                    let pitch_cfg = Arc::clone(&pitch_config_ref);
+                    let pitch_ch = Arc::clone(&pitch_channel_ref);
+                    let pitch_wake = Arc::clone(&pitch_wake_ref);
+                    let base_hw_latency_ms = cap_ms + rnn_ms;
+                    let pitch_thread = thread::Builder::new()
+                        .name("kanta-pitch-analysis".into())
+                        .spawn(move || {
+                            let mut analyzer = PitchAnalyzer::new(post_sr);
+                            let hop_samples = analyzer.hop_samples();
+                            let mut was_enabled = false;
+                            let wake_timeout = std::time::Duration::from_millis(100);
+                            let poll_sleep = std::time::Duration::from_millis(5);
+
+                            while !pitch_stop.load(Ordering::Relaxed) {
+                                if !pitch_en.load(Ordering::Acquire) {
+                                    if was_enabled {
+                                        pitch_cons.clear();
+                                        analyzer.reset();
+                                        was_enabled = false;
+                                    }
+                                    if let Ok(guard) = pitch_wake.0.lock() {
+                                        if !pitch_stop.load(Ordering::Relaxed)
+                                            && !pitch_en.load(Ordering::Acquire)
+                                        {
+                                            let _ = pitch_wake.1.wait_timeout(guard, wake_timeout);
+                                        }
+                                    }
+                                    continue;
+                                }
+
+                                if !was_enabled {
+                                    pitch_cons.clear();
+                                    analyzer.reset();
+                                    was_enabled = true;
+                                }
+
+                                let cfg = pitch_cfg.load();
+                                let ch_guard = pitch_ch.load();
+                                let now_ms = start_instant.elapsed().as_secs_f64() * 1000.0;
+                                analyzer.drain_ringbuf(
+                                    &mut pitch_cons,
+                                    &cfg,
+                                    now_ms,
+                                    base_hw_latency_ms,
+                                    |frame| {
+                                        if let Some(ref ch) = **ch_guard {
+                                            let _ = ch.send(frame);
+                                        }
+                                    },
+                                );
+
+                                if pitch_cons.occupied_len() < hop_samples {
+                                    thread::sleep(poll_sleep);
+                                }
+                            }
                         })
                         .ok();
 
@@ -1282,9 +1390,13 @@ mod win_impl {
 
                     let _ = unsafe { ren_client.Stop() };
                     stop_flag.store(true, Ordering::SeqCst);
+                    pitch_wake_ref.1.notify_all();
                     ren_stop_ev.signal();
                     if let Some(ch) = cap_thread {
                         let _ = ch.join();
+                    }
+                    if let Some(ph) = pitch_thread {
+                        let _ = ph.join();
                     }
 
                     let disconnected_status = if let Ok(mut st) = status_ref.lock() {

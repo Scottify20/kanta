@@ -67,6 +67,7 @@ export class MicCalibrationModal implements OnDestroy {
   private closeCallback: (() => void) | null = null;
   private wasRunning = false;
   private startedMicForModal = false;
+  private releaseWebAudio: (() => void) | null = null;
 
   readonly modeLabel = computed(
     () => CAPTURE_MODE_LABELS[this.micPitch.captureMode()] ?? this.micPitch.captureMode(),
@@ -213,6 +214,8 @@ export class MicCalibrationModal implements OnDestroy {
     this.wasRunning = false;
     this.failureReason.set('');
     this.micPitch.setCalibrationCompareDry(false);
+    this.releaseWebAudio?.();
+    this.releaseWebAudio = this.micPitch.acquireWebAudioAnalysis?.() ?? null;
 
     if (autoStart) {
       void this.beginCalibration();
@@ -223,6 +226,8 @@ export class MicCalibrationModal implements OnDestroy {
 
   ngOnDestroy(): void {
     this.micPitch.finishCalibrationSession();
+    this.releaseWebAudio?.();
+    this.releaseWebAudio = null;
     if (this.startedMicForModal && !this.micPitch.monitorEnabled()) {
       this.micPitch.stop();
     }

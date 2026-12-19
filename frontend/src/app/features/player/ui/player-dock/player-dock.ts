@@ -24,6 +24,7 @@ import {
 } from '@lucide/angular';
 
 import { PlaylistPicker } from '../../../../shared/ui/playlist-picker/playlist-picker';
+import { StemSplitHintPill } from '../../../../shared/ui/stem-split-hint-pill/stem-split-hint-pill';
 import {
   PopupHoverGroupService,
   PopupPanel,
@@ -33,6 +34,7 @@ import { AudioPlayerService } from '../../../../core/audio/audio-player.service'
 import { PitchGuideService } from '../../../../core/audio/pitch-guide.service';
 import { PlaylistsService } from '../../../../core/api/playlists.service';
 import { songAlbum, songArtist, songTitle } from '../../../../core/api/songs.service';
+import { SongEditorTasksService } from '../../../../core/catalog/song-editor-tasks.service';
 import { PracticeLoopService } from '../../../../core/playback/practice-loop.service';
 import { NavigationGuideService } from '../../../../core/shell/navigation-guide.service';
 import { PlayerControllerService } from '../../data-access/player-controller.service';
@@ -50,6 +52,7 @@ import { TempoAdjustmentControl } from '../tempo-adjustment-control/tempo-adjust
   imports: [
     PopupPanel,
     PlaylistPicker,
+    StemSplitHintPill,
     Tooltip,
     LyricsSizeControl,
     LyricsTimingControl,
@@ -78,6 +81,7 @@ export class PlayerDock {
   readonly practiceLoop = inject(PracticeLoopService);
   readonly playlistsService = inject(PlaylistsService);
   readonly navGuide = inject(NavigationGuideService);
+  private readonly songTasks = inject(SongEditorTasksService);
   protected readonly hoverGroups = inject(PopupHoverGroupService);
 
   private readonly dockPopupGroup = viewChild<ElementRef<HTMLElement>>('dockPopupGroup');
@@ -112,6 +116,20 @@ export class PlayerDock {
       !this.collapsed() &&
       !this.announcing() &&
       !this.navGuide.fullscreenHintDismissed(),
+  );
+
+  readonly showStemSplitHint = computed(
+    () =>
+      this.pitchGuide.showStemSplitHint() &&
+      !this.collapsed() &&
+      !this.announcing() &&
+      !this.isMidiMode() &&
+      this.audioPlayer.hasBackingVocals() &&
+      Boolean(this.controller.currentSong()),
+  );
+
+  readonly swappingVocalStems = computed(() =>
+    this.songTasks.isTaskRunning(this.controller.currentSong(), 'swap-vocals'),
   );
 
   readonly showLoopOverlay = computed(
@@ -179,6 +197,24 @@ export class PlayerDock {
   dismissFullscreenHint(event: Event): void {
     event.stopPropagation();
     this.navGuide.dismissFullscreenHint();
+  }
+
+  swapCurrentSongStems(): void {
+    const song = this.controller.currentSong();
+    if (!song || this.swappingVocalStems()) return;
+    void this.songTasks.swapVocalStems(song);
+  }
+
+  keepCurrentBackingUnmuted(): void {
+    const song = this.controller.currentSong();
+    if (!song) return;
+    this.pitchGuide.keepBackingUnmutedForSong(song);
+  }
+
+  dismissStemSplitHint(): void {
+    const song = this.controller.currentSong();
+    if (!song) return;
+    this.pitchGuide.dismissStemSplitHint(song);
   }
 
   togglePlaybackMode(): void {

@@ -1,6 +1,7 @@
 import type { Lyric } from '@braccato/parsers';
 
 export type PitchGuideTier = 1 | 2 | 3 | 4;
+export type StemSplitHealth = 'clean' | 'partial_dropouts' | 'inverted_or_wide';
 
 export interface PitchGuideFlags {
   lyrics_gated?: boolean;
@@ -60,6 +61,9 @@ export interface PitchGuidePayload {
   key_mode: 'major' | 'minor' | string | null;
   scale_pitch_classes: number[] | null;
   tuning_cents?: number;
+  stem_split_health?: StemSplitHealth | null;
+  lead_coverage_ratio?: number | null;
+  backing_dominance_ratio?: number | null;
   flags?: PitchGuideFlags;
   notes: PitchGuideNote[];
   contour: PitchGuideContourPayload | null;
@@ -667,4 +671,13 @@ export function evaluateBleedGate(input: BleedGateInput): BleedGateResult {
     bleedRejected: false,
     effectiveFloorDb,
   };
+}
+
+/** Returns true when a 3-stem song has inverted/wide split health and has not been dismissed. */
+export function shouldShowStemSplitHint(
+  health: StemSplitHealth | null | undefined,
+  songKey: string | null | undefined,
+  dismissedKeys: ReadonlySet<string>,
+): boolean {
+  return Boolean(songKey && health === 'inverted_or_wide' && !dismissedKeys.has(songKey));
 }

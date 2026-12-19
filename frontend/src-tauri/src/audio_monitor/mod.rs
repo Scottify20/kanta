@@ -1,10 +1,12 @@
 pub mod dsp;
 pub mod params;
+pub mod pitch_telemetry;
 pub mod wasapi_engine;
 
 use std::sync::Mutex;
 
-use params::{AudioDeviceList, MonitorParams, MonitorStatus};
+use params::{AudioDeviceList, MonitorParams, MonitorStatus, NativePitchTelemetryFrame, PitchTelemetryConfig};
+use tauri::ipc::Channel;
 use wasapi_engine::NativeAudioEngine;
 
 pub struct AudioMonitorState(pub Mutex<NativeAudioEngine>);
@@ -59,4 +61,25 @@ pub fn mic_monitor_status(
 ) -> Result<MonitorStatus, String> {
     let engine = state.0.lock().map_err(|e| e.to_string())?;
     Ok(engine.status())
+}
+
+#[tauri::command]
+pub fn mic_monitor_subscribe_pitch_telemetry(
+    state: tauri::State<'_, AudioMonitorState>,
+    config: PitchTelemetryConfig,
+    on_frame: Channel<NativePitchTelemetryFrame>,
+) -> Result<(), String> {
+    let engine = state.0.lock().map_err(|e| e.to_string())?;
+    engine.set_pitch_telemetry(config, Some(on_frame));
+    Ok(())
+}
+
+#[tauri::command]
+pub fn mic_monitor_set_pitch_telemetry(
+    state: tauri::State<'_, AudioMonitorState>,
+    config: PitchTelemetryConfig,
+) -> Result<(), String> {
+    let engine = state.0.lock().map_err(|e| e.to_string())?;
+    engine.set_pitch_telemetry(config, None);
+    Ok(())
 }
