@@ -1052,7 +1052,7 @@ def extract_melody_notes(
 
 
 # ---------------------------------------------------------------------------
-# Phase 1 Pitch Guide DSP Helpers (pure numpy, 50 Hz / 20 ms grid)
+# Phase 1 & 1.5 Pitch Guide DSP Helpers (pure numpy, 50 Hz / 20 ms grid)
 # ---------------------------------------------------------------------------
 
 GUIDE_HOP_MS = 20
@@ -1064,6 +1064,445 @@ VIBRATO_MAX_HZ = 7.5
 VIBRATO_MIN_CENTS = 25.0
 LYRIC_GATE_PRE_MS = 750
 LYRIC_GATE_POST_MS = 1000
+
+STEREO_CORR_MIN = 0.35
+STEREO_MID_ENERGY_RATIO = 0.70
+LEAD_YIELD_MIN_COVERAGE = 0.40
+BACKING_DOMINANCE_MAX_RATIO = 0.65
+DUAL_STEM_DROPOUT_DB = 12.0
+LEAD_STRONG_CONF = 0.72
+FUSED_RECOVERY_CONF_LYRIC = 0.72
+FUSED_RECOVERY_CONF_OUTSIDE = 0.80
+MIN_RECOVERY_RUN_MS = 80.0
+
+
+def phase_safe_stereo_to_mono(
+    left: np.ndarray,
+    right: np.ndarray,
+    sr: int = PITCH_SR,
+    win_ms: float = 64.0,
+) -> np.ndarray:
+    """
+    Convert stereo audio to mono without phase cancellation from wide, Haas-delayed,
+    hard-panned, or anti-phase vocals using polarity-safe 50% Hann overlap-add.
+    """
+    l_arr = np.asarray(left, dtype=np.float32)
+    r_arr = np.asarray(right, dtype=np.float32)
+    n = max(int(l_arr.size), int(r_arr.size))
+    if n == 0:
+        return np.zeros(0, dtype=np.float32)
+    if l_arr.size < n:
+        l_arr = np.pad(l_arr, (0, n - l_arr.size))
+    if r_arr.size < n:
+        r_arr = np.pad(r_arr, (0, n - r_arr.size))
+
+    win_len = max(64, int(round(sr * win_ms / 1000.0))) & ~1
+    if n < win_len:
+        wm = 0.5 * (l_arr + r_arr)
+        e_l = float(np.dot(l_arr, l_arr))
+        e_r = float(np.dot(r_arr, r_arr))
+        e_m = float(np.dot(wm, wm))
+        e_max = max(e_l, e_r)
+        corr = float(np.dot(l_arr, r_arr)) / (math.sqrt(e_l * e_r) + 1e-12) if (e_l > 0.0 and e_r > 0.0) else 0.0
+        if e_max <= 1e-12 or (corr >= STEREO_CORR_MIN and e_m >= STEREO_MID_ENERGY_RATIO * e_max):
+            return wm.astype(np.float32)
+        return (l_arr if e_l >= e_r else r_arr).astype(np.float32)
+
+    hop = win_len // 2
+    hann = (0.5 - 0.5 * np.cos(2.0 * np.pi * np.arange(win_len, dtype=np.float64) / win_len)).astype(np.float32)
+
+    # Pad tail so the final window covers the end cleanly, plus one hop for symmetric boundary weights.
+    pad_len = hop - (n % hop) if (n % hop) != 0 else 0
+    total_len = n + pad_len + hop
+    l_pad = np.pad(l_arr, (0, total_len - n))
+    r_pad = np.pad(r_arr, (0, total_len - n))
+
+    out = np.zeros(total_len, dtype=np.float32)
+    w_sum = np.zeros(total_len, dtype=np.float32)
+
+    last_side = "L"
+    prev_choice: Optional[str] = None
+    polarity = 1.0
+
+    for s in range(0, total_len - win_len + 1, hop):
+        e = s + win_len
+        wl = l_pad[s:e]
+        wr = r_pad[s:e]
+        wm = 0.5 * (wl + wr)
+        e_l = float(np.dot(wl, wl))
+        e_r = float(np.dot(wr, wr))
+        e_m = float(np.dot(wm, wm))
+        e_max = max(e_l, e_r)
+        corr = float(np.dot(wl, wr)) / (math.sqrt(e_l * e_r) + 1e-12) if (e_l > 0.0 and e_r > 0.0) else 0.0
+
+        if e_max <= 1e-12 or (corr >= STEREO_CORR_MIN and e_m >= STEREO_MID_ENERGY_RATIO * e_max):
+            choice = "M"
+            seg = wm
+        else:
+            if last_side == "L":
+                if e_r > 1.5 * e_l:
+                    last_side = "R"
+            else:
+                if e_l > 1.5 * e_r:
+                    last_side = "L"
+            choice = last_side
+            seg = wl if choice == "L" else wr
+
+        if prev_choice is not None and choice != prev_choice:
+            cand = seg[:hop] * polarity
+            if float(np.dot(out[s : s + hop], cand)) < 0.0:
+                polarity = -polarity
+        prev_choice = choice
+
+        out[s:e] += (seg * polarity) * hann
+        w_sum[s:e] += hann
+
+    # Normalize safely; first/last hop taper is avoided by guarding with epsilon.
+    return (out[:n] / np.maximum(w_sum[:n], 1e-6)).astype(np.float32)
+
+
+def prepare_combined_vocal_mono(
+    left: np.ndarray,
+    right: np.ndarray,
+    sr: int = PITCH_SR,
+) -> np.ndarray:
+    """
+    Prepare a 2-stem (Vocals) stereo array for F0 extraction: use phase-safe conversion
+    on severely wide/anti-phase mixes, and center-focusing on normal stereo mixes.
+    """
+    l_arr = np.asarray(left, dtype=np.float32)
+    r_arr = np.asarray(right, dtype=np.float32)
+    n = max(int(l_arr.size), int(r_arr.size))
+    if n == 0:
+        return np.zeros(0, dtype=np.float32)
+    if l_arr.size < n:
+        l_arr = np.pad(l_arr, (0, n - l_arr.size))
+    if r_arr.size < n:
+        r_arr = np.pad(r_arr, (0, n - r_arr.size))
+
+    mid = 0.5 * (l_arr + r_arr)
+    side = 0.5 * (l_arr - r_arr)
+    mid_rms = float(np.sqrt(np.mean(np.square(mid, dtype=np.float64))))
+    left_rms = float(np.sqrt(np.mean(np.square(l_arr, dtype=np.float64))))
+    right_rms = float(np.sqrt(np.mean(np.square(r_arr, dtype=np.float64))))
+    max_lr = max(left_rms, right_rms)
+    if max_lr > 1e-6 and mid_rms < 0.45 * max_lr:
+        return phase_safe_stereo_to_mono(l_arr, r_arr, sr)
+    return center_focus_vocal(mid, side, sr)
+
+
+def fuse_stereo_stems(
+    lead_left: np.ndarray,
+    lead_right: np.ndarray,
+    backing_left: np.ndarray,
+    backing_right: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Sum (Lead Vocals) and (Backing Vocals) stereo stems with zero-padding to equal length."""
+    ll = np.asarray(lead_left, dtype=np.float32)
+    lr = np.asarray(lead_right, dtype=np.float32)
+    bl = np.asarray(backing_left, dtype=np.float32)
+    br = np.asarray(backing_right, dtype=np.float32)
+    n = max(int(ll.size), int(lr.size), int(bl.size), int(br.size))
+    if n == 0:
+        empty = np.zeros(0, dtype=np.float32)
+        return empty, empty
+    if ll.size < n:
+        ll = np.pad(ll, (0, n - ll.size))
+    if lr.size < n:
+        lr = np.pad(lr, (0, n - lr.size))
+    if bl.size < n:
+        bl = np.pad(bl, (0, n - bl.size))
+    if br.size < n:
+        br = np.pad(br, (0, n - br.size))
+    return (ll + bl).astype(np.float32), (lr + br).astype(np.float32)
+
+
+def estimate_harmonic_periodicity(
+    audio: np.ndarray,
+    sr: int,
+    times_s: np.ndarray,
+    pitches_hz: np.ndarray,
+    voiced: np.ndarray,
+) -> np.ndarray:
+    """
+    Estimate per-frame harmonic periodicity [0, 1] using normalized autocorrelation at
+    lag round(sr / f0) (taking max over L-1, L, L+1 to avoid high-f0 quantization loss).
+    """
+    a = np.asarray(audio, dtype=np.float32)
+    t = np.asarray(times_s, dtype=np.float64)
+    hz = np.asarray(pitches_hz, dtype=np.float32)
+    v = np.asarray(voiced, dtype=bool)
+    out = np.zeros(t.size, dtype=np.float32)
+    if a.size < 8 or t.size == 0 or hz.size != t.size or v.size != t.size:
+        return out
+
+    base_win = max(64, int(round(sr * 0.030)))
+    n_audio = int(a.size)
+    for i in np.flatnonzero(v):
+        f0 = float(hz[i])
+        if not math.isfinite(f0) or f0 < MIN_VOCAL_HZ or f0 > MAX_VOCAL_HZ:
+            continue
+        lag = max(2, int(round(sr / f0)))
+        win = max(lag, base_win)
+        center = int(round(float(t[i]) * sr))
+        best = 0.0
+        for cand_lag in (max(2, lag - 1), lag, lag + 1):
+            start = center - (win + cand_lag) // 2
+            end = start + win + cand_lag
+            if start < 0:
+                start = 0
+                end = min(n_audio, win + cand_lag)
+            elif end > n_audio:
+                end = n_audio
+                start = max(0, end - (win + cand_lag))
+            usable_win = end - start - cand_lag
+            if usable_win < 8:
+                continue
+            x0 = a[start : start + usable_win].astype(np.float64)
+            x1 = a[start + cand_lag : start + cand_lag + usable_win].astype(np.float64)
+            x0 = x0 - float(np.mean(x0))
+            x1 = x1 - float(np.mean(x1))
+            denom = math.sqrt(float(np.dot(x0, x0)) * float(np.dot(x1, x1))) + 1e-12
+            val = float(np.dot(x0, x1)) / denom
+            if val > best:
+                best = val
+        out[i] = float(max(0.0, min(1.0, best)))
+    return out
+
+
+def compute_lead_dominance(
+    lead_db: np.ndarray,
+    backing_db: np.ndarray,
+) -> np.ndarray:
+    """Map (lead_db - backing_db) from [-12, +12] dB linearly to dominance score [0.35, 1.0]."""
+    diff_db = np.asarray(lead_db, dtype=np.float32) - np.asarray(backing_db, dtype=np.float32)
+    return np.clip(0.675 + 0.325 * (diff_db / 12.0), 0.35, 1.0).astype(np.float32)
+
+
+def compute_stereo_center_dominance(
+    mid: np.ndarray,
+    side: np.ndarray,
+    times_s: np.ndarray,
+    sr: int,
+) -> np.ndarray:
+    """Estimate center-vs-side vocal dominance [0.40, 0.90] for 2-stem (Vocals) tracks."""
+    t = np.asarray(times_s, dtype=np.float64)
+    s = np.asarray(side, dtype=np.float32)
+    if t.size == 0:
+        return np.zeros(0, dtype=np.float32)
+    if s.size == 0 or float(np.max(np.abs(s))) < 1e-6:
+        return np.full(t.size, 0.85, dtype=np.float32)
+    m_db = frame_loudness_db(np.asarray(mid, dtype=np.float32), t, sr)
+    s_db = frame_loudness_db(s, t, sr)
+    m_lin = np.power(10.0, m_db / 20.0, dtype=np.float32)
+    s_lin = np.power(10.0, s_db / 20.0, dtype=np.float32)
+    ratio = m_lin / (m_lin + s_lin + 1e-6)
+    return (0.40 + 0.50 * np.clip(ratio, 0.0, 1.0)).astype(np.float32)
+
+
+def _build_aligned_lyric_mask(
+    t_ms: np.ndarray,
+    active_voiced: np.ndarray,
+    lyric_spans_ms: Optional[list[tuple[int, int]]],
+    pre_ms: int = 250,
+    post_ms: int = 250,
+    min_overlap: float = 0.45,
+) -> tuple[np.ndarray, bool]:
+    """Build a boolean mask of frames inside padded lyric spans if aligned to voiced audio."""
+    t = np.asarray(t_ms, dtype=np.int64)
+    act = np.asarray(active_voiced, dtype=bool)
+    mask = np.zeros(t.size, dtype=bool)
+    if not lyric_spans_ms or t.size == 0 or not np.any(act):
+        return mask, False
+    for raw_s, raw_e in lyric_spans_ms:
+        s0 = int(raw_s) - int(pre_ms)
+        s1 = int(raw_e) + int(post_ms)
+        i0 = int(np.searchsorted(t, s0, side="left"))
+        i1 = int(np.searchsorted(t, s1, side="right"))
+        if i1 > i0:
+            mask[i0:i1] = True
+    total = int(np.sum(act))
+    if total == 0 or (int(np.sum(act & mask)) / total) < min_overlap:
+        return np.zeros(t.size, dtype=bool), False
+    return mask, True
+
+
+def audit_lead_vocal_yield(
+    t_ms: np.ndarray,
+    lead_voiced: np.ndarray,
+    fused_voiced: np.ndarray,
+    lead_db: np.ndarray,
+    backing_db: np.ndarray,
+    fused_db: np.ndarray,
+    *,
+    lyric_spans_ms: Optional[list[tuple[int, int]]] = None,
+) -> dict[str, Any]:
+    """
+    Whole-song lead-yield audit for 3-stem tracks. Flags lead/backing split as unreliable
+    when (Lead Vocals) covers <40% of active voiced spans OR (Backing Vocals) dominates RMS
+    on >65% of active voiced frames (weighted toward aligned lyric windows when available).
+    """
+    lv = np.asarray(lead_voiced, dtype=bool)
+    fv = np.asarray(fused_voiced, dtype=bool)
+    ldb = np.asarray(lead_db, dtype=np.float32)
+    bdb = np.asarray(backing_db, dtype=np.float32)
+    fdb = np.asarray(fused_db, dtype=np.float32)
+
+    active_voiced = lv | fv
+    if not np.any(active_voiced):
+        return {
+            "reliable": True,
+            "lead_coverage": 0.0,
+            "backing_dominance": 0.0,
+            "lyric_weighted": False,
+        }
+
+    in_lyric, lyric_weighted = _build_aligned_lyric_mask(t_ms, active_voiced, lyric_spans_ms)
+    if lyric_weighted:
+        weights = np.where(in_lyric, 1.0, 0.25).astype(np.float64)
+    else:
+        weights = np.ones(active_voiced.size, dtype=np.float64)
+
+    effective_lead = lv & (ldb >= (fdb - DUAL_STEM_DROPOUT_DB))
+    total_w = float(np.sum(weights[active_voiced]))
+    lead_coverage = float(np.sum(weights[active_voiced & effective_lead])) / max(total_w, 1e-9)
+    backing_dominates = bdb > ldb
+    backing_dominance = float(np.sum(weights[active_voiced & backing_dominates])) / max(total_w, 1e-9)
+    reliable = (lead_coverage >= LEAD_YIELD_MIN_COVERAGE) and (backing_dominance <= BACKING_DOMINANCE_MAX_RATIO)
+    return {
+        "reliable": bool(reliable),
+        "lead_coverage": round(lead_coverage, 4),
+        "backing_dominance": round(backing_dominance, 4),
+        "lyric_weighted": bool(lyric_weighted),
+    }
+
+
+def arbitrate_dual_stem_tracks(
+    t_ms: np.ndarray,
+    lead_grid: dict[str, np.ndarray],
+    fused_grid: dict[str, np.ndarray],
+    *,
+    lyric_spans_ms: Optional[list[tuple[int, int]]] = None,
+    hop_ms: int = GUIDE_HOP_MS,
+) -> dict[str, Any]:
+    """
+    Frame-level dual-stem arbitration on normal 3-stem tracks: prefer (Lead Vocals) when
+    strongly voiced and within 12 dB of fused / local vocal median, and recover dropouts
+    from the phase-safe fused vocal when Lead drops out or loses voicing.
+    """
+    t = np.asarray(t_ms, dtype=np.int64)
+    n = int(t.size)
+    lead_midi = np.asarray(lead_grid["midi"], dtype=np.float32)
+    lead_voiced = np.asarray(lead_grid["voiced"], dtype=bool)
+    lead_conf = np.asarray(lead_grid["conf"], dtype=np.float32)
+    lead_db = np.asarray(lead_grid["db"], dtype=np.float32)
+    lead_per = np.asarray(lead_grid.get("periodicity", np.zeros(n, dtype=np.float32)), dtype=np.float32)
+
+    fused_midi = np.asarray(fused_grid["midi"], dtype=np.float32)
+    fused_voiced = np.asarray(fused_grid["voiced"], dtype=bool)
+    fused_conf = np.asarray(fused_grid["conf"], dtype=np.float32)
+    fused_db = np.asarray(fused_grid["db"], dtype=np.float32)
+    fused_per = np.asarray(fused_grid.get("periodicity", np.zeros(n, dtype=np.float32)), dtype=np.float32)
+
+    active_voiced = lead_voiced | fused_voiced
+    vocal_env_db = np.maximum(lead_db, fused_db)
+    global_med_db = float(np.median(vocal_env_db[active_voiced])) if np.any(active_voiced) else -20.0
+
+    # Rolling local median over +/- 4.0 s computed at coarse anchors and linearly interpolated.
+    step_ms = max(1, int(hop_ms))
+    half_w = max(1, int(round(4000.0 / step_ms)))
+    if n == 0:
+        local_med_db = np.zeros(0, dtype=np.float32)
+    elif n <= 25:
+        local_med_db = np.full(n, global_med_db, dtype=np.float32)
+    else:
+        anchors = list(range(0, n, 25))
+        if anchors[-1] != n - 1:
+            anchors.append(n - 1)
+        anchor_vals = np.empty(len(anchors), dtype=np.float32)
+        for k, idx in enumerate(anchors):
+            lo = max(0, idx - half_w)
+            hi = min(n, idx + half_w + 1)
+            win_act = active_voiced[lo:hi]
+            if int(np.sum(win_act)) >= 10:
+                anchor_vals[k] = float(np.median(vocal_env_db[lo:hi][win_act]))
+            else:
+                anchor_vals[k] = global_med_db
+        local_med_db = np.interp(
+            np.arange(n, dtype=np.float64),
+            np.asarray(anchors, dtype=np.float64),
+            anchor_vals.astype(np.float64),
+        ).astype(np.float32)
+
+    in_lyric, lyric_aligned = _build_aligned_lyric_mask(t, active_voiced, lyric_spans_ms)
+
+    lead_strong = lead_voiced & np.isfinite(lead_midi) & (lead_conf >= LEAD_STRONG_CONF)
+    lead_within_db = (lead_db >= (fused_db - DUAL_STEM_DROPOUT_DB)) & (
+        lead_db >= (local_med_db - DUAL_STEM_DROPOUT_DB)
+    )
+    prefer_lead = lead_strong & lead_within_db
+
+    fused_valid = fused_voiced & np.isfinite(fused_midi)
+    if lyric_aligned:
+        fused_strong_in = fused_valid & in_lyric & (fused_conf >= FUSED_RECOVERY_CONF_LYRIC)
+        fused_strong_out = (
+            fused_valid
+            & (~in_lyric)
+            & (fused_conf >= FUSED_RECOVERY_CONF_OUTSIDE)
+            & (fused_db >= (local_med_db - 18.0))
+        )
+        fused_strong = fused_strong_in | fused_strong_out
+    else:
+        fused_strong = (
+            fused_valid
+            & (fused_conf >= 0.75)
+            & (fused_db >= (local_med_db - 20.0))
+        )
+
+    recover_from_fused = (~prefer_lead) & fused_strong
+
+    # Suppress ultra-short isolated fused recovery blips not adjacent to any voiced Lead frame.
+    min_rec_frames = max(1, int(round(MIN_RECOVERY_RUN_MS / step_ms)))
+    if min_rec_frames > 1 and np.any(recover_from_fused):
+        for r0, r1 in _contiguous_runs(recover_from_fused):
+            if (r1 - r0) < min_rec_frames:
+                adj_left = r0 > 0 and bool(prefer_lead[r0 - 1] or lead_voiced[r0 - 1])
+                adj_right = r1 < n and bool(prefer_lead[r1] or lead_voiced[r1])
+                if not (adj_left or adj_right):
+                    recover_from_fused[r0:r1] = False
+
+    keep_soft_lead = (~prefer_lead) & (~recover_from_fused) & lead_voiced & np.isfinite(lead_midi)
+
+    midi_out = np.full(n, np.nan, dtype=np.float32)
+    voiced_out = np.zeros(n, dtype=bool)
+    conf_out = np.maximum(lead_conf, fused_conf).astype(np.float32)
+    db_out = np.maximum(lead_db, fused_db).astype(np.float32)
+    per_out = np.zeros(n, dtype=np.float32)
+
+    lead_take = prefer_lead | keep_soft_lead
+    if np.any(lead_take):
+        midi_out[lead_take] = lead_midi[lead_take]
+        voiced_out[lead_take] = True
+        conf_out[lead_take] = lead_conf[lead_take]
+        db_out[lead_take] = lead_db[lead_take]
+        per_out[lead_take] = lead_per[lead_take]
+
+    if np.any(recover_from_fused):
+        midi_out[recover_from_fused] = fused_midi[recover_from_fused]
+        voiced_out[recover_from_fused] = True
+        conf_out[recover_from_fused] = fused_conf[recover_from_fused]
+        db_out[recover_from_fused] = fused_db[recover_from_fused]
+        per_out[recover_from_fused] = fused_per[recover_from_fused]
+
+    return {
+        "midi": midi_out,
+        "voiced": voiced_out,
+        "conf": conf_out,
+        "db": db_out,
+        "periodicity": per_out,
+        "recovered_mask": recover_from_fused,
+        "recovered_frames": int(np.sum(recover_from_fused)),
+    }
 
 
 def _contiguous_runs(mask: np.ndarray) -> list[tuple[int, int]]:
@@ -1088,6 +1527,10 @@ def resample_pitch_track(
     conf: np.ndarray,
     loudness_db: np.ndarray,
     hop_ms: int = GUIDE_HOP_MS,
+    *,
+    target_t_ms: Optional[np.ndarray] = None,
+    periodicity: Optional[np.ndarray] = None,
+    dominance: Optional[np.ndarray] = None,
 ) -> dict[str, np.ndarray]:
     """Resample an arbitrary-hop F0 track onto a uniform hop_ms grid via nearest neighbor."""
     times = np.asarray(times_s, dtype=np.float64)
@@ -1095,8 +1538,25 @@ def resample_pitch_track(
     vmask = np.asarray(voiced, dtype=bool)
     carr = np.asarray(conf, dtype=np.float32)
     darr = np.asarray(loudness_db, dtype=np.float32)
+    per_arr = np.asarray(periodicity, dtype=np.float32) if periodicity is not None else None
+    dom_arr = np.asarray(dominance, dtype=np.float32) if dominance is not None else None
 
     if times.size == 0 or hz.size == 0:
+        if target_t_ms is not None:
+            t_empty = np.asarray(target_t_ms, dtype=np.int64)
+            n_empty = int(t_empty.size)
+            res: dict[str, np.ndarray] = {
+                "t_ms": t_empty,
+                "midi": np.full(n_empty, np.nan, dtype=np.float32),
+                "voiced": np.zeros(n_empty, dtype=bool),
+                "conf": np.zeros(n_empty, dtype=np.float32),
+                "db": np.full(n_empty, -120.0, dtype=np.float32),
+            }
+            if per_arr is not None:
+                res["periodicity"] = np.zeros(n_empty, dtype=np.float32)
+            if dom_arr is not None:
+                res["dominance"] = np.ones(n_empty, dtype=np.float32)
+            return res
         return {
             "t_ms": np.zeros(0, dtype=np.int64),
             "midi": np.zeros(0, dtype=np.float32),
@@ -1105,10 +1565,14 @@ def resample_pitch_track(
             "db": np.zeros(0, dtype=np.float32),
         }
 
-    step_ms = max(1, int(hop_ms))
-    duration_ms = max(0.0, float(times[-1]) * 1000.0)
-    n_grid = int(math.floor(duration_ms / step_ms)) + 1
-    t_ms = np.arange(n_grid, dtype=np.int64) * step_ms
+    if target_t_ms is not None:
+        t_ms = np.asarray(target_t_ms, dtype=np.int64)
+        n_grid = int(t_ms.size)
+    else:
+        step_ms = max(1, int(hop_ms))
+        duration_ms = max(0.0, float(times[-1]) * 1000.0)
+        n_grid = int(math.floor(duration_ms / step_ms)) + 1
+        t_ms = np.arange(n_grid, dtype=np.int64) * step_ms
     t_grid_s = t_ms.astype(np.float64) / 1000.0
 
     idx_hi = np.searchsorted(times, t_grid_s, side="left")
@@ -1125,13 +1589,18 @@ def resample_pitch_track(
     if np.any(v_out):
         midi_out[v_out] = np.asarray(hz_to_midi(hz_out[v_out]), dtype=np.float32)
 
-    return {
+    result: dict[str, np.ndarray] = {
         "t_ms": t_ms,
         "midi": midi_out,
         "voiced": v_out,
         "conf": conf_out,
         "db": db_out,
     }
+    if per_arr is not None:
+        result["periodicity"] = np.nan_to_num(per_arr[nearest], nan=0.0).astype(np.float32)
+    if dom_arr is not None:
+        result["dominance"] = np.nan_to_num(dom_arr[nearest], nan=1.0).astype(np.float32)
+    return result
 
 
 def scrub_harmony_jumps(
@@ -1444,6 +1913,8 @@ def segment_guide_notes(
     *,
     soft_mask: Optional[np.ndarray] = None,
     spoken_mask: Optional[np.ndarray] = None,
+    periodicity: Optional[np.ndarray] = None,
+    lead_dominance: Optional[np.ndarray] = None,
     hop_ms: int = GUIDE_HOP_MS,
     min_note_ms: int = 80,
     split_semitones: float = 0.75,
@@ -1456,6 +1927,8 @@ def segment_guide_notes(
     d = np.asarray(db, dtype=np.float32)
     soft = np.asarray(soft_mask, dtype=bool) if soft_mask is not None else np.zeros(t.size, dtype=bool)
     spoken = np.asarray(spoken_mask, dtype=bool) if spoken_mask is not None else np.zeros(t.size, dtype=bool)
+    per_arr = np.asarray(periodicity, dtype=np.float32) if periodicity is not None else None
+    dom_arr = np.asarray(lead_dominance, dtype=np.float32) if lead_dominance is not None else None
 
     active = v & (~spoken) & np.isfinite(m)
     if t.size == 0 or not np.any(active):
@@ -1523,8 +1996,19 @@ def segment_guide_notes(
         is_glide, center = detect_glide(n_midi, hop_ms=step_ms)
         vib = detect_vibrato(n_midi, hop_ms=step_ms)
         soft_frac = float(np.mean(n_soft)) if n_soft.size else 0.0
-        mean_conf = float(np.mean(n_conf)) if n_conf.size else 0.0
-        confidence = max(0.0, min(1.0, mean_conf * (1.0 - 0.5 * soft_frac)))
+        voicing_clarity = float(np.clip(np.mean(n_conf), 0.0, 1.0)) if n_conf.size else 0.0
+        harm_periodicity = (
+            float(np.clip(np.mean(per_arr[idxs]), 0.0, 1.0))
+            if per_arr is not None and idxs.size
+            else voicing_clarity
+        )
+        dom = (
+            float(np.clip(np.mean(dom_arr[idxs]), 0.0, 1.0))
+            if dom_arr is not None and idxs.size
+            else 1.0
+        )
+        base_conf = 0.45 * voicing_clarity + 0.35 * harm_periodicity + 0.20 * dom
+        confidence = max(0.0, min(1.0, base_conf * (1.0 - 0.35 * soft_frac)))
         energy_db = float(np.mean(n_db)) - peak_db
 
         notes.append({

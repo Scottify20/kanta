@@ -20,11 +20,19 @@ from app.services.analysis.vocal_pitch import (
     GUIDE_HOP_MS,
     PITCH_SR,
     _contiguous_runs,
-    center_focus_vocal,
+    arbitrate_dual_stem_tracks,
+    audit_lead_vocal_yield,
+    compute_lead_dominance,
+    compute_stereo_center_dominance,
     detect_spoken_frames,
+    estimate_harmonic_periodicity,
+    frame_loudness_db,
+    fuse_stereo_stems,
     gate_frames_by_lyric_spans,
     hz_to_midi,
     load_stereo_channels,
+    phase_safe_stereo_to_mono,
+    prepare_combined_vocal_mono,
     resample_pitch_track,
     run_pitch_tracker,
     scrub_harmony_jumps,
@@ -42,7 +50,7 @@ from app.services.separation.runtime import batch_gpu_use, is_separation_active
 logger = logging.getLogger(__name__)
 
 PITCH_GUIDE_SCHEMA = "kanta.pitch_guide"
-PITCH_GUIDE_VERSION = 1
+PITCH_GUIDE_VERSION = 2
 PITCH_GUIDE_FILE = "pitch_guide.json.gz"
 CONTOUR_ENCODING = "zigzag-varint-b64"
 CONTOUR_PITCH_UNIT = 0.1
@@ -325,9 +333,10 @@ def compute_inputs_fingerprint(song_dir: Path) -> str:
     hasher.update(f"mel:{_stat_token(mel_dir / 'melody.json')}\n".encode("utf-8"))
     hasher.update(f"mel_midi:{_stat_token(mel_dir / 'melody_midi.json')}\n".encode("utf-8"))
 
-    primary, full, _ = _find_vocal_stems_lazy(song_dir)
+    primary, full, backing = _find_vocal_stems_lazy(song_dir)
     hasher.update(f"stem_primary:{_stat_token(primary)}\n".encode("utf-8"))
     hasher.update(f"stem_full:{_stat_token(full)}\n".encode("utf-8"))
+    hasher.update(f"stem_backing:{_stat_token(backing)}\n".encode("utf-8"))
 
     lyrics_dir = song_dir / "lyrics"
     if lyrics_dir.is_dir():
@@ -400,30 +409,156 @@ def _write_pitch_guide_atomic(song_dir: Path, payload: dict[str, Any]) -> Path:
 # Audio F0 tracking seam & waterfall builder
 # ---------------------------------------------------------------------------
 
+def _resample_scalar_track(
+    times_s: np.ndarray,
+    values: np.ndarray,
+    target_t_ms: np.ndarray,
+    default: float = -120.0,
+) -> np.ndarray:
+    """Nearest-neighbor resample a scalar time series onto target_t_ms."""
+    times = np.asarray(times_s, dtype=np.float64)
+    vals = np.asarray(values, dtype=np.float32)
+    t_ms = np.asarray(target_t_ms, dtype=np.int64)
+    if times.size == 0 or vals.size == 0 or t_ms.size == 0:
+        return np.full(t_ms.size, default, dtype=np.float32)
+    t_grid_s = t_ms.astype(np.float64) / 1000.0
+    idx_hi = np.clip(np.searchsorted(times, t_grid_s, side="left"), 0, times.size - 1)
+    idx_lo = np.clip(idx_hi - 1, 0, times.size - 1)
+    use_lo = np.abs(t_grid_s - times[idx_lo]) <= np.abs(times[idx_hi] - t_grid_s)
+    nearest = np.where(use_lo, idx_lo, idx_hi)
+    return np.nan_to_num(vals[nearest], nan=default).astype(np.float32)
+
+
 def _track_vocal_f0(
     stem_path: Path,
     *,
     combined: bool,
     check: Callable[[], None],
 ) -> dict[str, np.ndarray]:
-    """Decode vocal stem, optionally center-focus combined vocals, and run SwiftF0/pYIN."""
-    mid, side, _, _ = load_stereo_channels(stem_path, PITCH_SR)
-    audio = center_focus_vocal(mid, side, PITCH_SR) if combined else mid
+    """Decode vocal stem, apply phase-safe conversion / center-focus, and run SwiftF0/pYIN."""
+    mid, side, left, right = load_stereo_channels(stem_path, PITCH_SR)
+    audio = (
+        prepare_combined_vocal_mono(left, right, PITCH_SR)
+        if combined
+        else phase_safe_stereo_to_mono(left, right, PITCH_SR)
+    )
     check()
     pitches_arr, voiced_mask, times, loudness_db, raw_swift, _ = run_pitch_tracker(audio, PITCH_SR)
     check()
+    times_f64 = np.asarray(times, dtype=np.float64)
+    hz_f32 = np.asarray(pitches_arr, dtype=np.float32)
+    voiced_b = np.asarray(voiced_mask, dtype=bool)
+    rms_db = frame_loudness_db(audio, times_f64, PITCH_SR)
+    periodicity = estimate_harmonic_periodicity(audio, PITCH_SR, times_f64, hz_f32, voiced_b)
     raw_conf = getattr(raw_swift, "confidence", None) if raw_swift is not None else None
     conf = (
         np.asarray(raw_conf, dtype=np.float32)
         if raw_conf is not None
-        else np.asarray(voiced_mask, dtype=np.float32)
+        else np.where(voiced_b, periodicity, 0.0).astype(np.float32)
+    )
+    dominance = (
+        compute_stereo_center_dominance(mid, side, times_f64, PITCH_SR)
+        if combined
+        else np.ones(times_f64.size, dtype=np.float32)
     )
     return {
-        "times_s": np.asarray(times, dtype=np.float64),
-        "hz": np.asarray(pitches_arr, dtype=np.float32),
+        "times_s": times_f64,
+        "hz": hz_f32,
         "conf": conf,
-        "db": np.asarray(loudness_db, dtype=np.float32),
-        "voiced": np.asarray(voiced_mask, dtype=bool),
+        "db": rms_db,
+        "voiced": voiced_b,
+        "periodicity": periodicity,
+        "dominance": dominance,
+    }
+
+
+def _track_dual_vocal_f0(
+    lead_path: Path,
+    backing_path: Path,
+    *,
+    check: Callable[[], None],
+) -> dict[str, Any]:
+    """Decode (Lead Vocals) and (Backing Vocals), fuse phase-safely, and track both Lead and Fused."""
+    _, _, lead_l, lead_r = load_stereo_channels(lead_path, PITCH_SR)
+    check()
+    _, _, back_l, back_r = load_stereo_channels(backing_path, PITCH_SR)
+    check()
+
+    fused_l, fused_r = fuse_stereo_stems(lead_l, lead_r, back_l, back_r)
+    lead_mono = phase_safe_stereo_to_mono(lead_l, lead_r, PITCH_SR)
+    backing_mono = phase_safe_stereo_to_mono(back_l, back_r, PITCH_SR)
+    fused_mono = phase_safe_stereo_to_mono(fused_l, fused_r, PITCH_SR)
+    check()
+
+    fused_hz, fused_voiced, fused_times, fused_tracker_db, fused_raw_swift, _ = run_pitch_tracker(
+        fused_mono, PITCH_SR
+    )
+    check()
+    fused_voiced_b = np.asarray(fused_voiced, dtype=bool)
+    fused_tracker_db_arr = np.asarray(fused_tracker_db, dtype=np.float32)
+    fused_peak_db = (
+        float(np.percentile(fused_tracker_db_arr[fused_voiced_b], 95))
+        if np.any(fused_voiced_b)
+        else None
+    )
+
+    lead_hz, lead_voiced, lead_times, _, lead_raw_swift, _ = run_pitch_tracker(
+        lead_mono,
+        PITCH_SR,
+        reference_peak_db=fused_peak_db,
+    )
+    check()
+
+    lead_times_f64 = np.asarray(lead_times, dtype=np.float64)
+    lead_hz_f32 = np.asarray(lead_hz, dtype=np.float32)
+    lead_voiced_b = np.asarray(lead_voiced, dtype=bool)
+
+    fused_times_f64 = np.asarray(fused_times, dtype=np.float64)
+    fused_hz_f32 = np.asarray(fused_hz, dtype=np.float32)
+
+    lead_rms_db = frame_loudness_db(lead_mono, lead_times_f64, PITCH_SR)
+    fused_rms_db = frame_loudness_db(fused_mono, fused_times_f64, PITCH_SR)
+    backing_rms_db = frame_loudness_db(backing_mono, fused_times_f64, PITCH_SR)
+
+    lead_periodicity = estimate_harmonic_periodicity(
+        lead_mono, PITCH_SR, lead_times_f64, lead_hz_f32, lead_voiced_b
+    )
+    fused_periodicity = estimate_harmonic_periodicity(
+        fused_mono, PITCH_SR, fused_times_f64, fused_hz_f32, fused_voiced_b
+    )
+
+    lead_raw_conf = getattr(lead_raw_swift, "confidence", None) if lead_raw_swift is not None else None
+    lead_conf = (
+        np.asarray(lead_raw_conf, dtype=np.float32)
+        if lead_raw_conf is not None
+        else np.where(lead_voiced_b, lead_periodicity, 0.0).astype(np.float32)
+    )
+    fused_raw_conf = getattr(fused_raw_swift, "confidence", None) if fused_raw_swift is not None else None
+    fused_conf = (
+        np.asarray(fused_raw_conf, dtype=np.float32)
+        if fused_raw_conf is not None
+        else np.where(fused_voiced_b, fused_periodicity, 0.0).astype(np.float32)
+    )
+
+    return {
+        "lead": {
+            "times_s": lead_times_f64,
+            "hz": lead_hz_f32,
+            "conf": lead_conf,
+            "db": lead_rms_db,
+            "voiced": lead_voiced_b,
+            "periodicity": lead_periodicity,
+        },
+        "fused": {
+            "times_s": fused_times_f64,
+            "hz": fused_hz_f32,
+            "conf": fused_conf,
+            "db": fused_rms_db,
+            "voiced": fused_voiced_b,
+            "periodicity": fused_periodicity,
+        },
+        "backing_times_s": fused_times_f64,
+        "backing_db": backing_rms_db,
     }
 
 
@@ -460,6 +595,8 @@ def _build_payload(
     alignment_confidence: Optional[float],
     notes: list[dict[str, Any]],
     contour: Optional[dict[str, Any]],
+    lead_yield_fallback: bool = False,
+    dual_stem_recovered_frames: int = 0,
 ) -> dict[str, Any]:
     return {
         "schema": PITCH_GUIDE_SCHEMA,
@@ -486,6 +623,8 @@ def _build_payload(
                 if alignment_confidence is not None
                 else None
             ),
+            "lead_yield_fallback": bool(lead_yield_fallback),
+            "dual_stem_recovered_frames": int(dual_stem_recovered_frames),
         },
         "notes": notes,
         "contour": contour,
@@ -585,69 +724,171 @@ def _extract_pitch_guide(
 
     key_tonic, key_mode, scale_pcs = parse_key(sc_key, sc_mode)
 
+    lyric_lines = load_song_lyric_lines(song_dir)
+    lyric_spans = [
+        (int(line["start_ms"]), int(line["end_ms"]))
+        for line in lyric_lines
+        if isinstance(line, dict)
+        and isinstance(line.get("start_ms"), (int, float))
+        and isinstance(line.get("end_ms"), (int, float))
+    ]
+
     # Tier 2 / Tier 3: Vocal stem F0 extraction.
-    primary, full, _ = _find_vocal_stems_lazy(song_dir)
-    if primary is not None and "(lead vocals)" in primary.stem.casefold():
-        stem_path = primary
-        tier = 2
-        source = "lead_vocals_f0"
-        combined = False
-    elif full is not None:
-        stem_path = full
-        tier = 3
-        source = "combined_vocals_f0"
-        combined = True
-    elif primary is not None:
-        stem_path = primary
-        tier = 3
-        source = "combined_vocals_f0"
-        combined = True
-    else:
-        return _build_key_only_payload(fingerprint, key_tonic, key_mode, scale_pcs, sc_dur_ms)
+    primary, full, backing = _find_vocal_stems_lazy(song_dir)
 
     def _check_preempt() -> None:
         if preemptible and is_separation_active():
             raise PitchGuideDeferred("Stem separation active; deferring pitch guide extraction.")
 
-    _check_preempt()
-    with batch_gpu_use():
-        track = _track_vocal_f0(stem_path, combined=combined, check=_check_preempt)
-    _check_preempt()
+    is_three_stem = (
+        primary is not None
+        and "(lead vocals)" in primary.stem.casefold()
+        and backing is not None
+    )
 
-    grid = resample_pitch_track(
-        track["times_s"],
-        track["hz"],
-        track["voiced"],
-        track["conf"],
-        track["db"],
+    lead_yield_fallback = False
+    dual_stem_recovered_frames = 0
+    periodicity_arr: Optional[np.ndarray] = None
+    dominance_arr: Optional[np.ndarray] = None
+
+    if is_three_stem and primary is not None and backing is not None:
+        _check_preempt()
+        with batch_gpu_use():
+            dual = _track_dual_vocal_f0(primary, backing, check=_check_preempt)
+        _check_preempt()
+
+        lead_track = dual["lead"]
+        fused_track = dual["fused"]
+        lead_end_ms = float(lead_track["times_s"][-1]) * 1000.0 if lead_track["times_s"].size else 0.0
+        fused_end_ms = float(fused_track["times_s"][-1]) * 1000.0 if fused_track["times_s"].size else 0.0
+        max_end_ms = max(lead_end_ms, fused_end_ms)
+        if max_end_ms > 0.0 or lead_track["times_s"].size or fused_track["times_s"].size:
+            n_grid = int(math.floor(max(0.0, max_end_ms) / GUIDE_HOP_MS)) + 1
+            common_t_ms = np.arange(n_grid, dtype=np.int64) * GUIDE_HOP_MS
+        else:
+            common_t_ms = np.zeros(0, dtype=np.int64)
+
+        lead_grid = resample_pitch_track(
+            lead_track["times_s"],
+            lead_track["hz"],
+            lead_track["voiced"],
+            lead_track["conf"],
+            lead_track["db"],
+            hop_ms=GUIDE_HOP_MS,
+            target_t_ms=common_t_ms,
+            periodicity=lead_track["periodicity"],
+        )
+        fused_grid = resample_pitch_track(
+            fused_track["times_s"],
+            fused_track["hz"],
+            fused_track["voiced"],
+            fused_track["conf"],
+            fused_track["db"],
+            hop_ms=GUIDE_HOP_MS,
+            target_t_ms=common_t_ms,
+            periodicity=fused_track["periodicity"],
+        )
+        backing_db_grid = _resample_scalar_track(
+            dual["backing_times_s"],
+            dual["backing_db"],
+            common_t_ms,
+            default=-120.0,
+        )
+
+        audit = audit_lead_vocal_yield(
+            common_t_ms,
+            lead_grid["voiced"],
+            fused_grid["voiced"],
+            lead_grid["db"],
+            backing_db_grid,
+            fused_grid["db"],
+            lyric_spans_ms=lyric_spans,
+        )
+        dominance_arr = compute_lead_dominance(lead_grid["db"], backing_db_grid)
+        t_ms = common_t_ms
+
+        if not audit["reliable"]:
+            tier = 3
+            source = "combined_vocals_f0"
+            lead_yield_fallback = True
+            dual_stem_recovered_frames = 0
+            midi_arr = fused_grid["midi"]
+            voiced_arr = fused_grid["voiced"]
+            conf_arr = fused_grid["conf"]
+            db_arr = fused_grid["db"]
+            periodicity_arr = fused_grid.get("periodicity")
+        else:
+            tier = 2
+            source = "lead_vocals_f0"
+            lead_yield_fallback = False
+            arb = arbitrate_dual_stem_tracks(
+                common_t_ms,
+                lead_grid,
+                fused_grid,
+                lyric_spans_ms=lyric_spans,
+                hop_ms=GUIDE_HOP_MS,
+            )
+            midi_arr = arb["midi"]
+            voiced_arr = arb["voiced"]
+            conf_arr = arb["conf"]
+            db_arr = arb["db"]
+            periodicity_arr = arb["periodicity"]
+            dual_stem_recovered_frames = int(arb["recovered_frames"])
+    else:
+        if primary is not None and "(lead vocals)" in primary.stem.casefold():
+            stem_path = primary
+            tier = 2
+            source = "lead_vocals_f0"
+            combined = False
+        elif full is not None:
+            stem_path = full
+            tier = 3
+            source = "combined_vocals_f0"
+            combined = True
+        elif primary is not None:
+            stem_path = primary
+            tier = 3
+            source = "combined_vocals_f0"
+            combined = True
+        else:
+            return _build_key_only_payload(fingerprint, key_tonic, key_mode, scale_pcs, sc_dur_ms)
+
+        _check_preempt()
+        with batch_gpu_use():
+            track = _track_vocal_f0(stem_path, combined=combined, check=_check_preempt)
+        _check_preempt()
+
+        grid = resample_pitch_track(
+            track["times_s"],
+            track["hz"],
+            track["voiced"],
+            track["conf"],
+            track["db"],
+            hop_ms=GUIDE_HOP_MS,
+            periodicity=track.get("periodicity"),
+            dominance=track.get("dominance"),
+        )
+        t_ms = grid["t_ms"]
+        midi_arr = grid["midi"]
+        voiced_arr = grid["voiced"]
+        conf_arr = grid["conf"]
+        db_arr = grid["db"]
+        periodicity_arr = grid.get("periodicity")
+        dominance_arr = grid.get("dominance")
+
+    # Universal continuity & octave-jump scrubbing for all vocal-stem extractions.
+    soft_mask = np.zeros(t_ms.size, dtype=bool)
+    midi_arr, new_voiced, scrub_soft = scrub_harmony_jumps(
+        midi_arr,
+        voiced_arr,
         hop_ms=GUIDE_HOP_MS,
     )
-    t_ms = grid["t_ms"]
-    midi_arr = grid["midi"]
-    voiced_arr = grid["voiced"]
-    conf_arr = grid["conf"]
-    db_arr = grid["db"]
-
-    harmony_scrubbed_frames = 0
-    soft_mask = np.zeros(t_ms.size, dtype=bool)
-    if combined:
-        midi_arr, new_voiced, scrub_soft = scrub_harmony_jumps(
-            midi_arr,
-            voiced_arr,
-            hop_ms=GUIDE_HOP_MS,
-        )
-        dropped_edge = int(np.sum(voiced_arr & (~new_voiced)))
-        harmony_scrubbed_frames = int(np.sum(scrub_soft)) + dropped_edge
-        voiced_arr = new_voiced
-        soft_mask |= scrub_soft
+    dropped_edge = int(np.sum(voiced_arr & (~new_voiced)))
+    harmony_scrubbed_frames = int(np.sum(scrub_soft)) + dropped_edge
+    voiced_arr = new_voiced
+    soft_mask |= scrub_soft
     soft_mask |= voiced_arr & (conf_arr < SOFT_CONF_THRESHOLD)
 
-    lyric_lines = load_song_lyric_lines(song_dir)
-    lyric_spans = [
-        (int(line["start_ms"]), int(line["end_ms"]))
-        for line in lyric_lines
-        if isinstance(line, dict) and isinstance(line.get("start_ms"), (int, float)) and isinstance(line.get("end_ms"), (int, float))
-    ]
     voiced_arr, lyrics_gated = gate_frames_by_lyric_spans(t_ms, voiced_arr, lyric_spans)
 
     spoken_mask = detect_spoken_frames(
@@ -667,6 +908,8 @@ def _extract_pitch_guide(
         db_arr,
         soft_mask=soft_mask,
         spoken_mask=spoken_mask,
+        periodicity=periodicity_arr,
+        lead_dominance=dominance_arr,
         hop_ms=GUIDE_HOP_MS,
     )
 
@@ -742,6 +985,8 @@ def _extract_pitch_guide(
         alignment_confidence=None,
         notes=all_notes,
         contour=contour,
+        lead_yield_fallback=lead_yield_fallback,
+        dual_stem_recovered_frames=dual_stem_recovered_frames,
     )
 
 

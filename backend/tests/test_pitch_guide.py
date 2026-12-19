@@ -16,11 +16,15 @@ from app.services.analysis import pitch_guide
 from app.services.analysis.batch import analysis as batch_analysis
 from app.services.analysis.vocal_pitch import (
     GUIDE_HOP_MS,
+    LOUDNESS_GATE_DB_BELOW_PEAK,
+    PITCH_SR,
     detect_glide,
     detect_spoken_frames,
     detect_vibrato,
+    estimate_harmonic_periodicity,
     gate_frames_by_lyric_spans,
     midi_to_hz,
+    phase_safe_stereo_to_mono,
     scrub_harmony_jumps,
     segment_guide_notes,
 )
@@ -66,6 +70,75 @@ def _make_synthetic_track(
         "db": d.astype(np.float32),
         "voiced": voiced.astype(bool),
     }
+
+
+def _synth_harmonic_vocal(freq_hz: float, duration_s: float, sr: int = PITCH_SR, amp: float = 0.6) -> np.ndarray:
+    t = np.arange(int(round(duration_s * sr)), dtype=np.float64) / sr
+    sig = (
+        1.0 * np.sin(2.0 * math.pi * freq_hz * t)
+        + 0.35 * np.sin(4.0 * math.pi * freq_hz * t)
+        + 0.15 * np.sin(6.0 * math.pi * freq_hz * t)
+    )
+    peak = float(np.max(np.abs(sig))) or 1.0
+    return (sig / peak * amp).astype(np.float32)
+
+
+def _signal_inspecting_tracker(
+    audio: np.ndarray,
+    sr: int,
+    *,
+    reference_peak_db: float | None = None,
+):
+    """Deterministic FFT/energy pitch tracker that genuinely reads the mono input audio."""
+    a = np.asarray(audio, dtype=np.float32)
+    hop = max(1, int(round(sr * 0.020)))
+    win = hop
+    n_fft = 2048
+    n_frames = max(0, a.size // hop)
+    if n_frames == 0:
+        empty_f = np.zeros(0, dtype=np.float32)
+        return empty_f, np.zeros(0, dtype=bool), empty_f, empty_f, None, None
+
+    hann = np.hanning(win).astype(np.float64)
+    freqs = np.fft.rfftfreq(n_fft, d=1.0 / sr)
+    band = (freqs >= 55.0) & (freqs <= 1100.0)
+    band_freqs = freqs[band]
+
+    times = (np.arange(n_frames, dtype=np.float32) * hop) / float(sr)
+    pitches = np.zeros(n_frames, dtype=np.float32)
+    loudness_db = np.full(n_frames, -120.0, dtype=np.float32)
+    conf = np.full(n_frames, 0.1, dtype=np.float32)
+    base_voiced = np.zeros(n_frames, dtype=bool)
+
+    for i in range(n_frames):
+        seg = a[i * hop : i * hop + win].astype(np.float64)
+        rms = math.sqrt(float(np.mean(seg * seg)))
+        db = 20.0 * math.log10(max(rms, 1e-6))
+        loudness_db[i] = db
+        if db < -55.0:
+            continue
+        spec = np.abs(np.fft.rfft(seg * hann, n=n_fft))
+        mag_band = spec[band]
+        peak_idx = int(np.argmax(mag_band))
+        peak_val = float(mag_band[peak_idx])
+        mean_val = float(np.mean(mag_band)) + 1e-12
+        if peak_val / mean_val >= 4.0:
+            pitches[i] = float(band_freqs[peak_idx])
+            conf[i] = 0.95
+            base_voiced[i] = True
+
+    if np.any(base_voiced):
+        peak_db = (
+            float(reference_peak_db)
+            if reference_peak_db is not None
+            else float(np.percentile(loudness_db[base_voiced], 95))
+        )
+        voiced_mask = base_voiced & (loudness_db >= (peak_db - LOUDNESS_GATE_DB_BELOW_PEAK))
+    else:
+        voiced_mask = base_voiced
+
+    raw_swift = SimpleNamespace(confidence=conf)
+    return pitches, voiced_mask, times, loudness_db, raw_swift, None
 
 
 def _write_midi_notes_json(path: Path, notes: list[dict], *, source: str = "midi_karaoke_aligned", engine: str = "midi_karaoke", musical_key: str | None = "C") -> None:
@@ -197,6 +270,45 @@ class PitchGuideDSPTests(unittest.TestCase):
         unchanged, applied_empty = gate_frames_by_lyric_spans(tg, vg, [])
         self.assertFalse(applied_empty)
         self.assertTrue(np.array_equal(unchanged, vg))
+
+    def test_phase_safe_stereo_to_mono_antiphase_and_haas(self):
+        sr = PITCH_SR
+        sig = _synth_harmonic_vocal(220.0, 1.0, sr=sr, amp=0.6)
+        sig_rms = float(np.sqrt(np.mean(np.square(sig, dtype=np.float64))))
+
+        # Anti-phase stereo (R = -L): naive mid cancels to ~0, phase-safe preserves full RMS & periodicity.
+        naive_anti = 0.5 * (sig + (-sig))
+        self.assertLess(float(np.sqrt(np.mean(np.square(naive_anti, dtype=np.float64)))), 1e-5)
+        safe_anti = phase_safe_stereo_to_mono(sig, -sig, sr)
+        safe_anti_rms = float(np.sqrt(np.mean(np.square(safe_anti, dtype=np.float64))))
+        self.assertGreaterEqual(safe_anti_rms, 0.95 * sig_rms)
+        times_s = np.linspace(0.1, 0.9, 20, dtype=np.float64)
+        per = estimate_harmonic_periodicity(
+            safe_anti,
+            sr,
+            times_s,
+            np.full(times_s.size, 220.0, dtype=np.float32),
+            np.ones(times_s.size, dtype=bool),
+        )
+        self.assertGreaterEqual(float(np.median(per)), 0.90)
+
+        # Haas delay (~11.36 ms ≈ 2.5 cycles at 220 Hz -> severe mid cancellation of fundamental).
+        delay_samples = int(round(sr * 0.01136))
+        right_haas = np.concatenate([np.zeros(delay_samples, dtype=np.float32), sig[:-delay_samples]])
+        naive_haas = 0.5 * (sig + right_haas)
+        naive_haas_rms = float(np.sqrt(np.mean(np.square(naive_haas, dtype=np.float64))))
+        self.assertLess(naive_haas_rms, 0.40 * sig_rms)
+        safe_haas = phase_safe_stereo_to_mono(sig, right_haas, sr)
+        safe_haas_rms = float(np.sqrt(np.mean(np.square(safe_haas, dtype=np.float64))))
+        self.assertGreaterEqual(safe_haas_rms, 0.95 * sig_rms)
+
+        # Centered mono (R = L) preserves full RMS.
+        safe_mono = phase_safe_stereo_to_mono(sig, sig, sr)
+        self.assertGreaterEqual(float(np.sqrt(np.mean(np.square(safe_mono, dtype=np.float64)))), 0.98 * sig_rms)
+
+        # Hard-panned right (L = 0, R = sig) preserves full RMS.
+        safe_right = phase_safe_stereo_to_mono(np.zeros_like(sig), sig, sr)
+        self.assertGreaterEqual(float(np.sqrt(np.mean(np.square(safe_right, dtype=np.float64)))), 0.95 * sig_rms)
 
     def test_contour_roundtrip(self):
         n = 50
@@ -395,6 +507,118 @@ class PitchGuideWaterfallAndPersistenceTests(unittest.TestCase):
             with self.assertRaises(pitch_guide.PitchGuideDeferred):
                 pitch_guide.build_and_save_pitch_guide(self.song, force=True)
 
+    def test_360_style_antiphase_backing_triggers_lead_yield_fallback(self):
+        self._make_audio_stub()
+        stems = self.song / "stems"
+        stems.mkdir()
+        lead_path = stems / "Song (Lead Vocals).flac"
+        back_path = stems / "Song (Backing Vocals).flac"
+        lead_path.write_bytes(b"lead-bleed")
+        back_path.write_bytes(b"backing-antiphase")
+
+        lyrics_dir = self.song / "lyrics"
+        lyrics_dir.mkdir()
+        (lyrics_dir / "Song.lrc").write_text(
+            "[00:00.00]Line one\n[00:01.00]Line two\n[00:02.00]Line three\n",
+            encoding="utf-8",
+        )
+
+        # MIDI 64 (329.63 Hz) strong anti-phase stereo in Backing, near-silent bleed in Lead.
+        sig = _synth_harmonic_vocal(midi_to_hz(64), 3.0, sr=PITCH_SR, amp=0.6)
+        lead_l = 0.01 * sig
+        lead_r = 0.01 * sig
+        back_l = sig
+        back_r = -sig
+
+        def _fake_load(path: Path, _sr: int):
+            if "(lead vocals)" in path.stem.casefold():
+                return 0.5 * (lead_l + lead_r), 0.5 * (lead_l - lead_r), lead_l, lead_r
+            return 0.5 * (back_l + back_r), 0.5 * (back_l - back_r), back_l, back_r
+
+        with (
+            patch.object(pitch_guide, "load_stereo_channels", side_effect=_fake_load),
+            patch.object(pitch_guide, "run_pitch_tracker", side_effect=_signal_inspecting_tracker),
+        ):
+            payload = pitch_guide.build_and_save_pitch_guide(self.song, force=True)
+
+        self.assertEqual(payload["version"], 2)
+        self.assertEqual(payload["tier"], 3)
+        self.assertEqual(payload["source"], "combined_vocals_f0")
+        self.assertTrue(payload["flags"]["lead_yield_fallback"])
+        self.assertTrue(payload["notes"])
+        self.assertTrue(any(n["midi_note"] == 64 for n in payload["notes"]))
+        for n in payload["notes"]:
+            self.assertGreaterEqual(n["confidence"], 0.55)
+            self.assertLessEqual(n["confidence"], 0.92)
+            self.assertFalse(n["harmony"])
+
+    def test_dual_stem_arbitration_recovers_wide_chorus_dropouts_and_scrubs_tier2(self):
+        self._make_audio_stub()
+        stems = self.song / "stems"
+        stems.mkdir()
+        (stems / "Song (Lead Vocals).flac").write_bytes(b"lead-stem")
+        (stems / "Song (Backing Vocals).flac").write_bytes(b"backing-stem")
+
+        lyrics_dir = self.song / "lyrics"
+        lyrics_dir.mkdir()
+        (lyrics_dir / "Song.lrc").write_text(
+            "[00:00.00]Verse one\n[00:02.00]Wide chorus\n[00:04.00]Verse two\n",
+            encoding="utf-8",
+        )
+
+        sr = PITCH_SR
+        total_samples = sr * 6
+        verse_sig = _synth_harmonic_vocal(midi_to_hz(60), 2.0, sr=sr, amp=0.6)
+        chorus_sig = _synth_harmonic_vocal(midi_to_hz(67), 2.0, sr=sr, amp=0.6)
+        glitch_sig = _synth_harmonic_vocal(midi_to_hz(72), 0.08, sr=sr, amp=0.6)
+
+        lead_l = np.zeros(total_samples, dtype=np.float32)
+        lead_r = np.zeros(total_samples, dtype=np.float32)
+        back_l = np.zeros(total_samples, dtype=np.float32)
+        back_r = np.zeros(total_samples, dtype=np.float32)
+
+        # Verse 1 (0-2 s) centered in Lead with an 80 ms octave-up glitch at 1.00-1.08 s.
+        v1 = verse_sig.copy()
+        g0 = int(round(1.00 * sr))
+        v1[g0 : g0 + glitch_sig.size] = glitch_sig
+        lead_l[: 2 * sr] = v1
+        lead_r[: 2 * sr] = v1
+
+        # Chorus (2-4 s): Lead drops out completely; Backing has anti-phase wide vocal at MIDI 67.
+        back_l[2 * sr : 4 * sr] = chorus_sig
+        back_r[2 * sr : 4 * sr] = -chorus_sig
+
+        # Verse 2 (4-6 s) centered in Lead.
+        lead_l[4 * sr : 6 * sr] = verse_sig
+        lead_r[4 * sr : 6 * sr] = verse_sig
+
+        def _fake_load(path: Path, _sr: int):
+            if "(lead vocals)" in path.stem.casefold():
+                return 0.5 * (lead_l + lead_r), 0.5 * (lead_l - lead_r), lead_l, lead_r
+            return 0.5 * (back_l + back_r), 0.5 * (back_l - back_r), back_l, back_r
+
+        with (
+            patch.object(pitch_guide, "load_stereo_channels", side_effect=_fake_load),
+            patch.object(pitch_guide, "run_pitch_tracker", side_effect=_signal_inspecting_tracker),
+        ):
+            payload = pitch_guide.build_and_save_pitch_guide(self.song, force=True)
+
+        self.assertEqual(payload["version"], 2)
+        self.assertEqual(payload["tier"], 2)
+        self.assertEqual(payload["source"], "lead_vocals_f0")
+        self.assertFalse(payload["flags"]["lead_yield_fallback"])
+        self.assertGreater(payload["flags"]["dual_stem_recovered_frames"], 0)
+        self.assertGreater(payload["flags"]["harmony_scrubbed_frames"], 0)
+
+        verse_notes = [n for n in payload["notes"] if n["midi_note"] == 60 and not n["spoken"]]
+        chorus_notes = [n for n in payload["notes"] if n["midi_note"] == 67 and not n["spoken"]]
+        self.assertTrue(verse_notes)
+        self.assertTrue(chorus_notes)
+        self.assertGreater(
+            min(n["confidence"] for n in verse_notes),
+            max(n["confidence"] for n in chorus_notes),
+        )
+
 
 class PitchGuideAPITests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
@@ -442,6 +666,54 @@ class PitchGuideAPITests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(deferred.status_code, 202)
             body = json.loads(bytes(deferred.body).decode("utf-8"))
             self.assertEqual(body["status"], "deferred")
+
+    async def test_stale_sidecar_version_triggers_lazy_regeneration(self):
+        async def _sync_exec(fn, *args):
+            return fn(*args)
+
+        mel_dir = self.song / "melody"
+        mel_dir.mkdir(parents=True, exist_ok=True)
+        stale_payload = {
+            "schema": pitch_guide.PITCH_GUIDE_SCHEMA,
+            "version": 1,
+            "tier": 4,
+            "source": "fallback_key_only",
+            "status": "ready",
+            "generated_at": 0.0,
+            "fingerprint": pitch_guide.compute_inputs_fingerprint(self.song),
+            "time_base": "original",
+            "pitch_base": "original",
+            "duration_ms": 0,
+            "key_tonic": "C",
+            "key_mode": "major",
+            "scale_pitch_classes": [0, 2, 4, 5, 7, 9, 11],
+            "tuning_cents": 0,
+            "flags": {
+                "lyrics_gated": False,
+                "octave_shift": 0,
+                "harmony_scrubbed_frames": 0,
+                "spoken_ms": 0,
+                "alignment_confidence": None,
+            },
+            "notes": [],
+            "contour": None,
+        }
+        with gzip.open(mel_dir / pitch_guide.PITCH_GUIDE_FILE, "wt", encoding="utf-8") as fh:
+            json.dump(stale_payload, fh)
+
+        self.assertIsNone(pitch_guide.load_current_pitch_guide(self.song))
+
+        with (
+            patch.object(song_analysis, "_locate", return_value=(self.song, self.root, 0)),
+            patch.object(song_analysis, "run_in_heavy_executor", side_effect=_sync_exec),
+        ):
+            regen = await song_analysis.get_song_pitch_guide("Artist", "Album", "Song", refresh=False)
+            self.assertFalse(regen["cached"])
+            self.assertEqual(regen["version"], 2)
+
+            cached_res = await song_analysis.get_song_pitch_guide("Artist", "Album", "Song", refresh=False)
+            self.assertTrue(cached_res["cached"])
+            self.assertEqual(cached_res["version"], 2)
 
 
 class PitchGuideUpgradeHookTests(unittest.TestCase):
