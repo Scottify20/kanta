@@ -42,6 +42,7 @@ from app.services.config.settings import (
     resolve_karaoke_split_model,
 )
 from app.services.media.tagging import AUDIO_SUFFIXES, audio_files, read_display_names, write_tags
+from app.services.analysis.pitch_guide import schedule_pitch_guide_refresh
 from app.services.analysis.vocal_analysis import (
     analyze_and_save_track_metadata,
     analyze_and_save_vocal_range,
@@ -317,7 +318,12 @@ def upgrade_song_karaoke_stems(
             except Exception as exc:
                 logger.warning("[BatchAnalysis] Post-upgrade vocal analysis skipped for %s: %s", song_dir.name, exc)
 
-            return lead_target, backing_target
+    try:
+        schedule_pitch_guide_refresh(song_dir)
+    except Exception as exc:
+        logger.warning("[BatchAnalysis] Could not schedule pitch guide refresh for %s: %s", song_dir.name, exc)
+
+    return lead_target, backing_target
 
 
 def analyze_replaygain(song_dir: Path) -> Dict[str, float]:

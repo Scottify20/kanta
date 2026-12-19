@@ -1049,3 +1049,516 @@ def extract_melody_notes(
         tagged.append([start_ms, end_ms, midi_exact, energy, part, role])
 
     return tagged
+
+
+# ---------------------------------------------------------------------------
+# Phase 1 Pitch Guide DSP Helpers (pure numpy, 50 Hz / 20 ms grid)
+# ---------------------------------------------------------------------------
+
+GUIDE_HOP_MS = 20
+HARMONY_JUMP_SEMITONES = 7.0
+HARMONY_MAX_SPAN_MS = 120.0
+OCTAVE_FOLD_COST = 4.0
+VIBRATO_MIN_HZ = 4.5
+VIBRATO_MAX_HZ = 7.5
+VIBRATO_MIN_CENTS = 25.0
+LYRIC_GATE_PRE_MS = 750
+LYRIC_GATE_POST_MS = 1000
+
+
+def _contiguous_runs(mask: np.ndarray) -> list[tuple[int, int]]:
+    """Return half-open (start, end) index pairs for contiguous True runs."""
+    arr = np.asarray(mask, dtype=bool)
+    if arr.size == 0 or not np.any(arr):
+        return []
+    padded = np.empty(arr.size + 2, dtype=np.int8)
+    padded[0] = 0
+    padded[1:-1] = arr.view(np.int8)
+    padded[-1] = 0
+    diffs = np.diff(padded)
+    starts = np.flatnonzero(diffs == 1)
+    ends = np.flatnonzero(diffs == -1)
+    return [(int(s), int(e)) for s, e in zip(starts, ends)]
+
+
+def resample_pitch_track(
+    times_s: np.ndarray,
+    pitches_hz: np.ndarray,
+    voiced: np.ndarray,
+    conf: np.ndarray,
+    loudness_db: np.ndarray,
+    hop_ms: int = GUIDE_HOP_MS,
+) -> dict[str, np.ndarray]:
+    """Resample an arbitrary-hop F0 track onto a uniform hop_ms grid via nearest neighbor."""
+    times = np.asarray(times_s, dtype=np.float64)
+    hz = np.asarray(pitches_hz, dtype=np.float32)
+    vmask = np.asarray(voiced, dtype=bool)
+    carr = np.asarray(conf, dtype=np.float32)
+    darr = np.asarray(loudness_db, dtype=np.float32)
+
+    if times.size == 0 or hz.size == 0:
+        return {
+            "t_ms": np.zeros(0, dtype=np.int64),
+            "midi": np.zeros(0, dtype=np.float32),
+            "voiced": np.zeros(0, dtype=bool),
+            "conf": np.zeros(0, dtype=np.float32),
+            "db": np.zeros(0, dtype=np.float32),
+        }
+
+    step_ms = max(1, int(hop_ms))
+    duration_ms = max(0.0, float(times[-1]) * 1000.0)
+    n_grid = int(math.floor(duration_ms / step_ms)) + 1
+    t_ms = np.arange(n_grid, dtype=np.int64) * step_ms
+    t_grid_s = t_ms.astype(np.float64) / 1000.0
+
+    idx_hi = np.searchsorted(times, t_grid_s, side="left")
+    idx_hi = np.clip(idx_hi, 0, times.size - 1)
+    idx_lo = np.clip(idx_hi - 1, 0, times.size - 1)
+    use_lo = np.abs(t_grid_s - times[idx_lo]) <= np.abs(times[idx_hi] - t_grid_s)
+    nearest = np.where(use_lo, idx_lo, idx_hi)
+
+    hz_out = hz[nearest]
+    v_out = vmask[nearest] & np.isfinite(hz_out) & (hz_out > 0.0)
+    conf_out = np.nan_to_num(carr[nearest], nan=0.0).astype(np.float32)
+    db_out = np.nan_to_num(darr[nearest], nan=-120.0).astype(np.float32)
+    midi_out = np.full(n_grid, np.nan, dtype=np.float32)
+    if np.any(v_out):
+        midi_out[v_out] = np.asarray(hz_to_midi(hz_out[v_out]), dtype=np.float32)
+
+    return {
+        "t_ms": t_ms,
+        "midi": midi_out,
+        "voiced": v_out,
+        "conf": conf_out,
+        "db": db_out,
+    }
+
+
+def scrub_harmony_jumps(
+    midi: np.ndarray,
+    voiced: np.ndarray,
+    hop_ms: int = GUIDE_HOP_MS,
+    jump_semitones: float = HARMONY_JUMP_SEMITONES,
+    max_span_ms: float = HARMONY_MAX_SPAN_MS,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """
+    Smooth short harmony/octave jumps inside contiguous voiced runs.
+
+    Pass A: 3-state Viterbi octave DP with offsets {0, -12, +12}.
+    Pass B: Interpolate short interior excursions (>jump_semitones, <max_span_ms)
+            and unvoice short edge excursions (<max_span_ms).
+
+    Returns (midi_out, voiced_out, soft_mask).
+    """
+    midi_out = np.asarray(midi, dtype=np.float32).copy()
+    voiced_out = np.asarray(voiced, dtype=bool).copy()
+    soft_mask = np.zeros(midi_out.size, dtype=bool)
+
+    if midi_out.size == 0 or not np.any(voiced_out):
+        return midi_out, voiced_out, soft_mask
+
+    step_ms = float(max(1, hop_ms))
+    # State 0 is ordered first so ties keep the unshifted pitch.
+    offsets = np.array([0.0, -12.0, 12.0], dtype=np.float64)
+    emis = np.array([0.0, OCTAVE_FOLD_COST, OCTAVE_FOLD_COST], dtype=np.float64)
+
+    for r0, r1 in _contiguous_runs(voiced_out):
+        run = midi_out[r0:r1].astype(np.float64)
+        length = run.size
+        if length < 2 or not np.all(np.isfinite(run)):
+            continue
+
+        # Pass A: Viterbi octave folding DP.
+        vals = run[:, None] + offsets[None, :]  # (L, 3)
+        dp = np.empty((length, 3), dtype=np.float64)
+        back = np.zeros((length, 3), dtype=np.int8)
+        dp[0] = emis
+        for i in range(1, length):
+            trans = np.abs(vals[i][None, :] - vals[i - 1][:, None])  # (prev, curr)
+            scores = dp[i - 1][:, None] + trans
+            best_prev = np.argmin(scores, axis=0)
+            back[i] = best_prev.astype(np.int8)
+            dp[i] = scores[best_prev, np.arange(3)] + emis
+
+        states = np.empty(length, dtype=np.int8)
+        states[-1] = int(np.argmin(dp[-1]))
+        for i in range(length - 2, -1, -1):
+            states[i] = back[i + 1, states[i + 1]]
+
+        folded = states != 0
+        if np.any(folded):
+            run = run + offsets[states]
+            soft_mask[r0:r1][folded] = True
+
+        # Pass B: Short edge and interior excursion scrubbing.
+        keep = np.ones(length, dtype=bool)
+        max_frames = max(1, int(math.ceil(max_span_ms / step_ms)))
+
+        # Leading edge excursion shorter than max_span_ms.
+        for j in range(1, min(length, max_frames)):
+            if abs(run[j] - run[j - 1]) > jump_semitones:
+                tail_end = min(length, j + max_frames)
+                if abs(float(np.median(run[:j])) - float(np.median(run[j:tail_end]))) > jump_semitones:
+                    keep[:j] = False
+                break
+
+        # Interior and trailing excursions.
+        t = 1
+        while t < length:
+            if not keep[t - 1] or not keep[t]:
+                t += 1
+                continue
+            if abs(run[t] - run[t - 1]) > jump_semitones:
+                anchor = float(run[t - 1])
+                u = -1
+                for k in range(t + 1, length):
+                    if abs(run[k] - anchor) <= jump_semitones:
+                        u = k
+                        break
+                if u != -1:
+                    span_ms = (u - t) * step_ms
+                    if span_ms < max_span_ms:
+                        run[t:u] = np.linspace(anchor, float(run[u]), u - t + 2)[1:-1]
+                        soft_mask[r0 + t : r0 + u] = True
+                        t = u + 1
+                    else:
+                        t = u
+                else:
+                    span_ms = (length - t) * step_ms
+                    if span_ms < max_span_ms:
+                        keep[t:length] = False
+                    break
+            else:
+                t += 1
+
+        midi_out[r0:r1] = run.astype(np.float32)
+        if not np.all(keep):
+            dropped = ~keep
+            voiced_out[r0:r1][dropped] = False
+            midi_out[r0:r1][dropped] = np.nan
+            soft_mask[r0:r1][dropped] = False
+
+    return midi_out, voiced_out, soft_mask
+
+
+def gate_frames_by_lyric_spans(
+    t_ms: np.ndarray,
+    voiced: np.ndarray,
+    spans_ms: list[tuple[int, int]],
+    pre_ms: int = LYRIC_GATE_PRE_MS,
+    post_ms: int = LYRIC_GATE_POST_MS,
+) -> tuple[np.ndarray, bool]:
+    """
+    Gate voiced frames outside padded synced lyric spans.
+
+    Returns (voiced_out, applied). Skips gating if fewer than 3 spans exist or
+    if fewer than 60% of voiced frames fall inside the padded spans.
+    """
+    t = np.asarray(t_ms, dtype=np.int64)
+    v = np.asarray(voiced, dtype=bool)
+    if len(spans_ms) < 3 or t.size == 0 or not np.any(v):
+        return v.copy(), False
+
+    in_span = np.zeros(t.size, dtype=bool)
+    for raw_s, raw_e in spans_ms:
+        s0 = int(raw_s) - int(pre_ms)
+        s1 = int(raw_e) + int(post_ms)
+        i0 = int(np.searchsorted(t, s0, side="left"))
+        i1 = int(np.searchsorted(t, s1, side="right"))
+        if i1 > i0:
+            in_span[i0:i1] = True
+
+    total_voiced = int(np.sum(v))
+    covered = int(np.sum(v & in_span))
+    if total_voiced == 0 or (covered / total_voiced) < 0.60:
+        return v.copy(), False
+    return v & in_span, True
+
+
+def detect_spoken_frames(
+    t_ms: np.ndarray,
+    voiced: np.ndarray,
+    conf: np.ndarray,
+    db: np.ndarray,
+    midi: np.ndarray,
+    hop_ms: int = GUIDE_HOP_MS,
+) -> np.ndarray:
+    """Flag active spoken/rap passages via low voicing ratio or erratic frame-to-frame pitch."""
+    n = np.asarray(t_ms).size
+    if n == 0:
+        return np.zeros(0, dtype=bool)
+
+    v = np.asarray(voiced, dtype=bool)
+    darr = np.asarray(db, dtype=np.float32)
+    marr = np.asarray(midi, dtype=np.float32)
+    _ = conf  # reserved for callers passing aligned arrays
+
+    peak_db = float(np.percentile(darr[v], 95)) if np.any(v) else float(np.percentile(darr, 95))
+    active = darr >= (peak_db - LOUDNESS_GATE_DB_BELOW_PEAK)
+
+    spoken = np.zeros(n, dtype=bool)
+    win = 50
+    step = 10
+    if n >= win:
+        starts = list(range(0, n - win + 1, step))
+        if starts[-1] + win < n:
+            starts.append(n - win)
+    elif n >= 25:
+        starts = [0]
+    else:
+        return spoken
+
+    for s in starts:
+        e = min(n, s + win)
+        act_slice = active[s:e]
+        act_count = int(np.sum(act_slice))
+        if act_count < 25:
+            continue
+        sung_slice = v[s:e] & act_slice & np.isfinite(marr[s:e])
+        sung_count = int(np.sum(sung_slice))
+        if (sung_count / act_count) < 0.35:
+            spoken[s:e] = True
+            continue
+        if sung_count >= 5:
+            sung_midi = marr[s:e][sung_slice]
+            med_jump = float(np.median(np.abs(np.diff(sung_midi))))
+            if med_jump > 0.8:
+                spoken[s:e] = True
+
+    spoken &= active
+
+    step_ms = float(max(1, hop_ms))
+    # Close gaps shorter than 200 ms.
+    runs = _contiguous_runs(spoken)
+    for idx in range(len(runs) - 1):
+        g0 = runs[idx][1]
+        g1 = runs[idx + 1][0]
+        if (g1 - g0) * step_ms < 200.0:
+            spoken[g0:g1] = True
+
+    # Drop spoken regions shorter than 300 ms.
+    for r0, r1 in _contiguous_runs(spoken):
+        if (r1 - r0) * step_ms < 300.0:
+            spoken[r0:r1] = False
+
+    return spoken
+
+
+def detect_vibrato(
+    midi_frames: np.ndarray,
+    hop_ms: int = GUIDE_HOP_MS,
+) -> Optional[dict[str, float]]:
+    """Detect natural vocal vibrato (4.5-7.5 Hz modulation, >=25 cents extent)."""
+    arr = np.asarray(midi_frames, dtype=np.float64)
+    arr = arr[np.isfinite(arr)]
+    if arr.size < 20:
+        return None
+
+    n = arr.size
+    x = np.arange(n, dtype=np.float64)
+    slope, intercept = np.polyfit(x, arr, 1)
+    detrended_cents = (arr - (slope * x + intercept)) * 100.0
+
+    n_fft = max(256, 1 << int(math.ceil(math.log2(n))))
+    fs = 1000.0 / max(1.0, float(hop_ms))
+    spec = np.fft.rfft(detrended_cents, n=n_fft)
+    freqs = np.fft.rfftfreq(n_fft, d=1.0 / fs)
+    power = np.abs(spec) ** 2
+
+    wide_mask = (freqs >= 2.0) & (freqs <= 12.0)
+    vib_band_mask = (freqs >= 3.5) & (freqs <= 9.0)
+    if not np.any(wide_mask) or not np.any(vib_band_mask):
+        return None
+
+    wide_power = float(np.sum(power[wide_mask]))
+    if wide_power <= 0.0:
+        return None
+
+    wide_indices = np.flatnonzero(wide_mask)
+    peak_idx = int(wide_indices[int(np.argmax(power[wide_indices]))])
+    peak_freq = float(freqs[peak_idx])
+    if peak_freq < VIBRATO_MIN_HZ or peak_freq > VIBRATO_MAX_HZ:
+        return None
+
+    band_power = float(np.sum(power[vib_band_mask]))
+    if band_power < 0.50 * wide_power:
+        return None
+
+    masked_spec = np.where(vib_band_mask, spec, 0.0)
+    bp = np.fft.irfft(masked_spec, n=n_fft)[:n]
+    extent_cents = math.sqrt(2.0) * float(np.sqrt(np.mean(bp ** 2)))
+    if extent_cents < VIBRATO_MIN_CENTS:
+        return None
+
+    return {
+        "rate_hz": round(peak_freq, 2),
+        "extent_cents": round(extent_cents, 1),
+    }
+
+
+def detect_glide(
+    midi_frames: np.ndarray,
+    hop_ms: int = GUIDE_HOP_MS,
+) -> tuple[bool, float]:
+    """Detect intentional pitch glide/portamento at note edges and return center pitch."""
+    _ = hop_ms
+    arr = np.asarray(midi_frames, dtype=np.float64)
+    arr = arr[np.isfinite(arr)]
+    if arr.size == 0:
+        return False, 0.0
+    if arr.size < 8:
+        return False, float(np.median(arr))
+
+    n = arr.size
+    edge = max(3, int(round(n * 0.25)))
+    if 2 * edge >= n:
+        edge = max(2, (n - 1) // 2)
+    head = arr[:edge]
+    tail = arr[n - edge :]
+    core = arr[edge : n - edge]
+    center = float(np.median(core))
+
+    head_end = float(np.median(head[: min(2, head.size)]))
+    is_glide = False
+    if abs(head_end - center) >= 1.0 and head.size >= 2:
+        sign = 1.0 if center > head_end else -1.0
+        if bool(np.all(np.diff(head) * sign >= -0.15)):
+            is_glide = True
+
+    if not is_glide and tail.size >= 2:
+        tail_end = float(np.median(tail[-min(2, tail.size) :]))
+        if abs(tail_end - center) >= 1.0:
+            sign = 1.0 if tail_end > center else -1.0
+            if bool(np.all(np.diff(tail) * sign >= -0.15)):
+                is_glide = True
+
+    return is_glide, center
+
+
+def segment_guide_notes(
+    t_ms: np.ndarray,
+    midi: np.ndarray,
+    voiced: np.ndarray,
+    conf: np.ndarray,
+    db: np.ndarray,
+    *,
+    soft_mask: Optional[np.ndarray] = None,
+    spoken_mask: Optional[np.ndarray] = None,
+    hop_ms: int = GUIDE_HOP_MS,
+    min_note_ms: int = 80,
+    split_semitones: float = 0.75,
+) -> list[dict[str, Any]]:
+    """Segment a uniform-hop voiced pitch track into annotated guide note events."""
+    t = np.asarray(t_ms, dtype=np.int64)
+    m = np.asarray(midi, dtype=np.float32)
+    v = np.asarray(voiced, dtype=bool)
+    c = np.asarray(conf, dtype=np.float32)
+    d = np.asarray(db, dtype=np.float32)
+    soft = np.asarray(soft_mask, dtype=bool) if soft_mask is not None else np.zeros(t.size, dtype=bool)
+    spoken = np.asarray(spoken_mask, dtype=bool) if spoken_mask is not None else np.zeros(t.size, dtype=bool)
+
+    active = v & (~spoken) & np.isfinite(m)
+    if t.size == 0 or not np.any(active):
+        return []
+
+    step_ms = max(1, int(hop_ms))
+    peak_db = float(np.percentile(d[active], 95))
+
+    # Build initial raw frame index segments inside each contiguous active run.
+    raw_segs: list[dict[str, Any]] = []
+    for r0, r1 in _contiguous_runs(active):
+        seg_indices: list[int] = [r0]
+        for i in range(r0 + 1, r1):
+            cur_med = float(np.median(m[seg_indices]))
+            if (
+                abs(float(m[i]) - cur_med) >= split_semitones
+                and i + 2 < r1
+                and abs(float(m[i + 1]) - cur_med) >= split_semitones
+                and abs(float(m[i + 2]) - cur_med) >= split_semitones
+            ):
+                raw_segs.append({"indices": seg_indices, "forced_glide": False})
+                seg_indices = [i]
+            else:
+                seg_indices.append(i)
+        if seg_indices:
+            raw_segs.append({"indices": seg_indices, "forced_glide": False})
+
+    # Glide-fragment merge: short note (<150 ms) absorbed into close successor (<=40 ms, 1-7 st).
+    merged_segs: list[dict[str, Any]] = []
+    idx = 0
+    while idx < len(raw_segs):
+        cur = raw_segs[idx]
+        cur_idxs = cur["indices"]
+        cur_start = int(t[cur_idxs[0]])
+        cur_end = int(t[cur_idxs[-1]]) + step_ms
+        cur_dur = cur_end - cur_start
+        if cur_dur < 150 and idx + 1 < len(raw_segs):
+            nxt = raw_segs[idx + 1]
+            nxt_idxs = nxt["indices"]
+            nxt_start = int(t[nxt_idxs[0]])
+            gap = nxt_start - cur_end
+            cur_med = float(np.median(m[cur_idxs]))
+            nxt_med = float(np.median(m[nxt_idxs]))
+            diff = abs(nxt_med - cur_med)
+            if gap <= 40 and 1.0 <= diff <= 7.0:
+                nxt["indices"] = cur_idxs + nxt_idxs
+                nxt["forced_glide"] = True
+                idx += 1
+                continue
+        merged_segs.append(cur)
+        idx += 1
+
+    notes: list[dict[str, Any]] = []
+    for seg in merged_segs:
+        idxs = np.asarray(seg["indices"], dtype=np.int64)
+        start_ms = int(t[idxs[0]])
+        end_ms = int(t[idxs[-1]]) + step_ms
+        if (end_ms - start_ms) < min_note_ms:
+            continue
+        n_midi = m[idxs]
+        n_conf = c[idxs]
+        n_db = d[idxs]
+        n_soft = soft[idxs]
+
+        is_glide, center = detect_glide(n_midi, hop_ms=step_ms)
+        vib = detect_vibrato(n_midi, hop_ms=step_ms)
+        soft_frac = float(np.mean(n_soft)) if n_soft.size else 0.0
+        mean_conf = float(np.mean(n_conf)) if n_conf.size else 0.0
+        confidence = max(0.0, min(1.0, mean_conf * (1.0 - 0.5 * soft_frac)))
+        energy_db = float(np.mean(n_db)) - peak_db
+
+        notes.append({
+            "start_ms": start_ms,
+            "end_ms": end_ms,
+            "midi_exact": round(float(center), 2),
+            "confidence": round(confidence, 2),
+            "energy_db": round(energy_db, 1),
+            "vibrato": vib is not None,
+            "glide": bool(is_glide or seg["forced_glide"]),
+            "harmony": bool(soft_frac >= 0.5),
+            "spoken": False,
+        })
+
+    if len(notes) < 2:
+        return notes
+
+    # Merge consecutive notes separated by <=40 ms with <0.5 semitone difference.
+    final_notes: list[dict[str, Any]] = [notes[0]]
+    for note in notes[1:]:
+        prev = final_notes[-1]
+        gap = note["start_ms"] - prev["end_ms"]
+        if gap <= 40 and abs(note["midi_exact"] - prev["midi_exact"]) < 0.5:
+            d1 = max(1, prev["end_ms"] - prev["start_ms"])
+            d2 = max(1, note["end_ms"] - note["start_ms"])
+            tot = d1 + d2
+            prev["end_ms"] = note["end_ms"]
+            prev["midi_exact"] = round((prev["midi_exact"] * d1 + note["midi_exact"] * d2) / tot, 2)
+            prev["confidence"] = round((prev["confidence"] * d1 + note["confidence"] * d2) / tot, 2)
+            prev["energy_db"] = round((prev["energy_db"] * d1 + note["energy_db"] * d2) / tot, 1)
+            prev["vibrato"] = bool(prev["vibrato"] or note["vibrato"])
+            prev["glide"] = bool(prev["glide"] or note["glide"])
+            prev["harmony"] = bool(prev["harmony"] or note["harmony"])
+        else:
+            final_notes.append(note)
+
+    return final_notes

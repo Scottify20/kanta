@@ -334,3 +334,202 @@ def parse_midi_to_melody_guide(
         "phrases": phrases,
         "notes": notes_out,
     }
+
+
+# ---------------------------------------------------------------------------
+# Phase 1 Tier-1 MIDI Pitch Reference Extractor
+# ---------------------------------------------------------------------------
+
+def _read_json_dict(path: Path) -> Optional[dict[str, Any]]:
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+        return loaded if isinstance(loaded, dict) else None
+    except (FileNotFoundError, OSError, ValueError):
+        return None
+
+
+def _is_symbolic_guide(guide: Optional[dict[str, Any]]) -> bool:
+    if not isinstance(guide, dict) or not isinstance(guide.get("notes"), list):
+        return False
+    source = str(guide.get("source") or "")
+    engine = str(guide.get("engine") or "").lower()
+    if source == "extracted" or engine.startswith(("game", "swiftf0")):
+        return False
+    return True
+
+
+def _weighted_median(values: list[float], weights: list[float]) -> float:
+    pairs = sorted(zip(values, weights), key=lambda item: item[0])
+    total = sum(w for _, w in pairs)
+    if total <= 0.0:
+        return pairs[len(pairs) // 2][0]
+    half = total * 0.5
+    acc = 0.0
+    for val, w in pairs:
+        acc += w
+        if acc >= half:
+            return val
+    return pairs[-1][0]
+
+
+def _make_piecewise_time_warp(time_map: list[Any], tempo_ratio: float):
+    pts: list[tuple[float, float]] = []
+    for item in time_map:
+        if isinstance(item, (list, tuple)) and len(item) >= 2:
+            try:
+                pts.append((float(item[0]), float(item[1])))
+            except (TypeError, ValueError):
+                continue
+    pts.sort(key=lambda pair: pair[0])
+    if len(pts) < 2:
+        return None
+
+    import numpy as np
+
+    xs = np.array([p[0] for p in pts], dtype=np.float64)
+    ys = np.array([p[1] for p in pts], dtype=np.float64)
+    ratio = float(tempo_ratio) if tempo_ratio > 0 else 1.0
+
+    def _warp(t_ms: float) -> int:
+        if t_ms <= xs[0]:
+            return max(0, int(round(ys[0] + (t_ms - xs[0]) * ratio)))
+        if t_ms >= xs[-1]:
+            return max(0, int(round(ys[-1] + (t_ms - xs[-1]) * ratio)))
+        return max(0, int(round(float(np.interp(t_ms, xs, ys)))))
+
+    return _warp
+
+
+def build_midi_pitch_reference(
+    song_dir: Path,
+    *,
+    vocal_median_midi: Optional[float] = None,
+) -> Optional[dict[str, Any]]:
+    """
+    Extract a Tier-1 symbolic MIDI melody reference aligned to original song audio time.
+
+    Returns None when melody is disabled, unavailable, or contains fewer than 8 lead notes.
+    """
+    from app.services.midi.metadata import song_has_audio
+
+    sidecar = _read_json_dict(song_dir / ".kanta.json") or {}
+    midi_meta = sidecar.get("midi_karaoke")
+    if isinstance(midi_meta, dict) and midi_meta.get("melody_disabled"):
+        return None
+    midi_meta = midi_meta if isinstance(midi_meta, dict) else {}
+
+    has_audio = bool(song_has_audio(song_dir))
+    chosen_guide: Optional[dict[str, Any]] = None
+    source_label = "midi_native"
+    alignment_conf = 1.0
+    warp_fn = None
+    semitone_shift = 0
+
+    # (a) Prefer symbolic melody.json if present and not audio-extracted.
+    guide = read_melody_guide(song_dir)
+    if _is_symbolic_guide(guide):
+        assert guide is not None
+        chosen_guide = guide
+        raw_src = str(guide.get("source") or "")
+        if raw_src == "midi_karaoke_aligned":
+            source_label = "midi_aligned"
+        elif raw_src == "midi_upload":
+            source_label = "midi_upload"
+        else:
+            source_label = "midi_native"
+        align_info = guide.get("alignment")
+        if isinstance(align_info, dict) and isinstance(align_info.get("confidence"), (int, float)):
+            alignment_conf = max(0.0, min(1.0, float(align_info["confidence"])))
+    else:
+        midi_native_file = melody_dir(song_dir) / "melody_midi.json"
+        native_guide = _read_json_dict(midi_native_file)
+        if _is_symbolic_guide(native_guide):
+            assert native_guide is not None
+            if not has_audio:
+                # (b) Standalone MIDI-only song.
+                chosen_guide = native_guide
+                source_label = "midi_native"
+                alignment_conf = 1.0
+            else:
+                # (c) Hybrid song: warp melody_midi.json using saved sidecar alignment.
+                align_info = midi_meta.get("alignment")
+                if isinstance(align_info, dict):
+                    raw_conf = align_info.get("confidence")
+                    time_map = align_info.get("time_map")
+                    if (
+                        isinstance(raw_conf, (int, float))
+                        and float(raw_conf) >= 0.40
+                        and isinstance(time_map, list)
+                        and len(time_map) >= 2
+                    ):
+                        tempo_ratio = align_info.get("tempo_ratio")
+                        ratio = float(tempo_ratio) if isinstance(tempo_ratio, (int, float)) and tempo_ratio > 0 else 1.0
+                        warp_fn = _make_piecewise_time_warp(time_map, ratio)
+                        if warp_fn is not None:
+                            chosen_guide = native_guide
+                            source_label = "midi_aligned"
+                            alignment_conf = max(0.0, min(1.0, float(raw_conf)))
+                            raw_shift = align_info.get("semitone_shift")
+                            if isinstance(raw_shift, (int, float)):
+                                semitone_shift = int(round(raw_shift))
+
+    if chosen_guide is None:
+        return None
+
+    notes_out: list[dict[str, Any]] = []
+    for raw in chosen_guide.get("notes") or ():
+        if not isinstance(raw, dict):
+            continue
+        role = raw.get("role")
+        if role is not None and role != 0:
+            continue
+        raw_midi = raw.get("midi", raw.get("midi_exact"))
+        raw_start = raw.get("start_ms")
+        raw_end = raw.get("end_ms")
+        if not isinstance(raw_midi, (int, float)) or not isinstance(raw_start, (int, float)) or not isinstance(raw_end, (int, float)):
+            continue
+        if warp_fn is not None:
+            s_ms = warp_fn(float(raw_start))
+            e_ms = max(s_ms + 30, warp_fn(float(raw_end)))
+        else:
+            s_ms = max(0, int(round(float(raw_start))))
+            e_ms = max(s_ms + 30, int(round(float(raw_end))))
+        midi_num = max(0, min(127, int(round(float(raw_midi))) + semitone_shift))
+        raw_vel = raw.get("velocity", 0.8)
+        vel = max(0.05, min(1.0, float(raw_vel))) if isinstance(raw_vel, (int, float)) else 0.8
+        notes_out.append({
+            "start_ms": s_ms,
+            "end_ms": e_ms,
+            "midi": midi_num,
+            "velocity": round(vel, 3),
+        })
+
+    if len(notes_out) < 8:
+        return None
+
+    notes_out.sort(key=lambda item: (item["start_ms"], item["end_ms"]))
+
+    octave_shift = 0
+    if has_audio and vocal_median_midi is not None:
+        midis = [float(n["midi"]) for n in notes_out]
+        weights = [float(max(1, n["end_ms"] - n["start_ms"])) for n in notes_out]
+        midi_median = _weighted_median(midis, weights)
+        diff = float(vocal_median_midi) - midi_median
+        k = int(round(diff / 12.0))
+        if k != 0 and abs(diff - 12.0 * k) <= 4.0:
+            octave_shift = 12 * k
+            for note in notes_out:
+                note["midi"] = max(0, min(127, int(note["midi"]) + octave_shift))
+
+    duration_ms = max(
+        int(chosen_guide.get("duration_ms") or 0) if warp_fn is None else 0,
+        notes_out[-1]["end_ms"],
+    )
+    return {
+        "source": source_label,
+        "notes": notes_out,
+        "alignment_confidence": round(alignment_conf, 3),
+        "octave_shift": octave_shift,
+        "musical_key": chosen_guide.get("musical_key"),
+        "duration_ms": duration_ms,
+    }

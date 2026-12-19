@@ -1,21 +1,28 @@
 """Per-song and batch audio analysis HTTP routes (vocal profile v2, Key/BPM, ReplayGain, 3-stem queue upgrades & vocal swap)."""
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+import logging
 import time
 import uuid
 from pathlib import Path
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Body, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from app.routes._song_lookup import locate_song as _locate
+from app.services.analysis import pitch_guide
 from app.services.analysis.batch import analysis as batch_analysis
 from app.services.analysis import batch as batch_tools
 from app.services.catalog import service as library
 from app.services.separation import pipeline as separator_service
 from app.services.analysis.batch.registry import spawn_thread_task
-from app.services.core.power_guard import background_worker_priority, configure_worker_cpu_threads
+from app.services.core.power_guard import (
+    background_worker_priority,
+    configure_worker_cpu_threads,
+    run_in_heavy_executor,
+)
 from app.services.separation.queue_manager import queue_manager
 from app.services.separation.runtime import batch_gpu_use, wait_while_separating
 from app.services.config.settings import find_song_directory, get_analysis_karaoke_split
@@ -23,6 +30,7 @@ from app.services.media.tagging import read_display_names, write_tags
 from app.services.analysis.vocal_analysis import analyze_and_save_track_metadata
 from app.tasks import clear_task_control
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 _single_song_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="kanta-song-analysis")
@@ -313,6 +321,40 @@ async def get_song_vocal_profile(artist: str, album: str, title: str) -> Dict[st
     if profile is None:
         raise HTTPException(status_code=404, detail="Vocal profile not analyzed yet")
     return profile
+
+
+@router.get("/songs/{artist}/{album}/{title}/pitch-guide")
+async def get_song_pitch_guide(
+    artist: str,
+    album: str,
+    title: str,
+    refresh: bool = False,
+) -> Any:
+    song_dir, _, _ = _locate(artist, album, title)
+    if not refresh:
+        cached = await asyncio.to_thread(pitch_guide.load_current_pitch_guide, song_dir)
+        if cached is not None:
+            return {**cached, "cached": True}
+    try:
+        payload = await run_in_heavy_executor(
+            pitch_guide.build_and_save_pitch_guide,
+            song_dir,
+            refresh,
+        )
+    except pitch_guide.PitchGuideDeferred:
+        return JSONResponse(
+            status_code=202,
+            content={
+                "status": "deferred",
+                "reason": "separation_active",
+                "retry_after_ms": 5000,
+            },
+            headers={"Retry-After": "5"},
+        )
+    except Exception as exc:
+        logger.exception("[PitchGuide] Failed to extract pitch guide for %s", song_dir)
+        raise HTTPException(status_code=500, detail=f"Pitch guide extraction failed: {exc}") from exc
+    return {**payload, "cached": False}
 
 
 @router.post("/songs/{artist}/{album}/{title}/stems/swap-vocals")
