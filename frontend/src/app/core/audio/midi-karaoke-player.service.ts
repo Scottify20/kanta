@@ -270,6 +270,8 @@ export class MidiKaraokePlayerService {
   private guideGain = 0;
   private guideProgram = 4;
   private activeGuideNotes = new Set<number>();
+  private fanfareTimers: ReturnType<typeof setTimeout>[] = [];
+  private fanfareSeq = 0;
 
   private activeSource: MidiPlaybackSource | null = null;
   private melodyChannels = new Set<number>();
@@ -403,6 +405,7 @@ export class MidiKaraokePlayerService {
     const uSeq = ++this.usageSeq;
     const sSeq = ++this.seekSeq;
     this.stopClock();
+    this.stopRecapFanfare();
     this.stopGuideNotes();
     this.isLoading.set(true);
     this.isPlaying.set(false);
@@ -614,6 +617,7 @@ export class MidiKaraokePlayerService {
 
   async playAt(seconds: number): Promise<void> {
     if (!this.sequencer || !this.isLoaded()) return;
+    this.stopRecapFanfare();
     const seq = ++this.seekSeq;
     const target = this.clampTime(seconds);
     this.deferredStartSeconds = null;
@@ -882,6 +886,102 @@ export class MidiKaraokePlayerService {
   }
 
   /**
+   * Plays a brief musical celebration/recap fanfare using the active SoundFont.
+   * Safe to call even if no SoundFont is installed; fails silently and never blocks UI.
+   */
+  async playRecapFanfare(
+    rank: 'S' | 'A' | 'B' | 'C' | 'D' | 'free',
+    isNewBest: boolean,
+    audioContext: AudioContext,
+    destination: AudioNode,
+  ): Promise<void> {
+    this.stopRecapFanfare();
+    if (this.isPlaying()) return;
+    const seq = ++this.fanfareSeq;
+
+    const pattern: {
+      program: number;
+      events: Array<{ atMs: number; durMs: number; note: number; vel: number }>;
+    } = (() => {
+      if (rank === 'S' || isNewBest) {
+        return {
+          program: 11, // Vibraphone sparkle
+          events: [
+            { atMs: 0, durMs: 420, note: 60, vel: 88 },
+            { atMs: 90, durMs: 420, note: 64, vel: 92 },
+            { atMs: 180, durMs: 460, note: 67, vel: 96 },
+            { atMs: 270, durMs: 520, note: 72, vel: 102 },
+            { atMs: 380, durMs: 1300, note: 76, vel: 96 },
+            { atMs: 380, durMs: 1300, note: 79, vel: 92 },
+            { atMs: 440, durMs: 1240, note: 84, vel: 98 },
+          ],
+        };
+      }
+      if (rank === 'A') {
+        return {
+          program: 0, // Acoustic Grand Piano
+          events: [
+            { atMs: 0, durMs: 480, note: 60, vel: 82 },
+            { atMs: 110, durMs: 480, note: 64, vel: 86 },
+            { atMs: 220, durMs: 520, note: 67, vel: 90 },
+            { atMs: 340, durMs: 1150, note: 71, vel: 88 },
+            { atMs: 340, durMs: 1150, note: 76, vel: 86 },
+          ],
+        };
+      }
+      if (rank === 'B') {
+        return {
+          program: 4, // Electric Piano
+          events: [
+            { atMs: 0, durMs: 480, note: 60, vel: 78 },
+            { atMs: 130, durMs: 520, note: 64, vel: 82 },
+            { atMs: 260, durMs: 1050, note: 67, vel: 85 },
+          ],
+        };
+      }
+      return {
+        program: 8, // Celesta warm chime
+        events: [
+          { atMs: 0, durMs: 520, note: 60, vel: 72 },
+          { atMs: 150, durMs: 920, note: 67, vel: 76 },
+        ],
+      };
+    })();
+
+    try {
+      const ok = await this.prepareGuideSynth(audioContext, destination, pattern.program, 0.62);
+      if (!ok || seq !== this.fanfareSeq || this.isPlaying()) return;
+      if (audioContext.state === 'suspended') {
+        await audioContext.resume().catch(() => undefined);
+      }
+      if (seq !== this.fanfareSeq || this.isPlaying()) return;
+
+      for (const ev of pattern.events) {
+        const onTimer = setTimeout(() => {
+          if (seq !== this.fanfareSeq || this.synthUsage !== 'guide') return;
+          this.playGuideNoteOn(ev.note, ev.vel);
+        }, ev.atMs);
+        const offTimer = setTimeout(() => {
+          if (seq !== this.fanfareSeq) return;
+          this.playGuideNoteOff(ev.note);
+        }, ev.atMs + ev.durMs);
+        this.fanfareTimers.push(onTimer, offTimer);
+      }
+    } catch {
+      // Fail silently if SoundFont is unavailable.
+    }
+  }
+
+  stopRecapFanfare(): void {
+    this.fanfareSeq++;
+    if (this.fanfareTimers.length) {
+      for (const id of this.fanfareTimers) clearTimeout(id);
+      this.fanfareTimers = [];
+    }
+    this.stopGuideNotes();
+  }
+
+  /**
    * Starts or resumes a multi-layer MIDI preview for the Metadata Editor.
    * Snapshots any active main-player MIDI song so closing preview restores it cleanly.
    */
@@ -1082,6 +1182,7 @@ export class MidiKaraokePlayerService {
     this.pendingSongReady?.();
     this.pendingSongReady = null;
     this.stopClock();
+    this.stopRecapFanfare();
     this.stopGuideNotes();
     if (this.sequencer) {
       try {

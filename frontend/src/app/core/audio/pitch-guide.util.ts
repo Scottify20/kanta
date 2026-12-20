@@ -104,6 +104,8 @@ export interface BleedGateInput {
   vocalBandRatio: number;
   playbackGainScale: number;
   echoCancellation: boolean;
+  /** True when live headphone monitoring is active (reduces false speaker-bleed rejections). */
+  monitoringHeadphones?: boolean;
   sensitivity: 'sensitive' | 'balanced' | 'strict';
   baseRmsThresholdDb: number;
   baseNoiseMarginDb: number;
@@ -725,8 +727,11 @@ export function computeSpectralBleedMetrics(
  */
 export function evaluateBleedGate(input: BleedGateInput): BleedGateResult {
   const playbackActive = !input.echoCancellation && input.playbackGainScale > 0.05;
+  const onHeadphones = Boolean(input.monitoringHeadphones);
   const bleedLiftDb = playbackActive
-    ? Math.min(18, 4.5 + input.playbackGainScale * 9.5)
+    ? onHeadphones
+      ? Math.min(7, 1.5 + input.playbackGainScale * 3.5)
+      : Math.min(13, 3.0 + input.playbackGainScale * 7.5)
     : 0;
   const effectiveFloorDb = Math.max(
     input.baseRmsThresholdDb,
@@ -742,12 +747,22 @@ export function evaluateBleedGate(input: BleedGateInput): BleedGateResult {
   }
 
   if (playbackActive) {
-    const minHnrDb =
-      input.sensitivity === 'strict' ? 5.5 : input.sensitivity === 'sensitive' ? 3.0 : 4.2;
-    const minVocalRatio =
-      input.sensitivity === 'strict' ? 0.58 : input.sensitivity === 'sensitive' ? 0.42 : 0.5;
+    const minHnrDb = onHeadphones
+      ? 1.5
+      : input.sensitivity === 'strict'
+        ? 3.6
+        : input.sensitivity === 'sensitive'
+          ? 1.8
+          : 2.4;
+    const minVocalRatio = onHeadphones
+      ? 0.36
+      : input.sensitivity === 'strict'
+        ? 0.52
+        : input.sensitivity === 'sensitive'
+          ? 0.38
+          : 0.44;
     const strongMarginDb = input.workletDb - effectiveFloorDb;
-    const strictHnr = strongMarginDb < 6 ? minHnrDb + 1.5 : minHnrDb;
+    const strictHnr = !onHeadphones && strongMarginDb < 5 ? minHnrDb + 0.8 : minHnrDb;
 
     if (input.hnrDb < strictHnr || input.vocalBandRatio < minVocalRatio) {
       return {

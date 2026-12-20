@@ -147,6 +147,7 @@ impl NativeAudioEngine {
         _input_hint: Option<String>,
         _output_hint: Option<String>,
         _capture_mode: Option<String>,
+        _exclusive_capture: bool,
         _app_handle: Option<tauri::AppHandle>,
     ) -> Result<MonitorStatus, String> {
         Err("Native WASAPI low-latency monitor is only available on Windows.".into())
@@ -177,9 +178,10 @@ mod win_impl {
                     eCapture, eConsole, eRender, AudioCategory_Other, AudioClientProperties,
                     EDataFlow, IAudioCaptureClient, IAudioClient3, IAudioRenderClient, IMMDevice,
                     IMMDeviceEnumerator, MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_SILENT,
-                    AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-                    AUDCLNT_STREAMOPTIONS_NONE, AUDCLNT_STREAMOPTIONS_RAW, DEVICE_STATE_ACTIVE,
-                    WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
+                    AUDCLNT_SHAREMODE_EXCLUSIVE, AUDCLNT_SHAREMODE_SHARED,
+                    AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMOPTIONS_NONE,
+                    AUDCLNT_STREAMOPTIONS_RAW, DEVICE_STATE_ACTIVE, WAVEFORMATEX,
+                    WAVEFORMATEXTENSIBLE,
                 },
                 KernelStreaming::WAVE_FORMAT_EXTENSIBLE,
                 Multimedia::WAVE_FORMAT_IEEE_FLOAT,
@@ -671,7 +673,8 @@ mod win_impl {
         device: &IMMDevice,
         is_capture: bool,
         capture_mode: &str,
-    ) -> Result<(IAudioClient3, StreamFormat, u32, bool, HandleGuard), String> {
+        exclusive_capture: bool,
+    ) -> Result<(IAudioClient3, StreamFormat, u32, bool, bool, HandleGuard), String> {
         let client: IAudioClient3 = device
             .Activate(CLSCTX_ALL, None)
             .map_err(|e| format!("Could not activate IAudioClient3: {e}"))?;
@@ -710,47 +713,104 @@ mod win_impl {
             }
         };
 
-        let mut default_period = 0u32;
-        let mut fundamental_period = 0u32;
-        let mut min_period = 0u32;
-        let mut max_period = 0u32;
-        let period_ok = client
-            .GetSharedModeEnginePeriod(
-                fmt_ptr,
-                &mut default_period,
-                &mut fundamental_period,
-                &mut min_period,
-                &mut max_period,
-            )
-            .is_ok();
-
         let mut initialized = false;
         let mut used_low_latency = false;
-        let mut active_period = if default_period > 0 {
-            default_period
-        } else {
-            fmt.sample_rate / 100
-        };
+        let mut used_exclusive = false;
+        let mut active_fmt = fmt;
+        let mut active_period = fmt.sample_rate / 100;
 
-        let requested_period = if is_capture && capture_mode == "os-voice" && default_period > 0 {
-            default_period
-        } else {
-            min_period
-        };
-
-        if period_ok && requested_period > 0 {
+        // Safe Exclusive capture ONLY (never blocks headphone/speaker render endpoint).
+        // Any error silently falls back to IAudioClient3 low-latency shared mode.
+        if is_capture && exclusive_capture {
+            let mut def_hns = 0i64;
+            let mut min_hns = 0i64;
             if client
-                .InitializeSharedAudioStream(
-                    AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-                    requested_period,
-                    fmt_ptr,
-                    None,
-                )
+                .GetDevicePeriod(Some(&mut def_hns), Some(&mut min_hns))
                 .is_ok()
+                && min_hns > 0
             {
-                initialized = true;
-                used_low_latency = requested_period == min_period;
-                active_period = requested_period;
+                let mut chosen_fmt_ptr: *const WAVEFORMATEX = fmt_ptr;
+                let mut closest_ptr: *mut WAVEFORMATEX = ptr::null_mut();
+                let supported_hr = client.IsFormatSupported(
+                    AUDCLNT_SHAREMODE_EXCLUSIVE,
+                    fmt_ptr,
+                    Some(&mut closest_ptr),
+                );
+                if supported_hr.is_err() {
+                    if !closest_ptr.is_null() {
+                        if parse_wave_format(closest_ptr).is_ok() {
+                            chosen_fmt_ptr = closest_ptr;
+                        }
+                    }
+                }
+                if let Ok(parsed_excl) = parse_wave_format(chosen_fmt_ptr) {
+                    if client
+                        .Initialize(
+                            AUDCLNT_SHAREMODE_EXCLUSIVE,
+                            AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                            min_hns,
+                            min_hns,
+                            chosen_fmt_ptr,
+                            None,
+                        )
+                        .is_ok()
+                    {
+                        initialized = true;
+                        used_low_latency = true;
+                        used_exclusive = true;
+                        active_fmt = parsed_excl;
+                        active_period = ((parsed_excl.sample_rate as f64)
+                            * (min_hns as f64 / 10_000_000.0))
+                            .round()
+                            .max(32.0) as u32;
+                    }
+                }
+                if !closest_ptr.is_null() {
+                    CoTaskMemFree(Some(closest_ptr as *const _));
+                }
+            }
+        }
+
+        if !initialized {
+            let mut default_period = 0u32;
+            let mut fundamental_period = 0u32;
+            let mut min_period = 0u32;
+            let mut max_period = 0u32;
+            let period_ok = client
+                .GetSharedModeEnginePeriod(
+                    fmt_ptr,
+                    &mut default_period,
+                    &mut fundamental_period,
+                    &mut min_period,
+                    &mut max_period,
+                )
+                .is_ok();
+
+            if default_period > 0 {
+                active_period = default_period;
+            }
+
+            let requested_period = if is_capture && capture_mode == "os-voice" && default_period > 0
+            {
+                default_period
+            } else {
+                min_period
+            };
+
+            if period_ok && requested_period > 0 {
+                if client
+                    .InitializeSharedAudioStream(
+                        AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                        requested_period,
+                        fmt_ptr,
+                        None,
+                    )
+                    .is_ok()
+                {
+                    initialized = true;
+                    used_low_latency = requested_period == min_period;
+                    active_period = requested_period;
+                }
             }
         }
 
@@ -778,7 +838,14 @@ mod win_impl {
             .SetEventHandle(ev_guard.0)
             .map_err(|e| format!("SetEventHandle failed: {e}"))?;
 
-        Ok((client, fmt, active_period, used_low_latency, ev_guard))
+        Ok((
+            client,
+            active_fmt,
+            active_period,
+            used_low_latency,
+            used_exclusive,
+            ev_guard,
+        ))
     }
 
     #[inline]
@@ -892,6 +959,7 @@ mod win_impl {
             input_hint: Option<String>,
             output_hint: Option<String>,
             capture_mode: Option<String>,
+            exclusive_capture: bool,
             app_handle: Option<tauri::AppHandle>,
         ) -> Result<MonitorStatus, String> {
             self.stop();
@@ -934,10 +1002,10 @@ mod win_impl {
                             let (out_dev, out_label) =
                                 resolve_device(&enumerator, eRender, output_hint.as_deref())?;
 
-                            let (cap_client, cap_fmt, cap_period, cap_ll, cap_ev) =
-                                init_low_latency_client(&in_dev, true, &mode)?;
-                            let (ren_client, ren_fmt, ren_period, ren_ll, ren_ev) =
-                                init_low_latency_client(&out_dev, false, &mode)?;
+                            let (cap_client, cap_fmt, cap_period, cap_ll, cap_excl, cap_ev) =
+                                init_low_latency_client(&in_dev, true, &mode, exclusive_capture)?;
+                            let (ren_client, ren_fmt, ren_period, ren_ll, _ren_excl, ren_ev) =
+                                init_low_latency_client(&out_dev, false, &mode, false)?;
 
                             let cap_service: IAudioCaptureClient = cap_client
                                 .GetService()
@@ -949,12 +1017,41 @@ mod win_impl {
                                 .GetBufferSize()
                                 .map_err(|e| format!("GetBufferSize failed: {e}"))?;
 
-                            if let Ok(ptr_init) = ren_service.GetBuffer(ren_buf_frames) {
-                                let bytes = (ren_buf_frames as usize)
+                            let use_rnnoise = mode == "denoise";
+                            let post_sr = if use_rnnoise {
+                                RNNOISE_SR
+                            } else {
+                                cap_fmt.sample_rate
+                            };
+                            let scaled_ren_burst = ((ren_period as f64)
+                                * (post_sr as f64 / ren_fmt.sample_rate.max(1) as f64))
+                                .ceil() as usize;
+                            let scaled_cap_burst = ((cap_period as f64)
+                                * (post_sr as f64 / cap_fmt.sample_rate.max(1) as f64))
+                                .ceil() as usize;
+                            let burst_unit = scaled_ren_burst
+                                .max(scaled_cap_burst)
+                                .max(if mode != "studio" {
+                                    DenoiseState::FRAME_SIZE
+                                } else {
+                                    0
+                                })
+                                .max(64);
+                            let min_target_fill = burst_unit + (burst_unit / 6).max(48);
+                            let max_target_fill = burst_unit + (burst_unit / 2).max(128);
+                            let target_fill = if mode == "studio" {
+                                min_target_fill
+                            } else {
+                                max_target_fill
+                            };
+                            let prefill_frames = ren_period.min(ren_buf_frames).max(1);
+
+                            if let Ok(ptr_init) = ren_service.GetBuffer(prefill_frames) {
+                                let bytes = (prefill_frames as usize)
                                     * ren_fmt.channels
                                     * ((ren_fmt.bits_per_sample as usize) / 8);
                                 ptr::write_bytes(ptr_init, 0, bytes);
-                                let _ = ren_service.ReleaseBuffer(ren_buf_frames, 0);
+                                let _ = ren_service.ReleaseBuffer(prefill_frames, 0);
                             }
 
                             Ok((
@@ -965,6 +1062,7 @@ mod win_impl {
                                 cap_fmt,
                                 cap_period,
                                 cap_ll,
+                                cap_excl,
                                 cap_ev,
                                 ren_client,
                                 ren_service,
@@ -973,6 +1071,11 @@ mod win_impl {
                                 ren_ll,
                                 ren_ev,
                                 ren_buf_frames,
+                                use_rnnoise,
+                                post_sr,
+                                burst_unit,
+                                target_fill,
+                                max_target_fill,
                             ))
                         }
                     })();
@@ -985,6 +1088,7 @@ mod win_impl {
                         cap_fmt,
                         cap_period,
                         cap_ll,
+                        cap_excl,
                         cap_ev,
                         ren_client,
                         ren_service,
@@ -993,6 +1097,11 @@ mod win_impl {
                         ren_ll,
                         ren_ev,
                         ren_buf_frames,
+                        use_rnnoise,
+                        post_sr,
+                        burst_unit,
+                        mut target_fill,
+                        max_target_fill,
                     ) = match init_result {
                         Ok(tuple) => tuple,
                         Err(err) => {
@@ -1005,16 +1114,11 @@ mod win_impl {
                         }
                     };
 
-                    let use_rnnoise = mode == "denoise";
-                    let post_sr = if use_rnnoise {
-                        RNNOISE_SR
-                    } else {
-                        cap_fmt.sample_rate
-                    };
                     let cap_ms = (cap_period as f32 / cap_fmt.sample_rate.max(1) as f32) * 1000.0;
+                    let ring_ms = (target_fill as f32 / post_sr.max(1) as f32) * 1000.0;
                     let ren_ms = (ren_period as f32 / ren_fmt.sample_rate.max(1) as f32) * 1000.0;
                     let rnn_ms = if use_rnnoise { 10.0 } else { 0.0 };
-                    let est_rt_ms = ((cap_ms + ren_ms * 1.4 + rnn_ms) * 10.0).round() / 10.0;
+                    let est_rt_ms = ((cap_ms + ring_ms + ren_ms + rnn_ms) * 10.0).round() / 10.0;
 
                     let live_status = MonitorStatus {
                         supported: true,
@@ -1026,6 +1130,7 @@ mod win_impl {
                         render_period_frames: ren_period,
                         estimated_roundtrip_ms: est_rt_ms,
                         low_latency_shared: cap_ll || ren_ll,
+                        exclusive_capture: cap_excl,
                         input_channels: cap_fmt.channels as u16,
                         underruns: 0,
                         overruns: 0,
@@ -1038,22 +1143,7 @@ mod win_impl {
                         *st = live_status.clone();
                     }
 
-                    let scaled_ren_burst = ((ren_period as f64)
-                        * (post_sr as f64 / ren_fmt.sample_rate.max(1) as f64))
-                        .ceil() as usize;
-                    let scaled_cap_burst = ((cap_period as f64)
-                        * (post_sr as f64 / cap_fmt.sample_rate.max(1) as f64))
-                        .ceil() as usize;
-                    let burst_unit = scaled_ren_burst
-                        .max(scaled_cap_burst)
-                        .max(if mode != "studio" {
-                            DenoiseState::FRAME_SIZE
-                        } else {
-                            0
-                        })
-                        .max(64);
-                    let target_fill = burst_unit + (burst_unit / 2).max(128);
-                    let max_fill = target_fill + burst_unit * 3;
+                    let max_fill = max_target_fill + burst_unit * 3;
                     let rb_cap = (max_fill * 4).max(16_384);
                     let rb = HeapRb::<f32>::new(rb_cap);
                     let (mut prod, mut cons) = rb.split();
@@ -1091,6 +1181,7 @@ mod win_impl {
                     let cap_params = Arc::clone(&params_ref);
                     let cap_status = Arc::clone(&status_ref);
                     let cap_pitch_enabled = Arc::clone(&pitch_enabled_ref);
+                    let cap_pitch_wake = Arc::clone(&pitch_wake_ref);
                     let cap_thread = thread::Builder::new()
                         .name("kanta-wasapi-capture".into())
                         .spawn(move || {
@@ -1204,6 +1295,9 @@ mod win_impl {
                                     }
 
                                     let _ = unsafe { send_cap.service.ReleaseBuffer(frames) };
+                                    if tap_pitch && frames > 0 {
+                                        cap_pitch_wake.1.notify_one();
+                                    }
                                 }
                             }
                             let _ = unsafe { send_cap.client.Stop() };
@@ -1223,7 +1317,7 @@ mod win_impl {
                             let hop_samples = analyzer.hop_samples();
                             let mut was_enabled = false;
                             let wake_timeout = std::time::Duration::from_millis(100);
-                            let poll_sleep = std::time::Duration::from_millis(5);
+                            let poll_sleep = std::time::Duration::from_millis(2);
 
                             while !pitch_stop.load(Ordering::Relaxed) {
                                 if !pitch_en.load(Ordering::Acquire) {
@@ -1251,20 +1345,42 @@ mod win_impl {
                                 let cfg = pitch_cfg.load();
                                 let ch_guard = pitch_ch.load();
                                 let now_ms = start_instant.elapsed().as_secs_f64() * 1000.0;
+                                let mut channel_dead = false;
                                 analyzer.drain_ringbuf(
                                     &mut pitch_cons,
                                     &cfg,
                                     now_ms,
                                     base_hw_latency_ms,
                                     |frame| {
+                                        if channel_dead {
+                                            return;
+                                        }
                                         if let Some(ref ch) = **ch_guard {
-                                            let _ = ch.send(frame);
+                                            if ch.send(frame).is_err() {
+                                                channel_dead = true;
+                                            }
                                         }
                                     },
                                 );
+                                if channel_dead {
+                                    // WebView2 IPC channel closed (e.g., page reload / F5) — stop streaming cleanly.
+                                    pitch_en.store(false, Ordering::Release);
+                                    pitch_ch.store(Arc::new(None));
+                                    pitch_cons.clear();
+                                    analyzer.reset();
+                                    was_enabled = false;
+                                    continue;
+                                }
 
                                 if pitch_cons.occupied_len() < hop_samples {
-                                    thread::sleep(poll_sleep);
+                                    if let Ok(guard) = pitch_wake.0.lock() {
+                                        if !pitch_stop.load(Ordering::Relaxed)
+                                            && pitch_en.load(Ordering::Acquire)
+                                            && pitch_cons.occupied_len() < hop_samples
+                                        {
+                                            let _ = pitch_wake.1.wait_timeout(guard, poll_sleep);
+                                        }
+                                    }
                                 }
                             }
                         })
@@ -1306,6 +1422,8 @@ mod win_impl {
                             continue;
                         }
 
+                        // Always service the WASAPI render event in full so the Pro Audio thread
+                        // never spins on an unserviced event handle (prevents DWM/GPU starvation).
                         let occ = cons.occupied_len();
                         if !primed {
                             if occ >= target_fill {
@@ -1368,6 +1486,10 @@ mod win_impl {
 
                         if underran {
                             telemetry_ref.underruns.fetch_add(1, Ordering::Relaxed);
+                            if mode == "studio" && target_fill < max_target_fill {
+                                target_fill = (target_fill + (burst_unit / 4).max(32))
+                                    .min(max_target_fill);
+                            }
                         }
                         telemetry_ref
                             .peak_bits

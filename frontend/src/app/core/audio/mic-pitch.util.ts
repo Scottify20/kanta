@@ -57,6 +57,8 @@ export interface MicPitchSample {
   clarity: number;
   rmsDb: number;
   isSinging: boolean;
+  /** Immediate bleed-gated voicing flag (not delayed by UI/ducking attackMs). */
+  voiced?: boolean;
   bleedRejected: boolean;
 }
 
@@ -219,6 +221,7 @@ export const MIC_MATCH_MIX_ENABLED_KEY = 'kanta.mic.matchMixLoudness';
 export const MIC_FEEDBACK_GUARD_KEY = 'kanta.mic.feedbackGuardEnabled';
 export const MIC_GATE_ENABLED_KEY = 'kanta.mic.gateEnabled';
 export const MIC_GATE_THRESHOLD_KEY = 'kanta.mic.gateThresholdDb';
+export const MIC_PITCH_SYNC_OFFSET_MS_KEY = 'kanta.mic.pitchSyncOffsetMs';
 export const MIC_CAL_PROFILES_KEY = 'kanta.mic.calibrationProfiles.v2';
 export const MIC_CAL_EQ_ENABLED_KEY = 'kanta.mic.calibrationEqEnabled';
 export const MIC_CAL_LEVELER_ENABLED_KEY = 'kanta.mic.calibrationLevelerEnabled';
@@ -232,24 +235,24 @@ const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 
 
 export const SENSITIVITY_PRESETS: Record<MicSensitivity, SensitivityPreset> = {
   sensitive: {
-    rmsDbThreshold: -44,
-    noiseMarginDb: 6,
-    clarityThreshold: 0.56,
-    attackMs: 70,
-    releaseMs: 360,
+    rmsDbThreshold: -48,
+    noiseMarginDb: 5,
+    clarityThreshold: 0.48,
+    attackMs: 60,
+    releaseMs: 380,
   },
   balanced: {
-    rmsDbThreshold: -37,
-    noiseMarginDb: 8,
-    clarityThreshold: 0.65,
-    attackMs: 90,
-    releaseMs: 320,
+    rmsDbThreshold: -42,
+    noiseMarginDb: 6,
+    clarityThreshold: 0.56,
+    attackMs: 80,
+    releaseMs: 340,
   },
   strict: {
-    rmsDbThreshold: -30,
-    noiseMarginDb: 10,
-    clarityThreshold: 0.74,
-    attackMs: 115,
+    rmsDbThreshold: -32,
+    noiseMarginDb: 9,
+    clarityThreshold: 0.70,
+    attackMs: 105,
     releaseMs: 280,
   },
 };

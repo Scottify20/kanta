@@ -583,7 +583,7 @@ class PitchGuideWaterfallAndPersistenceTests(unittest.TestCase):
         ):
             payload = pitch_guide.build_and_save_pitch_guide(self.song, force=True)
 
-        self.assertEqual(payload["version"], 2)
+        self.assertEqual(payload["version"], pitch_guide.PITCH_GUIDE_VERSION)
         self.assertEqual(payload["tier"], 3)
         self.assertEqual(payload["source"], "combined_vocals_f0")
         self.assertTrue(payload["flags"]["lead_yield_fallback"])
@@ -650,7 +650,7 @@ class PitchGuideWaterfallAndPersistenceTests(unittest.TestCase):
         ):
             payload = pitch_guide.build_and_save_pitch_guide(self.song, force=True)
 
-        self.assertEqual(payload["version"], 2)
+        self.assertEqual(payload["version"], pitch_guide.PITCH_GUIDE_VERSION)
         self.assertEqual(payload["tier"], 2)
         self.assertEqual(payload["source"], "lead_vocals_f0")
         self.assertFalse(payload["flags"]["lead_yield_fallback"])
@@ -761,11 +761,11 @@ class PitchGuideAPITests(unittest.IsolatedAsyncioTestCase):
         ):
             regen = await song_analysis.get_song_pitch_guide("Artist", "Album", "Song", refresh=False)
             self.assertFalse(regen["cached"])
-            self.assertEqual(regen["version"], 2)
+            self.assertEqual(regen["version"], pitch_guide.PITCH_GUIDE_VERSION)
 
             cached_res = await song_analysis.get_song_pitch_guide("Artist", "Album", "Song", refresh=False)
             self.assertTrue(cached_res["cached"])
-            self.assertEqual(cached_res["version"], 2)
+            self.assertEqual(cached_res["version"], pitch_guide.PITCH_GUIDE_VERSION)
 
 
 class PitchGuideUpgradeHookTests(unittest.TestCase):
@@ -876,6 +876,43 @@ class StemSplitHealthTests(unittest.TestCase):
 
             pitch_guide.invalidate_pitch_guide(song_dir)
             self.assertFalse((song_dir / "melody" / pitch_guide.PITCH_GUIDE_FILE).exists())
+
+    def test_tier1_midi_lyric_gating_removes_instrumental_solos(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            song_dir = Path(tmp).resolve() / "Artist" / "Album" / "Song"
+            song_dir.mkdir(parents=True)
+            (song_dir / "Song.flac").write_bytes(b"audio")
+            midi_notes = [
+                # Instrumental solo notes far outside any lyric span
+                {"start_ms": 500, "end_ms": 900, "midi": 64, "velocity": 0.8},
+                {"start_ms": 1000, "end_ms": 1400, "midi": 67, "velocity": 0.8},
+            ] + [
+                {"start_ms": 10000 + i * 500, "end_ms": 10400 + i * 500, "midi": 60, "velocity": 0.8}
+                for i in range(10)
+            ]
+            fake_midi = {
+                "source": "midi_aligned",
+                "alignment_confidence": 0.98,
+                "octave_shift": 0,
+                "musical_key": "C major",
+                "duration_ms": 20000,
+                "notes": midi_notes,
+            }
+            fake_lyrics = [
+                {"start_ms": 10000, "end_ms": 11500},
+                {"start_ms": 11500, "end_ms": 13000},
+                {"start_ms": 13000, "end_ms": 14500},
+                {"start_ms": 14500, "end_ms": 16000},
+            ]
+            with (
+                patch.object(pitch_guide, "build_midi_pitch_reference", return_value=fake_midi),
+                patch("app.services.midi.align.load_song_lyric_lines", return_value=fake_lyrics),
+            ):
+                payload = pitch_guide.build_and_save_pitch_guide(song_dir, force=True, mode="audio")
+            self.assertEqual(payload["tier"], 1)
+            self.assertTrue(payload["flags"]["lyrics_gated"])
+            self.assertEqual(len(payload["notes"]), 10)
+            self.assertTrue(all(n["start_ms"] >= 10000 for n in payload["notes"]))
 
 
 if __name__ == "__main__":

@@ -334,6 +334,16 @@ export class AudioPlayerService {
     return this.playbackMode() === 'audio' ? this.stems.getOutputLatencySeconds() : 0;
   }
 
+  /** Total playback pipeline latency (stretch worklet + Web Audio output buffer) in seconds. */
+  getOutputLatencySeconds(): number {
+    const stemSec = this.getStemOutputLatencySeconds();
+    const ctx = this.context;
+    if (!ctx || ctx.state !== 'running') return stemSec;
+    const base = Number.isFinite(ctx.baseLatency) ? Math.max(0, ctx.baseLatency) : 0;
+    const out = Number.isFinite(ctx.outputLatency) ? Math.max(0, ctx.outputLatency) : 0;
+    return stemSec + Math.min(0.18, base + out);
+  }
+
   /**
    * Normalized 0..1.5 playback loudness scalar for live-mic speaker-bleed rejection.
    * Returns 0 whenever playback is paused so singing a cappella is never gated out.

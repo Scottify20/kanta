@@ -315,6 +315,7 @@
   <app-scoring-recap-modal
     [recap]="controller.pitchScoring.activeRecap()"
     [countdownSec]="controller.pitchScoring.recapCountdownSec()"
+    [countdownTotalSec]="controller.pitchScoring.recapCountdownTotalSec()"
     [countdownPaused]="controller.pitchScoring.recapCountdownPaused()"
     (dismiss)="controller.pitchScoring.dismissRecap(false)"
     (advanceNext)="controller.pitchScoring.dismissRecap(true)"

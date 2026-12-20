@@ -8,8 +8,8 @@ const MIN_DETECT_HZ: f32 = 60.0;
 const MAX_DETECT_HZ: f32 = 1150.0;
 const MIN_VOICED_HZ: f32 = 65.0;
 const MAX_VOICED_HZ: f32 = 1100.0;
-const MIN_VOICED_CLARITY: f32 = 0.45;
-const SILENCE_RMS_THRESHOLD: f32 = 0.0018;
+const MIN_VOICED_CLARITY: f32 = 0.40;
+const SILENCE_RMS_THRESHOLD: f32 = 0.0012;
 const MAX_KEY_MAXIMA: usize = 64;
 
 #[inline]
@@ -162,9 +162,9 @@ impl PitchAnalyzer {
         };
         let ds_sr = sr_f / (decim as f32);
 
-        let hop_samples = ((sr_f * 0.020).round() as usize).max(64);
-        let target_win = (sr_f * 0.0427).round() as usize;
-        let min_win = if sr >= 44_100 { 2048 } else { 512 };
+        let hop_samples = ((sr_f * 0.015).round() as usize).max(64);
+        let target_win = (sr_f * 0.038).round() as usize;
+        let min_win = if sr >= 44_100 { 1792 } else { 512 };
         let raw_win = target_win.max(min_win).clamp(512, 4096);
         let window_samples = ((raw_win + decim - 1) / decim) * decim;
 

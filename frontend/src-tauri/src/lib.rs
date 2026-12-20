@@ -993,7 +993,15 @@ pub fn run() {
         .fullscreen(false)
         .theme(Some(tauri::Theme::Dark))
         .background_color(Color(18, 22, 29, 255))
-        .disable_drag_drop_handler();
+        .disable_drag_drop_handler()
+        .on_page_load(|window, payload| {
+          // Stop orphaned WASAPI threads & dead pitch telemetry IPC channels across F5 reloads.
+          if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+            if let Ok(mut mon) = window.state::<AudioMonitorState>().0.lock() {
+              mon.stop();
+            }
+          }
+        });
 
       #[cfg(windows)]
       {

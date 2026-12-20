@@ -18,6 +18,7 @@ import { PartySessionService } from '../party/party-session.service';
 import { PlaybackSettingsService } from '../playback/playback-settings.service';
 import { AudioPlayerService } from './audio-player.service';
 import { MicPitchService } from './mic-pitch.service';
+import { MidiKaraokePlayerService } from './midi-karaoke-player.service';
 import { PitchGuideService } from './pitch-guide.service';
 import {
   HardestPhraseInfo,
@@ -48,6 +49,7 @@ function buildSongKey(song: Pick<SongManifest, 'artist' | 'album' | 'title'>): s
 export class PitchScoringService {
   private readonly audioPlayer = inject(AudioPlayerService);
   private readonly micPitch = inject(MicPitchService);
+  private readonly midiPlayer = inject(MidiKaraokePlayerService, { optional: true });
   private readonly pitchGuide = inject(PitchGuideService);
   private readonly playbackSettings = inject(PlaybackSettingsService);
   private readonly party = inject(PartySessionService);
@@ -64,6 +66,7 @@ export class PitchScoringService {
   readonly liveScorable = signal<boolean>(true);
   readonly activeRecap = signal<PerformanceRecap | null>(null);
   readonly recapCountdownSec = signal<number | null>(null);
+  readonly recapCountdownTotalSec = signal<number | null>(null);
   readonly recapCountdownPaused = signal<boolean>(false);
 
   readonly isPillVisible = computed(
@@ -253,10 +256,22 @@ export class PitchScoringService {
     } else {
       this.stopCountdown();
       this.recapCountdownSec.set(null);
+      this.recapCountdownTotalSec.set(null);
     }
 
     if (recap.scorable && recap.score !== null && recap.subMetrics && recap.singerId) {
       this.persistPerformance(recap);
+    }
+
+    // Play a tasteful SoundFont recap fanfare when available.
+    try {
+      const bus = this.audioPlayer.getAuxBus?.();
+      if (bus && this.midiPlayer?.playRecapFanfare) {
+        const rankKey = recap.scorable && recap.rank ? recap.rank : 'free';
+        void this.midiPlayer.playRecapFanfare(rankKey, recap.isNewBest, bus.context, bus.input);
+      }
+    } catch {
+      // Non-fatal if audio context or SoundFont is unavailable.
     }
 
     return recap;
@@ -315,8 +330,10 @@ export class PitchScoringService {
 
   dismissRecap(advanceNext: boolean): void {
     const hadRecap = this.activeRecap() !== null;
+    this.midiPlayer?.stopRecapFanfare?.();
     this.stopCountdown();
     this.recapCountdownSec.set(null);
+    this.recapCountdownTotalSec.set(null);
     this.recapCountdownPaused.set(false);
     this.activeRecap.set(null);
     if (hadRecap && advanceNext) {
@@ -325,8 +342,10 @@ export class PitchScoringService {
   }
 
   singAgainFromRecap(): void {
+    this.midiPlayer?.stopRecapFanfare?.();
     this.stopCountdown();
     this.recapCountdownSec.set(null);
+    this.recapCountdownTotalSec.set(null);
     this.recapCountdownPaused.set(false);
     this.activeRecap.set(null);
     const guide = this.pitchGuide.guide();
@@ -347,8 +366,10 @@ export class PitchScoringService {
   loopHardestPhraseFromRecap(): void {
     const phrase = this.activeRecap()?.hardestPhrase;
     if (!phrase) return;
+    this.midiPlayer?.stopRecapFanfare?.();
     this.stopCountdown();
     this.recapCountdownSec.set(null);
+    this.recapCountdownTotalSec.set(null);
     this.recapCountdownPaused.set(false);
     this.activeRecap.set(null);
     this.handlers?.onLoopHardestPhrase(phrase);
@@ -368,6 +389,7 @@ export class PitchScoringService {
   private startCountdown(seconds: number): void {
     this.stopCountdown();
     const initial = Math.max(1, Math.round(seconds));
+    this.recapCountdownTotalSec.set(initial);
     this.recapCountdownSec.set(initial);
     this.ngZone.runOutsideAngular(() => {
       this.countdownTimer = setInterval(() => {

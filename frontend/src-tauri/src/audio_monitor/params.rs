@@ -28,6 +28,8 @@ pub struct MonitorStatus {
     pub estimated_roundtrip_ms: f32,
     pub low_latency_shared: bool,
     #[serde(default)]
+    pub exclusive_capture: bool,
+    #[serde(default)]
     pub input_channels: u16,
     #[serde(default)]
     pub underruns: u32,
@@ -54,6 +56,7 @@ impl Default for MonitorStatus {
             render_period_frames: 0,
             estimated_roundtrip_ms: 0.0,
             low_latency_shared: false,
+            exclusive_capture: false,
             input_channels: 0,
             underruns: 0,
             overruns: 0,

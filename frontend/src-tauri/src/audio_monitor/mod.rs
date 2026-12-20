@@ -29,13 +29,20 @@ pub fn mic_monitor_start(
     input_hint: Option<String>,
     output_hint: Option<String>,
     capture_mode: Option<String>,
+    exclusive_capture: Option<bool>,
     params: Option<MonitorParams>,
 ) -> Result<MonitorStatus, String> {
     let mut engine = state.0.lock().map_err(|e| e.to_string())?;
     if let Some(p) = params {
         engine.update_params(p);
     }
-    engine.start(input_hint, output_hint, capture_mode, Some(app))
+    engine.start(
+        input_hint,
+        output_hint,
+        capture_mode,
+        exclusive_capture.unwrap_or(false),
+        Some(app),
+    )
 }
 
 #[tauri::command]

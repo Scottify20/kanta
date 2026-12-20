@@ -970,6 +970,22 @@
                 (change)="setPreferNativeMonitor($event)"
               />
             </label>
+
+            @if (micPitch.nativeMonitor.preferNative()) {
+              <label class="drawer-toggle-row">
+                <span class="row-copy">
+                  <span class="drawer-label">Exclusive mic capture</span>
+                  <span class="row-sub">Bypass Windows mic mixer (auto-falls back if busy)</span>
+                </span>
+                <input
+                  class="switch is-compact"
+                  type="checkbox"
+                  role="switch"
+                  [checked]="micPitch.nativeMonitor.exclusiveCapture()"
+                  (change)="setExclusiveCapture($event)"
+                />
+              </label>
+            }
           }
         </div>
       </div>

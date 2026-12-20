@@ -217,8 +217,21 @@ export class PitchGuideRibbon {
         this.renderer.resize(rect.width, rect.height, rootPx);
         this.drawOnce(performance.now());
       };
+      const onContextLost = (ev: Event): void => {
+        ev.preventDefault();
+        this.stopLoop();
+      };
+      const onContextRestored = (): void => {
+        this.renderer = new PitchRibbonRenderer(canvas);
+        syncSize();
+        if (untracked(() => this.playing())) {
+          this.startLoop();
+        }
+      };
 
       this.ngZone.runOutsideAngular(() => {
+        canvas.addEventListener('contextlost', onContextLost);
+        canvas.addEventListener('contextrestored', onContextRestored);
         this.resizeObserver = new ResizeObserver(syncSize);
         this.resizeObserver.observe(shell);
         syncSize();
@@ -227,7 +240,11 @@ export class PitchGuideRibbon {
         }
       });
 
-      onCleanup(() => this.teardown());
+      onCleanup(() => {
+        canvas.removeEventListener('contextlost', onContextLost);
+        canvas.removeEventListener('contextrestored', onContextRestored);
+        this.teardown();
+      });
     });
 
     // Reset clock and renderer cleanly on track change.
@@ -404,6 +421,7 @@ export class PitchGuideRibbon {
         reducedMotion: this.reducedMotion,
         showWords: this.showWords(),
         expanded: this.expanded(),
+        isPlaying: this.playing(),
         loopStartMs: startSec !== null ? startSec * 1000 : null,
         loopEndMs: endSec !== null ? endSec * 1000 : null,
         loopEnabled: this.practiceLoop.activeLoop(),

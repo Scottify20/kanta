@@ -379,4 +379,123 @@ describe('psychoacoustic pitch scoring engine', () => {
       song.vocal_max_hz * 2 ** (recWithLearned.semitones / 12) > baseSinger.maxHz * 1.001,
     );
   });
+
+  it('scores immediate voiced frames even before UI attackMs flips isSinging to true', () => {
+    const guide = makeGuide(makeLongNotes(16, { confidence: 0.95 }), 1);
+    const session = new PitchScoringSession(guide, 0, 'standard', true);
+    for (const n of guide.notes) {
+      feedNoteFrames(session, n.start_ms, n.end_ms, 60, 20, { isSinging: false, voiced: true });
+    }
+    const recap = session.finalize(defaultMeta());
+    expect(recap.scorable).toBe(true);
+    expect(recap.subMetrics?.pitchAccuracy).toBeGreaterThanOrEqual(99);
+    expect(recap.score).toBeGreaterThanOrEqual(95);
+  });
+
+  it('evaluates short notes via grace fallback when frames land inside note bounds but outside shrunk core', () => {
+    const shortNotes = [];
+    for (let i = 0; i < 65; i++) {
+      shortNotes.push({
+        start_ms: 500 + i * 320,
+        end_ms: 500 + i * 320 + 160,
+        midi_note: 64,
+        midi_exact: 64,
+        confidence: 0.95,
+        energy_db: -14,
+        vibrato: false,
+        glide: false,
+        spoken: false,
+        harmony: false,
+      });
+    }
+    const guide = makeGuide(shortNotes, 1);
+    const session = new PitchScoringSession(guide, 0, 'casual', false);
+    for (const n of guide.notes) {
+      // Single voiced frame right near the onset (inside [start_ms, end_ms], before coreStartMs)
+      session.ingestSample({
+        songTimeMs: n.start_ms + 15,
+        midi: 64,
+        clarity: 0.92,
+        rmsDb: -16,
+        isSinging: false,
+        voiced: true,
+        bleedRejected: false,
+      });
+    }
+    const recap = session.finalize(defaultMeta());
+    expect(recap.scorable).toBe(true);
+    expect(recap.subMetrics?.pitchAccuracy).toBeGreaterThanOrEqual(95);
+  });
+
+  it('caps breath sustain expectations on long notes in Casual mode', () => {
+    const longNotes = makeLongNotes(8, { confidence: 0.95 }).map((n, i) => ({
+      ...n,
+      start_ms: i * 4000,
+      end_ms: i * 4000 + 3500,
+    }));
+    const guide = makeGuide(longNotes, 1);
+    const casual = new PitchScoringSession(guide, 0, 'casual', false);
+    const studio = new PitchScoringSession(guide, 0, 'studio', true);
+
+    for (const n of guide.notes) {
+      // Sing dead-on for the first 1.1s of each 3.5s note before taking a breath.
+      feedNoteFrames(casual, n.start_ms, n.start_ms + 1100, 60, 25);
+      feedNoteFrames(studio, n.start_ms, n.start_ms + 1100, 60, 25);
+    }
+
+    const cRecap = casual.finalize(defaultMeta());
+    const sRecap = studio.finalize(defaultMeta());
+    expect(cRecap.subMetrics.timingPhrasing).toBeGreaterThanOrEqual(95);
+    expect(cRecap.subMetrics.timingPhrasing).toBeGreaterThan(sRecap.subMetrics.timingPhrasing);
+  });
+
+  it('forgives in-key vocal curls only when target note was locked and keeps off-key singing low', () => {
+    const guide = makeGuide(makeLongNotes(16, { confidence: 0.95 }), 1); // C major, target C4 (60)
+    const curlSession = new PitchScoringSession(guide, 0, 'casual', false);
+    const wrongKeySession = new PitchScoringSession(guide, 0, 'casual', false);
+
+    for (const n of guide.notes) {
+      // First 60% dead-on C4 (60), final 40% expressive curl up to D4 (62, in key) -> forgiven.
+      feedNoteFrames(curlSession, n.start_ms, n.end_ms, (t) =>
+        t < n.start_ms + 480 ? 60 : 62,
+      );
+      // Persistently +2.5 semitones wrong (62.5) -> must still score low (<45).
+      feedNoteFrames(wrongKeySession, n.start_ms, n.end_ms, 62.5);
+    }
+
+    const curlRecap = curlSession.finalize(defaultMeta());
+    const wrongRecap = wrongKeySession.finalize(defaultMeta());
+    expect(curlRecap.subMetrics.pitchAccuracy).toBeGreaterThanOrEqual(88);
+    expect(wrongRecap.score).toBeLessThan(45);
+  });
+
+  it('snaps quantized MIDI boundary edges within ±100ms in Casual when neighbor matches', () => {
+    const notes = [];
+    for (let i = 0; i < 16; i++) {
+      notes.push({
+        start_ms: i * 1000,
+        end_ms: i * 1000 + 800,
+        midi_note: i % 2 === 0 ? 60 : 64,
+        midi_exact: i % 2 === 0 ? 60 : 64,
+        confidence: 0.95,
+        energy_db: -12,
+        vibrato: false,
+        glide: false,
+        spoken: false,
+        harmony: false,
+      });
+    }
+    const guide = makeGuide(notes, 1);
+    const casual = new PitchScoringSession(guide, 0, 'casual', false);
+    const studio = new PitchScoringSession(guide, 0, 'studio', true);
+
+    for (const n of guide.notes) {
+      // Sung 70ms early into each note boundary
+      feedNoteFrames(casual, Math.max(0, n.start_ms - 70), n.end_ms - 70, n.midi_exact, 25);
+      feedNoteFrames(studio, Math.max(0, n.start_ms - 70), n.end_ms - 70, n.midi_exact, 25);
+    }
+
+    expect(casual.finalize(defaultMeta()).subMetrics.pitchAccuracy).toBeGreaterThanOrEqual(96);
+    expect(studio.finalize(defaultMeta()).subMetrics.pitchAccuracy).toBeGreaterThanOrEqual(90);
+  });
 });

@@ -39,6 +39,8 @@ export interface ScoringFrameInput {
   clarity: number;
   rmsDb: number;
   isSinging: boolean;
+  /** Immediate bleed-gated voicing flag (not delayed by UI/ducking attackMs). */
+  voiced?: boolean;
   bleedRejected: boolean;
 }
 
@@ -229,8 +231,8 @@ export function computeGraceWindow(
   let onset = config.onsetGraceMs + (note.glide ? 30 : 0);
   let offset = config.offsetGraceMs;
   if (dur < onset + offset + 40) {
-    onset = Math.min(onset, dur * 0.35);
-    offset = Math.min(offset, dur * 0.25);
+    onset = Math.min(onset, dur * 0.22);
+    offset = Math.min(offset, dur * 0.18);
   }
   const coreStartMs = note.start_ms + onset;
   const coreEndMs = Math.max(coreStartMs, note.end_ms - offset);
@@ -295,6 +297,17 @@ interface NoteAcc {
   claritySum: number;
   rmsDbSum: number;
   rmsCount: number;
+  lockedFrameCount: number;
+  curlCreditSum: number;
+  // Short-note (<= 240 ms) fallback accumulators for voiced frames inside [start_ms, end_ms]
+  // when none landed inside the shrunk core window.
+  graceFrameCount: number;
+  graceCoveredMs: number;
+  graceSignedCentsSum: number;
+  graceSignedCentsSqSum: number;
+  graceFramePitchScoreSum: number;
+  graceRawMidiSum: number;
+  graceClaritySum: number;
   noteWeightedConfidence: number;
   isFusedOrRecovered: boolean;
 }
@@ -356,6 +369,8 @@ export class PitchScoringSession {
   readonly strictUnison: boolean;
   readonly weightedScorableMs: number;
   private readonly notes: NoteAcc[];
+  private readonly baseScalePcs: readonly number[];
+  private scaleBitmask = 0;
   private prevSampleSongMs: number | null = null;
   private transposeSemitones: number;
   private latestSongMs = 0;
@@ -370,6 +385,10 @@ export class PitchScoringSession {
     this.strictUnison = difficulty === 'studio' ? true : difficulty === 'casual' ? false : strictUnison;
     this.config = resolveScoringConfig(difficulty, this.strictUnison);
     this.transposeSemitones = Number.isFinite(transposeSemitones) ? transposeSemitones : 0;
+    this.baseScalePcs = Array.isArray(guide.payload.scale_pitch_classes)
+      ? guide.payload.scale_pitch_classes.filter((p) => Number.isFinite(p))
+      : [];
+    this.rebuildScaleMask();
 
     const list: NoteAcc[] = [];
     let weightedMs = 0;
@@ -408,6 +427,15 @@ export class PitchScoringSession {
         claritySum: 0,
         rmsDbSum: 0,
         rmsCount: 0,
+        lockedFrameCount: 0,
+        curlCreditSum: 0,
+        graceFrameCount: 0,
+        graceCoveredMs: 0,
+        graceSignedCentsSum: 0,
+        graceSignedCentsSqSum: 0,
+        graceFramePitchScoreSum: 0,
+        graceRawMidiSum: 0,
+        graceClaritySum: 0,
         noteWeightedConfidence: this.tier === 1 ? Math.max(0.85, rawConf) : rawConf,
         isFusedOrRecovered: Boolean(note.recovered || note.fused || note.harmony),
       });
@@ -427,19 +455,37 @@ export class PitchScoringSession {
     );
   }
 
+  private rebuildScaleMask(): void {
+    let mask = 0;
+    const shift = Math.round(this.transposeSemitones);
+    for (const pc of this.baseScalePcs) {
+      const shifted = (((Math.round(pc) + shift) % 12) + 12) % 12;
+      mask |= 1 << shifted;
+    }
+    this.scaleBitmask = mask;
+  }
+
+  private isInKeyPitch(midi: number): boolean {
+    if (this.scaleBitmask === 0) return false;
+    const pc = ((Math.round(midi) % 12) + 12) % 12;
+    return (this.scaleBitmask & (1 << pc)) !== 0;
+  }
+
   updateTranspose(transposeSemitones: number): void {
     const next = Number.isFinite(transposeSemitones) ? transposeSemitones : 0;
     if (next === this.transposeSemitones) return;
     this.transposeSemitones = next;
+    this.rebuildScaleMask();
     for (const acc of this.notes) {
       acc.targetMidi = acc.note.midi_exact + next;
     }
   }
 
-  private findMatchingNoteIndex(songTimeMs: number): number {
+  private findMatchingNoteIndex(songTimeMs: number, sungMidi: number | null = null): number {
     const n = this.notes.length;
     if (n === 0) return -1;
 
+    let idx = -1;
     let lo = 0;
     let hi = n - 1;
     while (lo <= hi) {
@@ -450,9 +496,82 @@ export class PitchScoringSession {
       } else if (songTimeMs > item.note.end_ms) {
         lo = mid + 1;
       } else {
-        return mid;
+        idx = mid;
+        break;
       }
     }
+
+    // Quantized-MIDI rubato / legato boundary snap (Casual ±100 ms, Standard ±60 ms, Studio 0 ms).
+    // Only snaps when nominal note error > 140¢ AND an adjacent neighbor matches within <= 70¢.
+    const snapMs =
+      this.config.difficulty === 'casual' ? 100 : this.config.difficulty === 'standard' ? 60 : 0;
+    if (snapMs > 0 && sungMidi !== null && Number.isFinite(sungMidi)) {
+      if (idx >= 0) {
+        const cur = this.notes[idx];
+        const curErr = Math.abs(
+          computeSignedErrorCents(sungMidi, cur.targetMidi, this.config.octaveFold),
+        );
+        if (curErr > 140) {
+          let bestIdx = idx;
+          let bestErr = 70.001;
+          if (idx > 0 && songTimeMs - cur.note.start_ms <= snapMs) {
+            const prev = this.notes[idx - 1];
+            if (songTimeMs - prev.note.end_ms <= snapMs + 40) {
+              const pErr = Math.abs(
+                computeSignedErrorCents(sungMidi, prev.targetMidi, this.config.octaveFold),
+              );
+              if (pErr < bestErr) {
+                bestErr = pErr;
+                bestIdx = idx - 1;
+              }
+            }
+          }
+          if (idx + 1 < n && cur.note.end_ms - songTimeMs <= snapMs) {
+            const nxt = this.notes[idx + 1];
+            if (nxt.note.start_ms - songTimeMs <= snapMs + 40) {
+              const nErr = Math.abs(
+                computeSignedErrorCents(sungMidi, nxt.targetMidi, this.config.octaveFold),
+              );
+              if (nErr < bestErr) {
+                bestIdx = idx + 1;
+              }
+            }
+          }
+          return bestIdx;
+        }
+        return idx;
+      }
+
+      // Check gap edges on either side within snapMs.
+      let bestGapIdx = -1;
+      let bestGapErr = 70.001;
+      if (lo > 0) {
+        const prev = this.notes[lo - 1];
+        if (songTimeMs - prev.note.end_ms <= snapMs) {
+          const pErr = Math.abs(
+            computeSignedErrorCents(sungMidi, prev.targetMidi, this.config.octaveFold),
+          );
+          if (pErr < bestGapErr) {
+            bestGapErr = pErr;
+            bestGapIdx = lo - 1;
+          }
+        }
+      }
+      if (lo >= 0 && lo < n) {
+        const nxt = this.notes[lo];
+        if (nxt.note.start_ms - songTimeMs <= snapMs) {
+          const nErr = Math.abs(
+            computeSignedErrorCents(sungMidi, nxt.targetMidi, this.config.octaveFold),
+          );
+          if (nErr < bestGapErr) {
+            bestGapIdx = lo;
+          }
+        }
+      }
+      if (bestGapIdx >= 0) return bestGapIdx;
+    }
+
+    if (idx >= 0) return idx;
 
     // Small onset lookahead (120 ms) strictly for measuring early phrase entrances without penalty.
     const nextIdx = lo;
@@ -466,9 +585,10 @@ export class PitchScoringSession {
   }
 
   ingestSample(sample: ScoringFrameInput): void {
+    const activeVoice = sample.voiced ?? sample.isSinging;
     if (
       !this.scorable ||
-      !sample.isSinging ||
+      !activeVoice ||
       sample.bleedRejected ||
       sample.midi === null ||
       !Number.isFinite(sample.midi)
@@ -483,7 +603,7 @@ export class PitchScoringSession {
     if (!Number.isFinite(tMs) || tMs < 0) return;
     if (tMs > this.latestSongMs) this.latestSongMs = tMs;
 
-    const idx = this.findMatchingNoteIndex(tMs);
+    const idx = this.findMatchingNoteIndex(tMs, sample.midi);
     if (idx < 0) {
       this.prevSampleSongMs = tMs;
       return;
@@ -503,8 +623,30 @@ export class PitchScoringSession {
       acc.lastSungMs = tMs;
     }
 
-    // Consonant/onset & offset grace windows are strictly excluded from pitch accuracy penalties.
+    // Consonant/onset & offset grace windows are strictly excluded from pitch accuracy penalties,
+    // except kept as a fallback strictly for short notes (<= 240 ms) that miss the tiny core window.
     if (tMs < acc.coreStartMs || tMs > acc.coreEndMs) {
+      if (acc.durMs <= 240 && tMs >= acc.note.start_ms && tMs <= acc.note.end_ms) {
+        const signedCents = computeSignedErrorCents(
+          sample.midi,
+          acc.targetMidi,
+          this.config.octaveFold,
+        );
+        const band = this.config.targetBandCents + acc.policy.toleranceBonusCents;
+        const outer = this.config.outerZeroCents + acc.policy.toleranceBonusCents * 1.5;
+        const frameScore = scoreErrorCents(Math.abs(signedCents), band, outer);
+        acc.graceFrameCount += 1;
+        acc.graceCoveredMs = Math.min(Math.max(acc.durMs, 40), acc.graceCoveredMs + dt);
+        acc.graceSignedCentsSum += signedCents;
+        acc.graceSignedCentsSqSum += signedCents * signedCents;
+        acc.graceFramePitchScoreSum += frameScore;
+        acc.graceRawMidiSum += sample.midi;
+        acc.graceClaritySum += clamp(sample.clarity ?? 0.75, 0, 1);
+        if (Number.isFinite(sample.rmsDb) && sample.rmsDb > -90) {
+          acc.rmsDbSum += sample.rmsDb;
+          acc.rmsCount += 1;
+        }
+      }
       return;
     }
 
@@ -513,15 +655,31 @@ export class PitchScoringSession {
       acc.targetMidi,
       this.config.octaveFold,
     );
+    const absCents = Math.abs(signedCents);
     const band = this.config.targetBandCents + acc.policy.toleranceBonusCents;
     const outer = this.config.outerZeroCents + acc.policy.toleranceBonusCents * 1.5;
-    const frameScore = scoreErrorCents(Math.abs(signedCents), band, outer);
+    const frameScore = scoreErrorCents(absCents, band, outer);
+
+    if (absCents <= band) {
+      acc.lockedFrameCount += 1;
+    }
+    let curlScore = frameScore;
+    if (
+      this.config.difficulty !== 'studio' &&
+      absCents > band &&
+      absCents <= 320 &&
+      this.isInKeyPitch(sample.midi)
+    ) {
+      const curlFloor = this.config.difficulty === 'casual' ? 80 : 55;
+      curlScore = Math.max(frameScore, curlFloor);
+    }
 
     acc.coreFrameCount += 1;
     acc.coveredMs = Math.min(Math.max(acc.coreDurMs, 40), acc.coveredMs + dt);
     acc.signedCentsSum += signedCents;
     acc.signedCentsSqSum += signedCents * signedCents;
     acc.framePitchScoreSum += frameScore;
+    acc.curlCreditSum += curlScore;
     acc.rawMidiSum += sample.midi;
     acc.claritySum += clamp(sample.clarity ?? 0.75, 0, 1);
     if (Number.isFinite(sample.rmsDb) && sample.rmsDb > -90) {
@@ -531,7 +689,8 @@ export class PitchScoringSession {
   }
 
   private evaluateNote(acc: NoteAcc): EvaluatedNoteResult {
-    const sung = acc.coreFrameCount > 0;
+    const useGraceFallback = acc.coreFrameCount === 0 && acc.graceFrameCount > 0;
+    const sung = acc.coreFrameCount > 0 || useGraceFallback;
     if (!sung) {
       return {
         acc,
@@ -545,33 +704,79 @@ export class PitchScoringSession {
       };
     }
 
-    const n = acc.coreFrameCount;
-    const meanSignedCents = acc.signedCentsSum / n;
-    const meanSungMidi = acc.rawMidiSum / n;
+    const n = useGraceFallback ? acc.graceFrameCount : acc.coreFrameCount;
+    const signedCentsSum = useGraceFallback ? acc.graceSignedCentsSum : acc.signedCentsSum;
+    const signedCentsSqSum = useGraceFallback ? acc.graceSignedCentsSqSum : acc.signedCentsSqSum;
+    const framePitchScoreSum = useGraceFallback
+      ? acc.graceFramePitchScoreSum
+      : acc.framePitchScoreSum;
+    const rawMidiSum = useGraceFallback ? acc.graceRawMidiSum : acc.rawMidiSum;
+    const claritySum = useGraceFallback ? acc.graceClaritySum : acc.claritySum;
+    const coveredMs = useGraceFallback ? acc.graceCoveredMs : acc.coveredMs;
+    const refDurMs = useGraceFallback ? acc.durMs : acc.coreDurMs;
+
+    const meanSignedCents = signedCentsSum / n;
+    const meanSungMidi = rawMidiSum / n;
     const band = this.config.targetBandCents + acc.policy.toleranceBonusCents;
     const outer = this.config.outerZeroCents + acc.policy.toleranceBonusCents * 1.5;
 
-    // Vibrato-flagged notes are evaluated against their center pitch so expressive oscillation is never penalized.
+    // In-key vocal curl / melisma grace: only credited if the singer actually locked onto
+    // the target note for >= 30% of frames (prevents rewarding wrong notes that happen to be in-key).
+    const useCurlCredit =
+      !useGraceFallback &&
+      this.config.difficulty !== 'studio' &&
+      acc.lockedFrameCount / n >= 0.3;
+    const effectiveFrameSum = useCurlCredit ? acc.curlCreditSum : framePitchScoreSum;
+    const rawFrameAvg = effectiveFrameSum / n;
+    const centerPitchScore = scoreErrorCents(Math.abs(meanSignedCents), band, outer);
+
+    // Vibrato-flagged notes evaluate against center pitch; Casual blends center pitch so 1-2 scoop
+    // frames don't harshly drag down an otherwise solid note.
     const pitchScore = acc.note.vibrato
-      ? scoreErrorCents(Math.abs(meanSignedCents), band, outer)
-      : acc.framePitchScoreSum / n;
+      ? centerPitchScore
+      : this.config.difficulty === 'casual'
+        ? Math.max(rawFrameAvg, 0.55 * rawFrameAvg + 0.45 * centerPitchScore)
+        : rawFrameAvg;
 
     // Tone & Stability: variance around center pitch (vibrato-aware free std) + worklet voicing clarity.
-    const variance = Math.max(0, acc.signedCentsSqSum / n - meanSignedCents * meanSignedCents);
+    const variance = Math.max(0, signedCentsSqSum / n - meanSignedCents * meanSignedCents);
     const stdCents = Math.sqrt(variance);
-    const freeStd = acc.note.vibrato ? 65 : 28;
-    const maxStd = acc.note.vibrato ? 150 : 110;
+    const freeStd =
+      this.config.difficulty === 'casual'
+        ? 65
+        : this.config.difficulty === 'standard'
+          ? acc.note.vibrato
+            ? 65
+            : 42
+          : acc.note.vibrato
+            ? 65
+            : 28;
+    const maxStd =
+      this.config.difficulty === 'casual'
+        ? 160
+        : this.config.difficulty === 'standard'
+          ? acc.note.vibrato
+            ? 150
+            : 140
+          : acc.note.vibrato
+            ? 150
+            : 110;
     const stabilityPart =
       stdCents <= freeStd
         ? 100
         : clamp(100 * (1 - (stdCents - freeStd) / (maxStd - freeStd)), 0, 100);
-    const meanClarity = acc.claritySum / n;
+    const meanClarity = claritySum / n;
     const clarityPart = clamp((meanClarity - 0.35) / 0.5, 0, 1) * 100;
     const toneScore = 0.65 * stabilityPart + 0.35 * clarityPart;
 
-    // Timing & Phrasing: sustain completeness + onset accuracy on phrase-leading notes.
-    const sustainRatio = acc.coreDurMs > 0 ? clamp(acc.coveredMs / acc.coreDurMs, 0, 1) : 1;
-    const sustainPart = sustainRatio >= 0.72 ? 100 : (sustainRatio / 0.72) * 100;
+    // Timing & Phrasing: sustain completeness with breath-hold caps on long notes in Casual/Standard.
+    const expectedSustainMs =
+      this.config.difficulty === 'casual'
+        ? Math.min(refDurMs * 0.45, 950)
+        : this.config.difficulty === 'standard'
+          ? Math.min(refDurMs * 0.62, 1400)
+          : refDurMs * 0.72;
+    const sustainPart = expectedSustainMs <= 0 ? 100 : clamp((coveredMs / expectedSustainMs) * 100, 0, 100);
     let onsetPart = 100;
     if (acc.isPhraseStart && acc.firstSungMs !== null) {
       const onsetErr = Math.abs(acc.firstSungMs - acc.note.start_ms);
@@ -613,10 +818,11 @@ export class PitchScoringSession {
     let evaluatedNotes = 0;
 
     for (const acc of this.notes) {
-      if (acc.coreFrameCount === 0 && acc.note.start_ms > this.latestSongMs) break;
-      const passedOrSung = acc.coreFrameCount > 0 || acc.note.end_ms < this.latestSongMs - 120;
+      const hasFrames = acc.coreFrameCount > 0 || acc.graceFrameCount > 0;
+      if (!hasFrames && acc.note.start_ms > this.latestSongMs) break;
+      const passedOrSung = hasFrames || acc.note.end_ms < this.latestSongMs - 120;
       if (!passedOrSung) continue;
-      if (acc.coreFrameCount === 0) {
+      if (!hasFrames) {
         // Count missed notes lightly in live view only once clearly passed.
         const w = acc.durMs * acc.policy.weight * 0.4;
         wSum += w;
@@ -878,6 +1084,9 @@ export class PitchScoringSession {
     }
 
     const results = this.notes.map((acc) => this.evaluateNote(acc));
+    const sungNoteRatio = results.length
+      ? results.filter((r) => r.sung).length / results.length
+      : 0;
     let totalSungMs = 0;
     let totalW = 0;
     let pitchWSum = 0;
@@ -885,13 +1094,24 @@ export class PitchScoringSession {
     let timingWSum = 0;
 
     for (const r of results) {
-      const w = r.acc.durMs * r.acc.policy.weight;
-      totalW += w;
+      const baseW = r.acc.durMs * r.acc.policy.weight;
       if (r.sung) {
-        totalSungMs += r.acc.coveredMs;
-        pitchWSum += r.pitchScore * w;
-        toneWSum += r.toneScore * w;
-        timingWSum += r.timingScore * w;
+        totalW += baseW;
+        totalSungMs += r.acc.coreFrameCount > 0 ? r.acc.coveredMs : r.acc.graceCoveredMs;
+        pitchWSum += r.pitchScore * baseW;
+        toneWSum += r.toneScore * baseW;
+        timingWSum += r.timingScore * baseW;
+      } else {
+        // Forgive brief passing/breath skips (<= 600 ms) on Casual/Standard when actively singing.
+        const missFactor =
+          r.acc.durMs <= 600 && sungNoteRatio >= 0.4
+            ? this.config.difficulty === 'casual'
+              ? 0.3
+              : this.config.difficulty === 'standard'
+                ? 0.6
+                : 1.0
+            : 1.0;
+        totalW += baseW * missFactor;
       }
     }
 

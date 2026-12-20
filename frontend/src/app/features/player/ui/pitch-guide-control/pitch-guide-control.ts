@@ -145,6 +145,24 @@ export class PitchGuideControl {
 
   readonly ribbonScalePct = computed(() => Math.round(this.pitchGuide.ribbonScale() * 100));
 
+  readonly syncOffsetLabel = computed(() => {
+    const ms = this.micPitch.pitchSyncOffsetMs();
+    return ms > 0 ? `+${ms} ms` : `${ms} ms`;
+  });
+
+  onSyncOffsetInput(event: Event): void {
+    const value = Number((event.target as HTMLInputElement).value);
+    this.micPitch.setPitchSyncOffsetMs(value);
+  }
+
+  nudgeSyncOffset(delta: number): void {
+    this.micPitch.setPitchSyncOffsetMs(this.micPitch.pitchSyncOffsetMs() + delta);
+  }
+
+  resetSyncOffset(): void {
+    this.micPitch.setPitchSyncOffsetMs(0);
+  }
+
   selectMode(mode: PitchGuideMode): void {
     this.pitchGuide.setMode(mode);
   }

@@ -211,6 +211,61 @@
       </div>
     }
 
+    @if (pitchGuide.mode() !== 'off' || pitchScoring.scoringEnabled()) {
+      <div class="ribbon-display-section" data-keep-open>
+        <div class="ribbon-scale-head">
+          <strong
+            appTooltip="Shift mic timing earlier (+) or later (−) if pitch feels behind or ahead of the notes"
+          >
+            Mic sync
+          </strong>
+          <button
+            type="button"
+            class="scale-readout-btn"
+            data-keep-open
+            [disabled]="micPitch.pitchSyncOffsetMs() === 0"
+            appTooltip="Reset mic sync offset to 0 ms"
+            (click)="resetSyncOffset()"
+          >
+            {{ syncOffsetLabel() }}
+          </button>
+        </div>
+
+        <div class="ribbon-scale-row">
+          <button
+            type="button"
+            class="scale-step-btn"
+            data-keep-open
+            aria-label="Shift mic sync earlier"
+            [disabled]="micPitch.pitchSyncOffsetMs() <= -100"
+            (click)="nudgeSyncOffset(-10)"
+          >
+            <svg lucideMinus [size]="13" aria-hidden="true"></svg>
+          </button>
+          <input
+            type="range"
+            min="-100"
+            max="200"
+            step="10"
+            data-keep-open
+            aria-label="Mic sync timing offset in milliseconds"
+            [value]="micPitch.pitchSyncOffsetMs()"
+            (input)="onSyncOffsetInput($event)"
+          />
+          <button
+            type="button"
+            class="scale-step-btn"
+            data-keep-open
+            aria-label="Shift mic sync later"
+            [disabled]="micPitch.pitchSyncOffsetMs() >= 200"
+            (click)="nudgeSyncOffset(10)"
+          >
+            <svg lucidePlus [size]="13" aria-hidden="true"></svg>
+          </button>
+        </div>
+      </div>
+    }
+
     <div class="scoring-section" data-keep-open>
       <label class="scoring-toggle-row" data-keep-open>
         <span class="scoring-toggle-copy">

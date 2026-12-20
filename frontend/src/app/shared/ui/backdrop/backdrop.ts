@@ -1,13 +1,11 @@
 import {
   ChangeDetectionStrategy,
   Component,
-  ElementRef,
   computed,
   effect,
   inject,
   signal,
   untracked,
-  viewChild,
 } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { distinctUntilChanged, map } from 'rxjs';
@@ -116,8 +114,22 @@ function withCorsParam(url: string): string {
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="ambient-layer" [class.is-hidden]="hasImage()" aria-hidden="true"></div>
-    <canvas #canvasA class="layer" [class.active]="activeSlot() === 0 && hasImage()" width="320" height="180"></canvas>
-    <canvas #canvasB class="layer" [class.active]="activeSlot() === 1 && hasImage()" width="320" height="180"></canvas>
+    <img
+      class="layer"
+      [class.active]="activeSlot() === 0 && hasImage() && !!slotAUrl()"
+      [src]="slotAUrl() || ''"
+      alt=""
+      decoding="async"
+      aria-hidden="true"
+    />
+    <img
+      class="layer"
+      [class.active]="activeSlot() === 1 && hasImage() && !!slotBUrl()"
+      [src]="slotBUrl() || ''"
+      alt=""
+      decoding="async"
+      aria-hidden="true"
+    />
     <div class="scrim"></div>
     @if (noiseConfig.enabled && ditherTileCss) {
       <div
@@ -152,11 +164,10 @@ export class Backdrop {
     { initialValue: [] },
   );
 
-  private readonly canvasA = viewChild<ElementRef<HTMLCanvasElement>>('canvasA');
-  private readonly canvasB = viewChild<ElementRef<HTMLCanvasElement>>('canvasB');
-
   readonly activeSlot = signal<0 | 1>(0);
   readonly hasImage = signal(false);
+  readonly slotAUrl = signal<string | null>(null);
+  readonly slotBUrl = signal<string | null>(null);
 
   private lastRenderedUrl: string | null = null;
 
@@ -179,9 +190,6 @@ export class Backdrop {
   constructor() {
     effect((onCleanup) => {
       const url = this.coverUrl();
-      const elA = this.canvasA()?.nativeElement;
-      const elB = this.canvasB()?.nativeElement;
-      if (!elA || !elB) return;
 
       if (!url) {
         untracked(() => {
@@ -211,9 +219,14 @@ export class Backdrop {
           const targetSlot: 0 | 1 = untracked(() =>
             this.hasImage() ? (this.activeSlot() === 0 ? 1 : 0) : 0,
           );
-          const targetCanvas = targetSlot === 0 ? elA : elB;
-          this.paintBlurred(targetCanvas, img);
+          const dataUrl = withCors ? this.paintBlurredDataUrl(img) : null;
           if (withCors) this.extractAlbumColors(img);
+          const resolvedSrc = dataUrl ?? url;
+          if (targetSlot === 0) {
+            this.slotAUrl.set(resolvedSrc);
+          } else {
+            this.slotBUrl.set(resolvedSrc);
+          }
           this.lastRenderedUrl = url;
           this.activeSlot.set(targetSlot);
           this.hasImage.set(true);
@@ -264,55 +277,43 @@ export class Backdrop {
     }
   }
 
-  private paintBlurred(canvas: HTMLCanvasElement, img: HTMLImageElement): void {
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    const w = canvas.width;
-    const h = canvas.height;
-    const overscan = 1.32;
-    const imgAspect = (img.naturalWidth || 1) / (img.naturalHeight || 1);
-    const boxAspect = w / h;
-
-    let drawW = w * overscan;
-    let drawH = h * overscan;
-    if (imgAspect > boxAspect) {
-      drawW = drawH * imgAspect;
-    } else {
-      drawH = drawW / imgAspect;
-    }
-    const dx = (w - drawW) / 2;
-    const dy = (h - drawH) / 2;
-
-    ctx.save();
-    ctx.clearRect(0, 0, w, h);
-    ctx.fillStyle = '#2a3033';
-    ctx.fillRect(0, 0, w, h);
-
-    const supportsFilter = typeof (ctx as { filter?: unknown }).filter === 'string';
-    if (supportsFilter) {
-      ctx.filter = 'blur(24px) brightness(0.65) saturate(0.88)';
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = 'high';
-      ctx.drawImage(img, dx, dy, drawW, drawH);
-    } else {
+  /**
+   * Produces a smooth blurred JPEG data URL using a short-lived 2-pass downscale/upscale
+   * offscreen canvas (avoids Skia/D3D11 ctx.filter crashes and permanent GPU canvas layers).
+   */
+  private paintBlurredDataUrl(img: HTMLImageElement): string | null {
+    try {
       const tiny = document.createElement('canvas');
       tiny.width = 24;
       tiny.height = 14;
       const tctx = tiny.getContext('2d');
-      if (tctx) {
-        tctx.imageSmoothingEnabled = true;
-        tctx.imageSmoothingQuality = 'high';
-        tctx.drawImage(img, 0, 0, 24, 14);
-        ctx.imageSmoothingEnabled = true;
-        ctx.imageSmoothingQuality = 'high';
-        ctx.globalAlpha = 0.68;
-        ctx.drawImage(tiny, -18, -12, w + 36, h + 24);
-      } else {
-        ctx.globalAlpha = 0.65;
-        ctx.drawImage(img, dx, dy, drawW, drawH);
-      }
+      if (!tctx) return null;
+      tctx.imageSmoothingEnabled = true;
+      tctx.imageSmoothingQuality = 'high';
+      tctx.drawImage(img, 0, 0, 24, 14);
+
+      const canvas = document.createElement('canvas');
+      canvas.width = 256;
+      canvas.height = 144;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+
+      ctx.fillStyle = '#1d222b';
+      ctx.fillRect(0, 0, 256, 144);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.globalAlpha = 0.72;
+      ctx.drawImage(tiny, -22, -14, 300, 172);
+      ctx.globalAlpha = 1;
+
+      const out = canvas.toDataURL('image/jpeg', 0.85);
+      tiny.width = 0;
+      tiny.height = 0;
+      canvas.width = 0;
+      canvas.height = 0;
+      return out;
+    } catch {
+      return null;
     }
-    ctx.restore();
   }
 }

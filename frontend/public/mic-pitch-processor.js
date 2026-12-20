@@ -6,7 +6,7 @@ class MicPitchProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
     this.bufSize = 2048;
-    this.hopSize = 1024;
+    this.hopSize = 512;
     this.ring = new Float32Array(this.bufSize);
     this.writePos = 0;
     this.samplesSinceEmit = 0;
@@ -70,7 +70,7 @@ class MicPitchProcessor extends AudioWorkletProcessor {
     const rmsDb = rms > 1e-6 ? 20 * Math.log10(rms) : -120;
 
     // Skip YIN entirely during near-silence to keep idle CPU near zero.
-    if (rms < 0.0022) {
+    if (rms < 0.0014) {
       this.port.postMessage({
         rms,
         rmsDb,
@@ -150,7 +150,7 @@ class MicPitchProcessor extends AudioWorkletProcessor {
         }
       }
 
-      if (clarity >= 0.45 && refinedTau > 0) {
+      if (clarity >= 0.40 && refinedTau > 0) {
         const estHz = sr2 / refinedTau;
         if (estHz >= 65 && estHz <= 1100) {
           hz = estHz;

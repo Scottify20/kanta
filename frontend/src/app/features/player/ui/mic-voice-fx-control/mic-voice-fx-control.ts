@@ -512,6 +512,10 @@ export class MicVoiceFxControl {
     this.micPitch.nativeMonitor.setPreferNative((event.target as HTMLInputElement).checked);
   }
 
+  setExclusiveCapture(event: Event): void {
+    this.micPitch.nativeMonitor.setExclusiveCapture((event.target as HTMLInputElement).checked);
+  }
+
   toggleNoiseGate(event: Event): void {
     const checked = (event.target as HTMLInputElement).checked;
     this.micPitch.setNoiseGateEnabled(checked);

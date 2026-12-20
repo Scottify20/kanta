@@ -245,6 +245,41 @@ describe('octave continuity prior & speaker bleed rejection', () => {
     });
     expect(bleed.accepted).toBe(false);
     expect(bleed.bleedRejected).toBe(true);
+
+    // Moderate-clarity breathy/reverberant vocal during playback must pass without a hidden HNR cliff.
+    const breathyVocal = evaluateBleedGate({
+      workletDb: -24,
+      calibratedFloorDb: -58,
+      clarity: 0.67,
+      hnrDb: 2.9,
+      vocalBandRatio: 0.62,
+      playbackGainScale: 0.85,
+      echoCancellation: false,
+      sensitivity: 'balanced',
+      baseRmsThresholdDb: -37,
+      baseNoiseMarginDb: 8,
+      baseClarityThreshold: 0.65,
+    });
+    expect(breathyVocal.accepted).toBe(true);
+    expect(breathyVocal.bleedRejected).toBe(false);
+
+    // Wired-headphone monitoring relaxes speaker-bleed rejection further.
+    const headphoneVocal = evaluateBleedGate({
+      workletDb: -28,
+      calibratedFloorDb: -58,
+      clarity: 0.66,
+      hnrDb: 2.0,
+      vocalBandRatio: 0.42,
+      playbackGainScale: 1.0,
+      echoCancellation: false,
+      monitoringHeadphones: true,
+      sensitivity: 'balanced',
+      baseRmsThresholdDb: -37,
+      baseNoiseMarginDb: 8,
+      baseClarityThreshold: 0.65,
+    });
+    expect(headphoneVocal.accepted).toBe(true);
+    expect(headphoneVocal.bleedRejected).toBe(false);
   });
 });
 

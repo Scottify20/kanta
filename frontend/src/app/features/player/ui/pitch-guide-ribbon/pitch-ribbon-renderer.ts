@@ -27,6 +27,7 @@ export interface RibbonRenderState {
   reducedMotion: boolean;
   showWords: boolean;
   expanded: boolean;
+  isPlaying?: boolean;
   loopStartMs: number | null;
   loopEndMs: number | null;
   loopEnabled: boolean;
@@ -43,8 +44,8 @@ export interface PracticeTelemetryFrame {
 const PLAYHEAD_RATIO = 0.28;
 const LOOK_AHEAD_REAL_SEC = 3.8;
 const SPRING_OMEGA = 5.5;
-const LOCK_TOLERANCE_CENTS = 48;
-const EXPRESSIVE_LOCK_CENTS = 65;
+const LOCK_TOLERANCE_CENTS = 55;
+const EXPRESSIVE_LOCK_CENTS = 75;
 const WARN_TOLERANCE_CENTS = 120;
 const TELEMETRY_INTERVAL_MS = 90;
 const MAX_WORD_WIDTH_CACHE = 512;
@@ -133,6 +134,11 @@ export class PitchRibbonRenderer {
   private tonicPc = -1;
 
   private noteHitFill = new Map<number, number>();
+  private lastHitProcessedPerfMs = -Infinity;
+  private smoothedOrbMidi: number | null = null;
+  private lastValidOrbMidi: number | null = null;
+  private lastValidOrbPerfMs = -Infinity;
+  private orbAlpha = 0;
   private lastTelemetryPerfMs = 0;
   private readonly telemetryOut: PracticeTelemetryFrame = {
     noteLabel: null,
@@ -236,6 +242,11 @@ export class PitchRibbonRenderer {
 
   reset(): void {
     this.noteHitFill.clear();
+    this.lastHitProcessedPerfMs = -Infinity;
+    this.smoothedOrbMidi = null;
+    this.lastValidOrbMidi = null;
+    this.lastValidOrbPerfMs = -Infinity;
+    this.orbAlpha = 0;
     this.framingInitialized = false;
     this.framedGuideRef = undefined;
     this.framedTranspose = NaN;
@@ -273,6 +284,11 @@ export class PitchRibbonRenderer {
     if (state.guide !== this.lastGuideRef) {
       this.lastGuideRef = state.guide;
       this.noteHitFill.clear();
+      this.lastHitProcessedPerfMs = -Infinity;
+      this.smoothedOrbMidi = null;
+      this.lastValidOrbMidi = null;
+      this.lastValidOrbPerfMs = -Infinity;
+      this.orbAlpha = 0;
       this.framingInitialized = false;
       this.noteCursor = 0;
       this.trailNoteCursor = 0;
@@ -298,6 +314,11 @@ export class PitchRibbonRenderer {
     const jumped = this.lastSongMs >= 0 && Math.abs(nowSongMs - this.lastSongMs) > 800;
     if (jumped) {
       this.noteHitFill.clear();
+      this.lastHitProcessedPerfMs = -Infinity;
+      this.smoothedOrbMidi = null;
+      this.lastValidOrbMidi = null;
+      this.lastValidOrbPerfMs = -Infinity;
+      this.orbAlpha = 0;
       this.noteCursor = 0;
       this.wordCursor = 0;
       this.trailNoteCursor = 0;
@@ -556,13 +577,17 @@ export class PitchRibbonRenderer {
       latestSample.midi !== null &&
       nowPerfMs - latestSample.capturedPerfMs <= 260;
     const liveMidi = isFreshLive ? latestSample!.midi! : null;
+    const refQueryMs =
+      isFreshLive && state.isPlaying && Number.isFinite(latestSample!.songTimeMs)
+        ? latestSample!.songTimeMs
+        : nowSongMs;
 
     // 3. Target note capsules (Tiers 1–3) + progressive hit fill (zero ctx.clip())
     const activeTarget = guide
-      ? findTargetNoteAtMs(guide.notes, nowSongMs, state.transposeSemitones)
+      ? findTargetNoteAtMs(guide.notes, refQueryMs, state.transposeSemitones)
       : null;
     const activeContour = guide
-      ? findContourMidiAtMs(guide.contour, nowSongMs, state.transposeSemitones)
+      ? findContourMidiAtMs(guide.contour, refQueryMs, state.transposeSemitones)
       : null;
     const activeRefMidi =
       activeTarget && !activeTarget.note.spoken
@@ -582,15 +607,6 @@ export class PitchRibbonRenderer {
       const pc = ((Math.round(liveMidi) % 12) + 12) % 12;
       liveLocked = (scaleMask & (1 << pc)) !== 0;
       liveCents = computePitchDeltaCents(liveMidi, Math.round(liveMidi));
-    }
-
-    if (activeTarget && !activeTarget.note.spoken && liveLocked) {
-      const dur = Math.max(1, activeTarget.note.end_ms - activeTarget.note.start_ms);
-      const prog = Math.max(0, Math.min(1, (nowSongMs - activeTarget.note.start_ms) / dur));
-      const prev = this.noteHitFill.get(activeTarget.index) ?? 0;
-      if (prog > prev) {
-        this.noteHitFill.set(activeTarget.index, prog);
-      }
     }
 
     const capsuleH = Math.max(
@@ -696,7 +712,7 @@ export class PitchRibbonRenderer {
         // Progressive left-to-right hit fill drawn directly as a rounded rect (no ctx.clip stencil!)
         const fillRatio = this.noteHitFill.get(i) ?? 0;
         if (fillRatio > 0.01) {
-          const fillW = Math.min(nw, Math.max(4, nw * fillRatio));
+          const fillW = Math.min(nw, Math.max(5, nw * fillRatio));
           ctx.fillStyle = isActive ? this.accentHitActive : this.accentHitPast;
           drawRoundedRect(ctx, x0, ry, fillW, rh, Math.min(r, fillW * 0.5));
           ctx.fill();
@@ -837,6 +853,8 @@ export class PitchRibbonRenderer {
       const noteLen = notes ? notes.length : 0;
       let tc = this.trailNoteCursor;
       if (tc >= noteLen) tc = 0;
+      let maxSeenPerf = this.lastHitProcessedPerfMs;
+      const useSongX = Boolean(state.isPlaying);
 
       let count = 0;
       let needBreak = true;
@@ -847,13 +865,21 @@ export class PitchRibbonRenderer {
           needBreak = true;
           continue;
         }
-        const ageRealSec = (nowPerfMs - s.capturedPerfMs) / 1000;
-        if (ageRealSec > maxAgeSec || ageRealSec < -0.25) {
-          needBreak = true;
-          continue;
+        let x: number;
+        if (useSongX && Number.isFinite(s.songTimeMs)) {
+          if (s.songTimeMs < winStartMs - 150 || s.songTimeMs > nowSongMs + 150) {
+            needBreak = true;
+            continue;
+          }
+          x = playheadX + (s.songTimeMs - nowSongMs) * invSongMsScale;
+        } else {
+          const ageRealSec = (nowPerfMs - s.capturedPerfMs) / 1000;
+          if (ageRealSec > maxAgeSec || ageRealSec < -0.25) {
+            needBreak = true;
+            continue;
+          }
+          x = playheadX - ageRealSec * pxPerRealSec;
         }
-
-        const x = playheadX - ageRealSec * pxPerRealSec;
         const y = Math.max(
           plotTop + 2,
           Math.min(plotTop + plotH - 2, plotTop + (maxMidi - s.midi) * invMidiSpanPlotH),
@@ -911,6 +937,30 @@ export class PitchRibbonRenderer {
           colorIdx = COL_ACCENT_DIM;
         }
 
+        // Fill capsules strictly against the sample's own latency-compensated songTimeMs
+        // so short capsules fill reliably even if a frame arrives after nowSongMs moved past.
+        if (
+          colorIdx === COL_ACCENT &&
+          targetNoteIdx >= 0 &&
+          targetNote &&
+          !targetNote.spoken &&
+          s.capturedPerfMs >= this.lastHitProcessedPerfMs - 1
+        ) {
+          const dur = Math.max(1, targetNote.end_ms - targetNote.start_ms);
+          const rawProg = Math.max(0, Math.min(1, (s.songTimeMs - targetNote.start_ms) / dur));
+          const prog =
+            dur <= 240
+              ? Math.min(1, Math.max(rawProg + 0.35, 0.55))
+              : Math.min(1, rawProg + 0.08);
+          const prevFill = this.noteHitFill.get(targetNoteIdx) ?? 0;
+          if (prog > prevFill) {
+            this.noteHitFill.set(targetNoteIdx, prog);
+          }
+          if (s.capturedPerfMs > maxSeenPerf) {
+            maxSeenPerf = s.capturedPerfMs;
+          }
+        }
+
         this.trailX[count] = x;
         this.trailY[count] = y;
         this.trailMidi[count] = s.midi;
@@ -922,16 +972,42 @@ export class PitchRibbonRenderer {
       }
       this.trailNoteCursor = tc;
       this.trailCount = count;
+      this.lastHitProcessedPerfMs = maxSeenPerf;
 
       if (count >= 2) {
         this.strokeBatchedBezierTrail(ctx);
       }
 
-      // Luminous live pitch cursor orb at playhead (3 concentric circles — zero gradient allocs, zero shadowBlur)
+      // Luminous live pitch cursor orb at playhead (damped + brief dropout hold for smooth motion)
       if (liveMidi !== null) {
+        this.lastValidOrbMidi = liveMidi;
+        this.lastValidOrbPerfMs = nowPerfMs;
+        if (this.smoothedOrbMidi === null || state.reducedMotion || jumped) {
+          this.smoothedOrbMidi = liveMidi;
+        } else {
+          const tau = Math.abs(liveMidi - this.smoothedOrbMidi) > 4.5 ? 0.016 : 0.032;
+          const alpha = 1 - Math.exp(-dt / tau);
+          this.smoothedOrbMidi += (liveMidi - this.smoothedOrbMidi) * alpha;
+        }
+        this.orbAlpha = state.reducedMotion ? 1 : Math.min(1, this.orbAlpha + dt * 18);
+      } else if (
+        this.lastValidOrbMidi !== null &&
+        nowPerfMs - this.lastValidOrbPerfMs <= 140
+      ) {
+        const fadeOut = 1 - (nowPerfMs - this.lastValidOrbPerfMs) / 140;
+        this.orbAlpha = state.reducedMotion ? 0 : Math.min(this.orbAlpha, fadeOut);
+      } else {
+        this.orbAlpha = 0;
+        this.smoothedOrbMidi = null;
+      }
+
+      if (this.smoothedOrbMidi !== null && this.orbAlpha > 0.02) {
         const orbY = Math.max(
           plotTop + 4,
-          Math.min(plotTop + plotH - 4, plotTop + (maxMidi - liveMidi) * invMidiSpanPlotH),
+          Math.min(
+            plotTop + plotH - 4,
+            plotTop + (maxMidi - this.smoothedOrbMidi) * invMidiSpanPlotH,
+          ),
         );
         const orbColor =
           liveCents === null
@@ -943,36 +1019,27 @@ export class PitchRibbonRenderer {
                 : 'rgba(255,255,255,0.78)';
 
         ctx.fillStyle = orbColor;
-        ctx.globalAlpha = 0.22;
+        ctx.globalAlpha = 0.22 * this.orbAlpha;
         ctx.beginPath();
         ctx.arc(playheadX, orbY, 11.5, 0, Math.PI * 2);
         ctx.fill();
 
-        ctx.globalAlpha = 0.45;
+        ctx.globalAlpha = 0.45 * this.orbAlpha;
         ctx.beginPath();
         ctx.arc(playheadX, orbY, 6.8, 0, Math.PI * 2);
         ctx.fill();
 
-        ctx.globalAlpha = 1;
+        ctx.globalAlpha = this.orbAlpha;
         ctx.fillStyle = '#ffffff';
         ctx.beginPath();
         ctx.arc(playheadX, orbY, 3.6, 0, Math.PI * 2);
         ctx.fill();
+        ctx.globalAlpha = 1;
       }
     }
 
-    // 8. Hardware-accelerated edge fades painted directly onto canvas (replaces CSS mask-image)
-    if (this.leftEdgeFadeGrad && this.rightEdgeFadeGrad) {
-      const leftW = Math.ceil(w * 0.07) + 1;
-      const rightStart = Math.floor(w * 0.92) - 1;
-      ctx.globalAlpha = 1;
-      ctx.globalCompositeOperation = 'destination-out';
-      ctx.fillStyle = this.leftEdgeFadeGrad;
-      ctx.fillRect(0, 0, leftW, h);
-      ctx.fillStyle = this.rightEdgeFadeGrad;
-      ctx.fillRect(rightStart, 0, w - rightStart, h);
-      ctx.globalCompositeOperation = 'source-over';
-    }
+    // 8. Soft edge fade without destination-out readback (avoids D3D11/ANGLE GPU pipeline stalls at 60 fps).
+    // Grid lines and capsules already clip naturally to the rounded ribbon shell.
 
     // 9. Throttled zero-CD live telemetry push for Practice Studio note/cents HUD
     if (

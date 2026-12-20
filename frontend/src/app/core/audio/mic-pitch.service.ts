@@ -29,6 +29,7 @@ import {
   MIC_FEEDBACK_GUARD_KEY,
   MIC_GATE_ENABLED_KEY,
   MIC_GATE_THRESHOLD_KEY,
+  MIC_PITCH_SYNC_OFFSET_MS_KEY,
   MIC_INPUT_CHANNEL_MODE_KEY,
   MIC_INPUT_TRIM_DB_KEY,
   MIC_MATCH_MIX_ENABLED_KEY,
@@ -242,6 +243,9 @@ export class MicPitchService {
   readonly feedbackAlert = signal<MicFeedbackAlert | null>(null);
   readonly noiseGateEnabled = signal(readStorage(MIC_GATE_ENABLED_KEY) === 'true');
   readonly gateThresholdDb = signal(readStoredNumber(MIC_GATE_THRESHOLD_KEY, -54, -68, -20));
+  readonly pitchSyncOffsetMs = signal(
+    Math.round(readStoredNumber(MIC_PITCH_SYNC_OFFSET_MS_KEY, 0, -120, 200) / 5) * 5,
+  );
   readonly gateOpen = signal(true);
 
   readonly detectedInputChannels = computed(() =>
@@ -557,9 +561,10 @@ export class MicPitchService {
       const inId = this.selectedDeviceId();
       const outId = this.audioPlayer.outputDeviceId();
       const mode = this.captureMode();
+      const excl = this.nativeMonitor.exclusiveCapture?.() ?? false;
 
       untracked(() => {
-        void this.syncNativeMonitorLifecycle(isMicOn, monOn, canNative, inLabel, inId, outId, mode);
+        void this.syncNativeMonitorLifecycle(isMicOn, monOn, canNative, inLabel, inId, outId, mode, excl);
       });
     });
 
@@ -1091,6 +1096,12 @@ export class MicPitchService {
     writeStorage(MIC_GATE_THRESHOLD_KEY, String(clamped));
   }
 
+  setPitchSyncOffsetMs(ms: number): void {
+    const clamped = Number.isFinite(ms) ? Math.round(clamp(ms, -120, 200) / 5) * 5 : 0;
+    this.pitchSyncOffsetMs.set(clamped);
+    writeStorage(MIC_PITCH_SYNC_OFFSET_MS_KEY, String(clamped));
+  }
+
   async startCalibration(): Promise<boolean> {
     if (this.calibrating()) {
       this.cancelCalibration();
@@ -1448,6 +1459,7 @@ export class MicPitchService {
     inId: string,
     outId: string,
     mode: MicCaptureMode,
+    exclusiveCapture = false,
   ): Promise<void> {
     const seq = ++this.nativeSyncSeq;
     if (!isMicOn || !monOn || !canNative) {
@@ -1464,6 +1476,11 @@ export class MicPitchService {
       cleanEndpointHint(this.devices().find((d) => d.deviceId === inId)?.label);
     const outputHint = await this.resolveOutputLabelHint(outId);
     if (seq !== this.nativeSyncSeq) return;
+
+    // Release Chromium getUserMedia capture handle before opening Exclusive WASAPI capture.
+    if (exclusiveCapture && this.context) {
+      this.pauseWebAudioCaptureForNative();
+    }
 
     const cal = this.lastCalibration();
     const bypass = this.calibrating() || this.calibrationCompareDry();
@@ -1488,6 +1505,10 @@ export class MicPitchService {
     if (seq !== this.nativeSyncSeq) {
       if (started) void this.nativeMonitor.stop();
       return;
+    }
+    if (!started && this.webAudioBypassedForNative && !this.context) {
+      this.webAudioBypassedForNative = false;
+      void this.resumeWebAudioCapture();
     }
     this.syncWebMonitorBranch();
     this.applyMonitorGain();
@@ -2163,6 +2184,7 @@ export class MicPitchService {
           vocalBandRatio,
           playbackGainScale,
           echoCancellation: this.echoCancellation(),
+          monitoringHeadphones: this.monitorEnabled(),
           sensitivity: this.sensitivity(),
           baseRmsThresholdDb: preset.rmsDbThreshold,
           baseNoiseMarginDb: preset.noiseMarginDb,
@@ -2190,7 +2212,9 @@ export class MicPitchService {
         singingNow = true;
       }
     } else {
-      this.voicedStartPerfMs = null;
+      if (now - this.lastVoicedPerfMs > 50) {
+        this.voicedStartPerfMs = null;
+      }
       if (singingNow && now - this.lastVoicedPerfMs >= preset.releaseMs) {
         singingNow = false;
       }
@@ -2201,17 +2225,40 @@ export class MicPitchService {
     let finalNote: string | null = null;
     if (frameVoiced) {
       const rawMidi = hzToFractionalMidi(hz);
-      const continuityMidi = resolveOctaveContinuityMidi(
+      let continuityMidi = resolveOctaveContinuityMidi(
         rawMidi,
         this.lastAcceptedMidi,
         this.singerRangeMinMidi,
         this.singerRangeMaxMidi,
       );
+      // Guard against low-clarity note-boundary artifacts snapping >7 st away.
+      if (
+        this.lastAcceptedMidi !== null &&
+        Math.abs(continuityMidi - this.lastAcceptedMidi) > 7 &&
+        clarity < 0.72
+      ) {
+        continuityMidi = this.lastAcceptedMidi;
+      }
       this.lastAcceptedMidi = continuityMidi;
       this.pitchHistory.push(continuityMidi);
       if (this.pitchHistory.length > 3) this.pitchHistory.shift();
-      const sorted = [...this.pitchHistory].sort((a, b) => a - b);
-      finalMidi = sorted[sorted.length >> 1];
+
+      const hLen = this.pitchHistory.length;
+      if (hLen >= 3) {
+        const a = this.pitchHistory[0];
+        const b = this.pitchHistory[1];
+        const c = this.pitchHistory[2];
+        const d1 = b - a;
+        const d2 = c - a;
+        // Let confirmed melodic leaps (>2.5 st across 2 consecutive frames) respond immediately.
+        if (Math.abs(d1) > 2.5 && Math.abs(d2) > 2.5 && Math.sign(d1) === Math.sign(d2)) {
+          finalMidi = c;
+        } else {
+          finalMidi = a > b ? (b > c ? b : a > c ? c : a) : a > c ? a : b > c ? c : b;
+        }
+      } else {
+        finalMidi = continuityMidi;
+      }
       finalHz = 440 * 2 ** ((finalMidi - 69) / 12);
       finalNote = midiToNoteName(finalMidi);
     } else if (now - this.lastVoicedPerfMs > 180) {
@@ -2222,12 +2269,18 @@ export class MicPitchService {
     }
 
     const inputLatencyMs = input.inputLatencyMs;
-    const capturedPerfMs = now - inputLatencyMs;
     const tempo = Math.max(0.5, this.audioPlayer.tempo());
-    const stemOutMs = this.audioPlayer.getStemOutputLatencySeconds() * 1000;
+    const playbackOutMs =
+      typeof this.audioPlayer.getOutputLatencySeconds === 'function'
+        ? this.audioPlayer.getOutputLatencySeconds() * 1000
+        : this.audioPlayer.getStemOutputLatencySeconds() * 1000;
+    const filterLagMs = this.pitchHistory.length >= 3 ? (input.fromNative ? 15 : 11) : 0;
+    const manualOffsetMs = this.pitchSyncOffsetMs();
+    const totalCompMs = inputLatencyMs + playbackOutMs + filterLagMs + manualOffsetMs;
+    const capturedPerfMs = now - Math.max(0, inputLatencyMs + filterLagMs + manualOffsetMs);
     const songTimeMs = Math.max(
       0,
-      this.audioPlayer.getLiveCurrentTime() * 1000 - (inputLatencyMs + stemOutMs) * tempo,
+      this.audioPlayer.getLiveCurrentTime() * 1000 - totalCompMs * tempo,
     );
 
     const sample: MicPitchSample = {
@@ -2238,6 +2291,7 @@ export class MicPitchService {
       clarity,
       rmsDb: postTrimDb,
       isSinging: singingNow,
+      voiced: frameVoiced,
       bleedRejected,
     };
     this.pitchSampleBuffer.push(sample);

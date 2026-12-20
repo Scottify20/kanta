@@ -22,6 +22,7 @@ export interface NativeMonitorStatus {
   renderPeriodFrames: number;
   estimatedRoundtripMs: number;
   lowLatencyShared: boolean;
+  exclusiveCapture?: boolean;
   inputChannels?: number;
   underruns?: number;
   overruns?: number;
@@ -92,6 +93,25 @@ interface TauriInternals {
 }
 
 const PREFER_NATIVE_KEY = 'kanta.mic.nativeMonitorEnabled';
+const EXCLUSIVE_CAPTURE_KEY = 'kanta.mic.exclusiveCapture';
+
+function readBoolPref(key: string, fallback: boolean): boolean {
+  try {
+    const raw = globalThis.localStorage?.getItem(key);
+    if (raw === null || raw === undefined) return fallback;
+    return raw !== 'false';
+  } catch {
+    return fallback;
+  }
+}
+
+function writeBoolPref(key: string, enabled: boolean): void {
+  try {
+    globalThis.localStorage?.setItem(key, String(enabled));
+  } catch {
+    // storage unavailable
+  }
+}
 
 function getTauriInternals(): TauriInternals | null {
   if (typeof globalThis === 'undefined') return null;
@@ -161,6 +181,7 @@ export class NativeMicMonitorService {
   readonly isTauriRuntime = getTauriInternals() !== null;
   readonly supported = signal(false);
   readonly preferNative = signal(readPreferNative());
+  readonly exclusiveCapture = signal(readBoolPref(EXCLUSIVE_CAPTURE_KEY, false));
   readonly running = signal(false);
   readonly status = signal<NativeMonitorStatus | null>(null);
   readonly error = signal('');
@@ -177,6 +198,7 @@ export class NativeMicMonitorService {
     const st = this.status();
     if (!this.running() || !st) return '';
     const ms = st.estimatedRoundtripMs > 0 ? `${st.estimatedRoundtripMs.toFixed(1)} ms` : 'Live';
+    if (st.exclusiveCapture) return `WASAPI Exclusive ${ms}`;
     return st.lowLatencyShared ? `WASAPI ${ms}` : `Native ${ms}`;
   });
 
@@ -209,12 +231,25 @@ export class NativeMicMonitorService {
   private pitchChannel: unknown | null = null;
   private pitchTelemetrySeq = 0;
 
+  private readonly onBeforeUnload = (): void => {
+    const tauri = getTauriInternals();
+    if (tauri && this.running()) {
+      void tauri.invoke('mic_monitor_stop').catch(() => undefined);
+    }
+  };
+
   constructor() {
     if (this.isTauriRuntime) {
       void this.probeSupport();
       void this.installDisconnectListener();
+      if (typeof window !== 'undefined') {
+        window.addEventListener('beforeunload', this.onBeforeUnload);
+      }
     }
     this.destroyRef.onDestroy(() => {
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('beforeunload', this.onBeforeUnload);
+      }
       this.unlistenStatus?.();
       this.unlistenStatus = null;
       this.pitchFrameListeners.clear();
@@ -309,6 +344,11 @@ export class NativeMicMonitorService {
     }
   }
 
+  setExclusiveCapture(enabled: boolean): void {
+    this.exclusiveCapture.set(enabled);
+    writeBoolPref(EXCLUSIVE_CAPTURE_KEY, enabled);
+  }
+
   async probeSupport(): Promise<boolean> {
     const tauri = getTauriInternals();
     if (!tauri) {
@@ -372,6 +412,7 @@ export class NativeMicMonitorService {
         inputHint: inputHint?.trim() || null,
         outputHint: outputHint?.trim() || null,
         captureMode,
+        exclusiveCapture: this.exclusiveCapture(),
         params: merged,
       });
       if (seq !== this.startSeq) {

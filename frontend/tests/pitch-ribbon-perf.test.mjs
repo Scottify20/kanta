@@ -16,6 +16,7 @@ import { MicPitchService } from '../src/app/core/audio/mic-pitch.service.ts';
 import { PitchSampleRingBuffer } from '../src/app/core/audio/mic-pitch.util.ts';
 import { NativeMicMonitorService } from '../src/app/core/audio/native-mic-monitor.service.ts';
 import {
+  decodePitchGuide,
   findVisibleNoteRange,
   findVisibleWordRange,
   hasVocalActivityInWindow,
@@ -25,6 +26,7 @@ import {
   MonotonicPlayheadClock,
   RibbonRafController,
 } from '../src/app/features/player/ui/pitch-guide-ribbon/pitch-ribbon-clock.ts';
+import { PitchRibbonRenderer } from '../src/app/features/player/ui/pitch-guide-ribbon/pitch-ribbon-renderer.ts';
 
 function makeSample(capturedPerfMs, midi = 60, songTimeMs = capturedPerfMs) {
   return {
@@ -344,5 +346,107 @@ describe('MicPitchService 50 Hz throttling', () => {
     expect(copied).toBe(25);
     // Steady values + 90ms throttle should enter NgZone far fewer than 25 times (initial + singing onset only).
     expect(ngZoneRuns.length).toBeLessThanOrEqual(4);
+  });
+});
+
+describe('PitchRibbonRenderer latency-aligned short note hit fill & orb smoothing', () => {
+  it('fills short capsules using sample.songTimeMs even when nowSongMs has already passed', () => {
+    const noop = () => {};
+    const fakeGrad = { addColorStop: noop };
+    const ctx = {
+      setTransform: noop,
+      clearRect: noop,
+      fillRect: noop,
+      beginPath: noop,
+      closePath: noop,
+      moveTo: noop,
+      lineTo: noop,
+      arc: noop,
+      arcTo: noop,
+      bezierCurveTo: noop,
+      fill: noop,
+      stroke: noop,
+      setLineDash: noop,
+      fillText: noop,
+      measureText: () => ({ width: 20 }),
+      createLinearGradient: () => fakeGrad,
+      globalCompositeOperation: 'source-over',
+      globalAlpha: 1,
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+      lineCap: 'butt',
+      lineJoin: 'miter',
+      font: '',
+      textAlign: 'left',
+      textBaseline: 'alphabetic',
+    };
+    const fakeCanvas = {
+      width: 0,
+      height: 0,
+      getContext: () => ctx,
+    };
+
+    const renderer = new PitchRibbonRenderer(fakeCanvas);
+    renderer.resize(800, 180, 16);
+
+    const guide = decodePitchGuide({
+      schema: 'kanta.pitch_guide',
+      version: 1,
+      tier: 1,
+      source: 'midi',
+      status: 'ready',
+      duration_ms: 10000,
+      key_tonic: 'C',
+      key_mode: 'major',
+      scale_pitch_classes: [0, 2, 4, 5, 7, 9, 11],
+      notes: [
+        {
+          start_ms: 1000,
+          end_ms: 1160,
+          midi_note: 64,
+          midi_exact: 64,
+          confidence: 0.95,
+          energy_db: -14,
+          vibrato: false,
+          glide: false,
+          spoken: false,
+          harmony: false,
+        },
+      ],
+      contour: null,
+    });
+
+    const state = {
+      guide,
+      timedWords: [],
+      lyrics: null,
+      lyricsOffsetMs: 0,
+      mode: 'ribbon',
+      transposeSemitones: 0,
+      tempo: 1,
+      accentColor: '#4ade80',
+      reducedGlass: false,
+      reducedMotion: false,
+      showWords: false,
+      expanded: false,
+      isPlaying: true,
+      loopStartMs: null,
+      loopEndMs: null,
+      loopEnabled: false,
+      countInSec: 0,
+    };
+
+    // nowSongMs is 1240 (80 ms PAST the 1000..1160 short note), while sample.songTimeMs is 1080 (dead center).
+    const samples = [makeSample(1200, 64, 1080)];
+    renderer.render(1220, 1240, state, samples, null);
+
+    expect(renderer.noteHitFill.get(0)).toBeGreaterThanOrEqual(0.55);
+
+    // Next frame with a sudden gap & pitch shift keeps smoothing stable without throwing.
+    renderer.render(1236, 1256, state, [...samples, makeSample(1230, 67, 1096)], null);
+    expect(renderer.smoothedOrbMidi).not.toBeNull();
+    expect(renderer.smoothedOrbMidi).toBeGreaterThan(64);
+    expect(renderer.smoothedOrbMidi).toBeLessThan(67);
   });
 });

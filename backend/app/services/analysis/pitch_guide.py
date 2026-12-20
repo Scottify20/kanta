@@ -51,7 +51,7 @@ from app.services.separation.runtime import batch_gpu_use, is_separation_active
 logger = logging.getLogger(__name__)
 
 PITCH_GUIDE_SCHEMA = "kanta.pitch_guide"
-PITCH_GUIDE_VERSION = 2
+PITCH_GUIDE_VERSION = 3
 PITCH_GUIDE_FILE = "pitch_guide.json.gz"
 PITCH_GUIDE_MIDI_FILE = "pitch_guide_midi.json.gz"
 CONTOUR_ENCODING = "zigzag-varint-b64"
@@ -730,6 +730,15 @@ def _extract_pitch_guide(
     sc_dur_ms = int(round(float(sc_dur_s) * 1000.0)) if isinstance(sc_dur_s, (int, float)) and sc_dur_s > 0 else 0
     time_base = "midi" if mode == "midi" else "original"
 
+    lyric_lines = load_song_lyric_lines(song_dir)
+    lyric_spans = [
+        (int(line["start_ms"]), int(line["end_ms"]))
+        for line in lyric_lines
+        if isinstance(line, dict)
+        and isinstance(line.get("start_ms"), (int, float))
+        and isinstance(line.get("end_ms"), (int, float))
+    ]
+
     # Tier 1: Symbolic MIDI/KAR melody reference.
     midi_ref = build_midi_pitch_reference(song_dir, vocal_median_midi=vocal_median_midi, mode=mode)
     if midi_ref is not None and midi_ref.get("notes"):
@@ -738,8 +747,26 @@ def _extract_pitch_guide(
             sc_mode,
         )
         align_conf = float(midi_ref["alignment_confidence"])
+        raw_notes = list(midi_ref["notes"])
+        tier1_lyrics_gated = False
+        # Gate out pure instrumental intros/solos/outros on audio-mode Tier-1 MIDI tracks
+        # when synced lyrics exist (safety guard: keep >= 50% of notes and >= 8 notes).
+        if mode != "midi" and len(lyric_spans) >= 4:
+            pad_ms = 650
+            kept = [
+                n for n in raw_notes
+                if any(
+                    (s - pad_ms) <= 0.5 * (float(n["start_ms"]) + float(n["end_ms"])) <= (e + pad_ms)
+                    for s, e in lyric_spans
+                )
+            ]
+            if len(kept) >= 8 and len(kept) >= len(raw_notes) * 0.5:
+                if len(kept) < len(raw_notes):
+                    tier1_lyrics_gated = True
+                raw_notes = kept
+
         notes_out: list[dict[str, Any]] = []
-        for n in midi_ref["notes"]:
+        for n in raw_notes:
             vel = max(0.05, float(n.get("velocity", 0.8)))
             midi_num = int(n["midi"])
             notes_out.append({
@@ -766,7 +793,7 @@ def _extract_pitch_guide(
             key_mode=key_mode,
             scale_pcs=scale_pcs,
             tuning_cents=0,
-            lyrics_gated=False,
+            lyrics_gated=tier1_lyrics_gated,
             octave_shift=int(midi_ref.get("octave_shift") or 0),
             harmony_scrubbed_frames=0,
             spoken_ms=0,
@@ -788,15 +815,6 @@ def _extract_pitch_guide(
             sc_dur_ms,
             time_base="midi",
         )
-
-    lyric_lines = load_song_lyric_lines(song_dir)
-    lyric_spans = [
-        (int(line["start_ms"]), int(line["end_ms"]))
-        for line in lyric_lines
-        if isinstance(line, dict)
-        and isinstance(line.get("start_ms"), (int, float))
-        and isinstance(line.get("end_ms"), (int, float))
-    ]
 
     # Tier 2 / Tier 3: Vocal stem F0 extraction.
     primary, full, backing = _find_vocal_stems_lazy(song_dir)
