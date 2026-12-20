@@ -63,6 +63,11 @@
   &.active {
     opacity: 1;
   }
+
+  &.is-css-blur {
+    filter: blur(24px) brightness(0.65) saturate(0.88);
+    transform: scale(1.24) translateZ(0);
+  }
 }
 
 .scrim {

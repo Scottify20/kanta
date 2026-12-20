@@ -20,6 +20,7 @@ import {
   GATE_HYSTERESIS_DB,
   GATE_RELEASE_TC_S,
   LivePitchSnapshot,
+  LivePitchTracker,
   LiveRegisterSnapshot,
   MIC_AEC_KEY,
   MIC_CAL_EQ_ENABLED_KEY,
@@ -48,6 +49,7 @@ import {
   MicPermissionState,
   MicPitchSample,
   MicSensitivity,
+  NativeFrameClock,
   PitchSampleRingBuffer,
   SENSITIVITY_PRESETS,
   VocalRegisterEstimate,
@@ -70,19 +72,20 @@ import {
   readStoredProfiles,
   readStoredSensitivity,
   roundHalf,
+  shouldAcceptNativeSeq,
   writeStorage,
   writeStoredProfiles,
 } from './mic-pitch.util';
 import {
   computeSpectralBleedMetrics,
   evaluateBleedGate,
-  resolveOctaveContinuityMidi,
 } from './pitch-guide.util';
 import {
   NativeMicMonitorService,
   NativePitchTelemetryFrame,
   defaultNativeMonitorParams,
 } from './native-mic-monitor.service';
+import { MonotonicPlayheadClock } from './playhead-clock.util';
 import { ToastService } from '../shell/toast.service';
 
 export type {
@@ -314,6 +317,9 @@ export class MicPitchService {
   });
 
   readonly calibrationSummaryText = computed(() => {
+    // Reset native sequence tracking before starting a fresh WASAPI stream.
+    this.lastNativeSeq = 0;
+    this.nativeFrameClock.reset();
     const cal = this.lastCalibration();
     if (!cal) return '';
     const fmt = (v: number): string => `${v > 0 ? '+' : ''}${v} dB`;
@@ -444,8 +450,9 @@ export class MicPitchService {
   private lastGateAbovePerfMs = 0;
   private gateIsCurrentlyOpen = true;
   private smoothedLevel = 0;
-  private pitchHistory: number[] = [];
-  private lastAcceptedMidi: number | null = null;
+  private readonly pitchTracker = new LivePitchTracker();
+  private readonly nativeFrameClock = new NativeFrameClock();
+  private readonly songClock = new MonotonicPlayheadClock();
   private singerRangeMinMidi: number | null = null;
   private singerRangeMaxMidi: number | null = null;
   private guideVocalGain = 0;
@@ -486,6 +493,8 @@ export class MicPitchService {
         if (!this.active()) return;
         this.feedbackGuard.reset();
         this.lastNativeSeq = 0;
+        this.nativeFrameClock.reset();
+        this.pitchTracker.reset();
         this.latestNativeCaptureLatencyMs = null;
         this.monitorEnabled.set(false);
         writeStorage(MIC_MONITOR_ENABLED_KEY, 'false');
@@ -732,8 +741,10 @@ export class MicPitchService {
   resetPitchTrackingState(): void {
     this.voicedStartPerfMs = null;
     this.lastVoicedPerfMs = 0;
-    this.pitchHistory = [];
-    this.lastAcceptedMidi = null;
+    this.lastNativeSeq = 0;
+    this.nativeFrameClock.reset();
+    this.pitchTracker.reset();
+    this.songClock.reset();
     this.pitchSampleBuffer.clear();
   }
 
@@ -1175,6 +1186,8 @@ export class MicPitchService {
     this.webAudioSeq++;
     this.webAudioBypassedForNative = false;
     this.lastNativeSeq = 0;
+    this.nativeFrameClock.reset();
+    this.pitchTracker.reset();
     this.latestNativeCaptureLatencyMs = null;
     this.teardownGraph();
     this.starting.set(true);
@@ -1315,6 +1328,8 @@ export class MicPitchService {
     this.webAudioSeq++;
     this.webAudioBypassedForNative = false;
     this.lastNativeSeq = 0;
+    this.nativeFrameClock.reset();
+    this.pitchTracker.reset();
     this.latestNativeCaptureLatencyMs = null;
     this.nativeSyncSeq++;
     void this.nativeMonitor.setPitchTelemetry(false, null, null);
@@ -1466,6 +1481,8 @@ export class MicPitchService {
       if (this.nativeMonitor.running()) {
         await this.nativeMonitor.stop();
       }
+      this.lastNativeSeq = 0;
+      this.nativeFrameClock.reset();
       this.syncWebMonitorBranch();
       this.applyMonitorGain();
       return;
@@ -1482,6 +1499,9 @@ export class MicPitchService {
       this.pauseWebAudioCaptureForNative();
     }
 
+    // Reset native sequence tracking before starting a fresh WASAPI stream.
+    this.lastNativeSeq = 0;
+    this.nativeFrameClock.reset();
     const cal = this.lastCalibration();
     const bypass = this.calibrating() || this.calibrationCompareDry();
     const started = await this.nativeMonitor.start(inputHint, outputHint, mode, {
@@ -1773,6 +1793,9 @@ export class MicPitchService {
     if (!this.context) return;
     const now = this.context.currentTime;
     const bypass = this.calibrating() || this.calibrationCompareDry();
+    // Reset native sequence tracking before starting a fresh WASAPI stream.
+    this.lastNativeSeq = 0;
+    this.nativeFrameClock.reset();
     const cal = this.lastCalibration();
     const eqActive = !bypass && Boolean(cal && this.calibrationEqEnabled());
     const levActive = !bypass && Boolean(cal && this.calibrationLevelerEnabled());
@@ -1899,8 +1922,9 @@ export class MicPitchService {
     this.lastGateAbovePerfMs = 0;
     this.gateIsCurrentlyOpen = startGateOpen;
     this.smoothedLevel = 0;
-    this.pitchHistory = [];
-    this.lastAcceptedMidi = null;
+    this.pitchTracker.reset();
+    this.nativeFrameClock.reset();
+    this.songClock.reset();
     this.pitchSampleBuffer.clear();
     this.lastUiTelemetryPerfMs = 0;
     this.isSingingState = false;
@@ -2003,8 +2027,14 @@ export class MicPitchService {
 
   private handleNativePitchFrame(frame: NativePitchTelemetryFrame): void {
     if (!this.active() || this.muted() || !this.useNativePitchTelemetry()) return;
-    if (!frame || frame.seq <= this.lastNativeSeq) return;
+    if (!frame) return;
+    const seqAction = shouldAcceptNativeSeq(frame.seq, this.lastNativeSeq);
+    if (seqAction === 'drop') return;
+    if (seqAction === 'restart') {
+      this.resetPitchTrackingState();
+    }
     this.lastNativeSeq = frame.seq;
+    const frameNow = this.nativeFrameClock.resolveFramePerfMs(frame.timestampMs, performance.now());
 
     const captureLatencyMs = Number.isFinite(frame.captureLatencyMs)
       ? clamp(frame.captureLatencyMs, 10, 180)
@@ -2021,6 +2051,7 @@ export class MicPitchService {
       : 0;
 
     this.processPitchTelemetryFrame({
+      now: frameNow,
       rawDb,
       workletDb: rawDb,
       rawPeak,
@@ -2220,53 +2251,16 @@ export class MicPitchService {
       }
     }
 
-    let finalHz: number | null = null;
-    let finalMidi: number | null = null;
-    let finalNote: string | null = null;
-    if (frameVoiced) {
-      const rawMidi = hzToFractionalMidi(hz);
-      let continuityMidi = resolveOctaveContinuityMidi(
-        rawMidi,
-        this.lastAcceptedMidi,
-        this.singerRangeMinMidi,
-        this.singerRangeMaxMidi,
-      );
-      // Guard against low-clarity note-boundary artifacts snapping >7 st away.
-      if (
-        this.lastAcceptedMidi !== null &&
-        Math.abs(continuityMidi - this.lastAcceptedMidi) > 7 &&
-        clarity < 0.72
-      ) {
-        continuityMidi = this.lastAcceptedMidi;
-      }
-      this.lastAcceptedMidi = continuityMidi;
-      this.pitchHistory.push(continuityMidi);
-      if (this.pitchHistory.length > 3) this.pitchHistory.shift();
-
-      const hLen = this.pitchHistory.length;
-      if (hLen >= 3) {
-        const a = this.pitchHistory[0];
-        const b = this.pitchHistory[1];
-        const c = this.pitchHistory[2];
-        const d1 = b - a;
-        const d2 = c - a;
-        // Let confirmed melodic leaps (>2.5 st across 2 consecutive frames) respond immediately.
-        if (Math.abs(d1) > 2.5 && Math.abs(d2) > 2.5 && Math.sign(d1) === Math.sign(d2)) {
-          finalMidi = c;
-        } else {
-          finalMidi = a > b ? (b > c ? b : a > c ? c : a) : a > c ? a : b > c ? c : b;
-        }
-      } else {
-        finalMidi = continuityMidi;
-      }
-      finalHz = 440 * 2 ** ((finalMidi - 69) / 12);
-      finalNote = midiToNoteName(finalMidi);
-    } else if (now - this.lastVoicedPerfMs > 180) {
-      this.pitchHistory = [];
-      if (now - this.lastVoicedPerfMs > 300) {
-        this.lastAcceptedMidi = null;
-      }
-    }
+    const tracked = this.pitchTracker.update(
+      frameVoiced,
+      hz,
+      clarity,
+      now,
+      this.lastVoicedPerfMs,
+    );
+    const finalMidi = tracked.midi;
+    const finalHz = tracked.hz;
+    const finalNote = tracked.note;
 
     const inputLatencyMs = input.inputLatencyMs;
     const tempo = Math.max(0.5, this.audioPlayer.tempo());
@@ -2274,14 +2268,21 @@ export class MicPitchService {
       typeof this.audioPlayer.getOutputLatencySeconds === 'function'
         ? this.audioPlayer.getOutputLatencySeconds() * 1000
         : this.audioPlayer.getStemOutputLatencySeconds() * 1000;
-    const filterLagMs = this.pitchHistory.length >= 3 ? (input.fromNative ? 15 : 11) : 0;
+    const filterLagMs = this.pitchTracker.historyLength >= 3 ? (input.fromNative ? 20 : 21) : 0;
     const manualOffsetMs = this.pitchSyncOffsetMs();
     const totalCompMs = inputLatencyMs + playbackOutMs + filterLagMs + manualOffsetMs;
     const capturedPerfMs = now - Math.max(0, inputLatencyMs + filterLagMs + manualOffsetMs);
-    const songTimeMs = Math.max(
-      0,
-      this.audioPlayer.getLiveCurrentTime() * 1000 - totalCompMs * tempo,
-    );
+    const liveSongMs = this.songClock.sample({
+      playing: this.audioPlayer.isPlaying(),
+      rawSongMs: Math.max(0, this.audioPlayer.getLiveCurrentTime() * 1000),
+      perfMs: now,
+      audioCtxSec:
+        typeof this.audioPlayer.getAudioContextTimeSeconds === 'function'
+          ? this.audioPlayer.getAudioContextTimeSeconds()
+          : null,
+      tempo,
+    });
+    const songTimeMs = Math.max(0, liveSongMs - totalCompMs * tempo);
 
     const sample: MicPitchSample = {
       capturedPerfMs,
@@ -2291,7 +2292,7 @@ export class MicPitchService {
       clarity,
       rmsDb: postTrimDb,
       isSinging: singingNow,
-      voiced: frameVoiced,
+      voiced: frameVoiced && finalMidi !== null,
       bleedRejected,
     };
     this.pitchSampleBuffer.push(sample);
@@ -2302,19 +2303,18 @@ export class MicPitchService {
       }
     }
 
-    this.latestSnapshot = {
-      perfMs: now,
-      capturedPerfMs,
-      rmsDb: postTrimDb,
-      level: this.smoothedLevel,
-      hz: finalHz,
-      midi: finalMidi,
-      clarity,
-      hnrDb,
-      vocalBandRatio,
-      bleedRejected,
-      isSinging: singingNow,
-    };
+    const snap = this.latestSnapshot;
+    snap.perfMs = now;
+    snap.capturedPerfMs = capturedPerfMs;
+    snap.rmsDb = postTrimDb;
+    snap.level = this.smoothedLevel;
+    snap.hz = finalHz;
+    snap.midi = finalMidi;
+    snap.clarity = clarity;
+    snap.hnrDb = hnrDb;
+    snap.vocalBandRatio = vocalBandRatio;
+    snap.bleedRejected = bleedRejected;
+    snap.isSinging = singingNow;
 
     const singingChanged = singingNow !== this.isSingingState;
     this.isSingingState = singingNow;

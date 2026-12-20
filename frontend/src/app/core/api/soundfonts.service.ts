@@ -97,6 +97,11 @@ export class SoundFontsService {
    * and returns its cached ArrayBuffer for SpessaSynth.
    */
   async ensureActiveSoundFontBuffer(): Promise<{ id: string; buffer: ArrayBuffer }> {
+    const activeId = this.activeSoundFontId();
+    const cached = activeId ? this.bufferCache.get(activeId) : undefined;
+    if (activeId && cached) {
+      return { id: activeId, buffer: cached };
+    }
     if (this.inFlightReady) return this.inFlightReady;
 
     const task = this.resolveAndFetchBuffer().finally(() => {

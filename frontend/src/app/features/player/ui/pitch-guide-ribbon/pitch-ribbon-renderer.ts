@@ -160,8 +160,6 @@ export class PitchRibbonRenderer {
   private readonly wordWidthCache = new Map<string, number>();
 
   // Cached gradients
-  private leftEdgeFadeGrad: CanvasGradient | null = null;
-  private rightEdgeFadeGrad: CanvasGradient | null = null;
   private playheadGrad: CanvasGradient | null = null;
   private playheadGradTop = -1;
   private playheadGradH = -1;
@@ -234,9 +232,8 @@ export class PitchRibbonRenderer {
     this.width = w;
     this.height = h;
     this.dpr = dpr;
-    this.canvas.width = Math.round(w * dpr);
-    this.canvas.height = Math.round(h * dpr);
-    this.rebuildEdgeFadeGradients();
+    this.canvas.width = Math.min(4096, Math.round(w * dpr));
+    this.canvas.height = Math.min(2048, Math.round(h * dpr));
     this.playheadGrad = null;
   }
 
@@ -263,11 +260,25 @@ export class PitchRibbonRenderer {
     this.wordCursor = 0;
     this.trailNoteCursor = 0;
     this.lastTelemetryPerfMs = 0;
-    if (this.ctx && this.width > 0 && this.height > 0) {
+    if (this.ctx && !this.ctx.isContextLost?.() && this.width > 0 && this.height > 0) {
       this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
       this.ctx.globalCompositeOperation = 'source-over';
       this.ctx.clearRect(0, 0, this.width, this.height);
     }
+  }
+
+  dispose(): void {
+    this.reset();
+    this.wordWidthCache.clear();
+    for (let b = 0; b < this.segBuckets.length; b++) {
+      this.segBuckets[b].length = 0;
+    }
+    this.playheadGrad = null;
+    this.ctx = null;
+    this.width = 0;
+    this.height = 0;
+    this.canvas.width = 0;
+    this.canvas.height = 0;
   }
 
   render(
@@ -279,7 +290,7 @@ export class PitchRibbonRenderer {
     onPracticeTelemetry?: (frame: PracticeTelemetryFrame) => void,
   ): void {
     const ctx = this.ctx;
-    if (!ctx || this.width <= 1 || this.height <= 1) return;
+    if (!ctx || ctx.isContextLost?.() || this.width <= 1 || this.height <= 1) return;
 
     if (state.guide !== this.lastGuideRef) {
       this.lastGuideRef = state.guide;
@@ -638,6 +649,10 @@ export class PitchRibbonRenderer {
         const x0 = playheadX + (n.start_ms - nowSongMs) * invSongMsScale;
         const x1 = playheadX + (n.end_ms - nowSongMs) * invSongMsScale;
         const nw = Math.max(5, x1 - x0);
+        const drawX0 = Math.max(-24, x0);
+        const drawX1 = Math.min(w + 24, x0 + nw);
+        if (drawX1 <= -24 || drawX0 >= w + 24) continue;
+        const drawW = Math.max(5, drawX1 - drawX0);
         const cy = n.spoken
           ? plotTop + plotH * 0.5
           : Math.max(
@@ -668,7 +683,7 @@ export class PitchRibbonRenderer {
             : isActive
               ? 'rgba(255,255,255,0.22)'
               : 'rgba(255,255,255,0.13)';
-          drawRoundedRect(ctx, x0, ry, nw, rh, 3);
+          drawRoundedRect(ctx, drawX0, ry, drawW, rh, 3);
           ctx.fill();
           continue;
         }
@@ -676,7 +691,7 @@ export class PitchRibbonRenderer {
         const isHarmony = Boolean(n.harmony);
         const baseAlpha = isHarmony ? (isPast ? 0.05 : 0.08) : isPast ? 0.1 : isActive ? 0.24 : 0.15;
         const r = rh * 0.5;
-        drawRoundedRect(ctx, x0, ry, nw, rh, r);
+        drawRoundedRect(ctx, drawX0, ry, drawW, rh, r);
 
         if (state.reducedGlass) {
           ctx.fillStyle = isHarmony
@@ -712,22 +727,27 @@ export class PitchRibbonRenderer {
         // Progressive left-to-right hit fill drawn directly as a rounded rect (no ctx.clip stencil!)
         const fillRatio = this.noteHitFill.get(i) ?? 0;
         if (fillRatio > 0.01) {
-          const fillW = Math.min(nw, Math.max(5, nw * fillRatio));
-          ctx.fillStyle = isActive ? this.accentHitActive : this.accentHitPast;
-          drawRoundedRect(ctx, x0, ry, fillW, rh, Math.min(r, fillW * 0.5));
-          ctx.fill();
+          const fillEndRaw = x0 + Math.min(nw, Math.max(5, nw * fillRatio));
+          const fillX0 = drawX0;
+          const fillX1 = Math.min(drawX1, fillEndRaw);
+          const fillW = fillX1 - fillX0;
+          if (fillW > 0.5) {
+            ctx.fillStyle = isActive ? this.accentHitActive : this.accentHitPast;
+            drawRoundedRect(ctx, fillX0, ry, fillW, rh, Math.min(r, fillW * 0.5));
+            ctx.fill();
+          }
         }
 
         // Top glass sheen highlight
-        if (!isHarmony && rh >= 8 && nw > rh * 0.8 + 1) {
+        if (!isHarmony && rh >= 8 && drawW > rh * 0.8 + 1) {
           ctx.fillStyle = 'rgba(255,255,255,0.22)';
-          ctx.fillRect(x0 + rh * 0.4, ry + 1, nw - rh * 0.8, 1);
+          ctx.fillRect(drawX0 + rh * 0.4, ry + 1, drawW - rh * 0.8, 1);
         }
 
         // Musical note label inside/beside capsules in Practice Studio mode
         if (practiceMode && nw >= 18) {
           const label = midiToNoteLabel(n.midi_exact + state.transposeSemitones);
-          const textX = nw >= 34 ? x0 + 6 : x0 + nw + 4;
+          const textX = nw >= 34 ? drawX0 + 6 : drawX0 + drawW + 4;
           const textY = nw >= 34 ? cy : cy - 1;
           ctx.fillStyle =
             fillRatio > 0.35 && nw >= 34
@@ -861,7 +881,7 @@ export class PitchRibbonRenderer {
 
       for (let i = 0; i < sampleCount; i++) {
         const s = samples[i];
-        if (s.midi === null) {
+        if (s.midi === null || !Number.isFinite(s.midi)) {
           needBreak = true;
           continue;
         }
@@ -959,6 +979,15 @@ export class PitchRibbonRenderer {
           if (s.capturedPerfMs > maxSeenPerf) {
             maxSeenPerf = s.capturedPerfMs;
           }
+        }
+
+        // Collapse near-duplicate X vertices so paused/staircase timestamps never fold Bezier loops.
+        if (!needBreak && count > 0 && Math.abs(x - this.trailX[count - 1]) < 0.75) {
+          this.trailY[count - 1] = y;
+          this.trailMidi[count - 1] = s.midi;
+          this.trailSongMs[count - 1] = s.songTimeMs;
+          this.trailColorIdx[count - 1] = colorIdx;
+          continue;
         }
 
         this.trailX[count] = x;
@@ -1133,21 +1162,6 @@ export class PitchRibbonRenderer {
       }
     }
     ctx.globalAlpha = 1;
-  }
-
-  private rebuildEdgeFadeGradients(): void {
-    const ctx = this.ctx;
-    if (!ctx || this.width <= 0) return;
-    const w = this.width;
-    const leftGrad = ctx.createLinearGradient(0, 0, w * 0.07, 0);
-    leftGrad.addColorStop(0, 'rgba(0, 0, 0, 1)');
-    leftGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-    this.leftEdgeFadeGrad = leftGrad;
-
-    const rightGrad = ctx.createLinearGradient(w * 0.92, 0, w, 0);
-    rightGrad.addColorStop(0, 'rgba(0, 0, 0, 0)');
-    rightGrad.addColorStop(1, 'rgba(0, 0, 0, 1)');
-    this.rightEdgeFadeGrad = rightGrad;
   }
 
   private updateAccentCache(accentHex: string): void {

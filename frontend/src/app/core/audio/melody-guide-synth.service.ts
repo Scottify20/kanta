@@ -170,6 +170,8 @@ export class MelodyGuideSynthService {
   private nextNoteIndex = 0;
   private lastClockMs = -1;
   private loadedUrl: string | null = null;
+  private inFlightUrl: string | null = null;
+  private inFlightPromise: Promise<void> | null = null;
   private fetchSeq = 0;
   private synthInitSeq = 0;
   private synthReady = false;
@@ -429,36 +431,49 @@ export class MelodyGuideSynthService {
       return;
     }
 
+    if (this.inFlightUrl === url && this.inFlightPromise) {
+      return this.inFlightPromise;
+    }
+
     const seq = ++this.fetchSeq;
     this.loading.set(true);
-    try {
-      const res = await fetch(url, { cache: 'no-cache' });
-      if (seq !== this.fetchSeq) return;
-      if (!res.ok) {
-        this.resetActiveGuide();
-        return;
+    const task = (async (): Promise<void> => {
+      try {
+        const res = await fetch(url, { cache: 'no-cache' });
+        if (seq !== this.fetchSeq) return;
+        if (!res.ok) {
+          this.resetActiveGuide();
+          return;
+        }
+        const data = (await res.json()) as MelodyGuide;
+        if (seq !== this.fetchSeq) return;
+        if (!data || !Array.isArray(data.notes) || data.notes.length === 0) {
+          this.resetActiveGuide();
+          return;
+        }
+        if (this.guideCache.size >= MAX_CACHED_GUIDES) {
+          const oldest = this.guideCache.keys().next().value;
+          if (oldest) this.guideCache.delete(oldest);
+        }
+        this.guideCache.set(url, data);
+        this.applyLoadedGuide(url, data);
+      } catch {
+        if (seq === this.fetchSeq) {
+          this.resetActiveGuide();
+        }
+      } finally {
+        if (this.inFlightUrl === url) {
+          this.inFlightUrl = null;
+          this.inFlightPromise = null;
+        }
+        if (seq === this.fetchSeq) {
+          this.loading.set(false);
+        }
       }
-      const data = (await res.json()) as MelodyGuide;
-      if (seq !== this.fetchSeq) return;
-      if (!data || !Array.isArray(data.notes) || data.notes.length === 0) {
-        this.resetActiveGuide();
-        return;
-      }
-      if (this.guideCache.size >= MAX_CACHED_GUIDES) {
-        const oldest = this.guideCache.keys().next().value;
-        if (oldest) this.guideCache.delete(oldest);
-      }
-      this.guideCache.set(url, data);
-      this.applyLoadedGuide(url, data);
-    } catch {
-      if (seq === this.fetchSeq) {
-        this.resetActiveGuide();
-      }
-    } finally {
-      if (seq === this.fetchSeq) {
-        this.loading.set(false);
-      }
-    }
+    })();
+    this.inFlightUrl = url;
+    this.inFlightPromise = task;
+    return task;
   }
 
   /** Clears active guide, resets ducking state, and releases Auto mic if Live Monitor is off. */
@@ -523,6 +538,8 @@ export class MelodyGuideSynthService {
 
   private resetActiveGuide(): void {
     this.fetchSeq += 1;
+    this.inFlightUrl = null;
+    this.inFlightPromise = null;
     this.stopScheduler();
     this.loadedUrl = null;
     this.guide.set(null);

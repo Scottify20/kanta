@@ -90,3 +90,11 @@ pub fn mic_monitor_set_pitch_telemetry(
     engine.set_pitch_telemetry(config, None);
     Ok(())
 }
+
+#[tauri::command]
+pub fn mic_monitor_drain_pitch_frames(
+    state: tauri::State<'_, AudioMonitorState>,
+) -> Result<Vec<NativePitchTelemetryFrame>, String> {
+    let engine = state.0.lock().map_err(|e| e.to_string())?;
+    Ok(engine.drain_pitch_frames())
+}

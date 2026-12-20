@@ -114,22 +114,28 @@ function withCorsParam(url: string): string {
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="ambient-layer" [class.is-hidden]="hasImage()" aria-hidden="true"></div>
-    <img
-      class="layer"
-      [class.active]="activeSlot() === 0 && hasImage() && !!slotAUrl()"
-      [src]="slotAUrl() || ''"
-      alt=""
-      decoding="async"
-      aria-hidden="true"
-    />
-    <img
-      class="layer"
-      [class.active]="activeSlot() === 1 && hasImage() && !!slotBUrl()"
-      [src]="slotBUrl() || ''"
-      alt=""
-      decoding="async"
-      aria-hidden="true"
-    />
+    @if (slotAUrl(); as urlA) {
+      <img
+        class="layer"
+        [class.active]="activeSlot() === 0 && hasImage()"
+        [class.is-css-blur]="slotAFallbackCss()"
+        [src]="urlA"
+        alt=""
+        decoding="async"
+        aria-hidden="true"
+      />
+    }
+    @if (slotBUrl(); as urlB) {
+      <img
+        class="layer"
+        [class.active]="activeSlot() === 1 && hasImage()"
+        [class.is-css-blur]="slotBFallbackCss()"
+        [src]="urlB"
+        alt=""
+        decoding="async"
+        aria-hidden="true"
+      />
+    }
     <div class="scrim"></div>
     @if (noiseConfig.enabled && ditherTileCss) {
       <div
@@ -168,6 +174,8 @@ export class Backdrop {
   readonly hasImage = signal(false);
   readonly slotAUrl = signal<string | null>(null);
   readonly slotBUrl = signal<string | null>(null);
+  readonly slotAFallbackCss = signal(false);
+  readonly slotBFallbackCss = signal(false);
 
   private lastRenderedUrl: string | null = null;
 
@@ -222,9 +230,12 @@ export class Backdrop {
           const dataUrl = withCors ? this.paintBlurredDataUrl(img) : null;
           if (withCors) this.extractAlbumColors(img);
           const resolvedSrc = dataUrl ?? url;
+          const useCssBlur = dataUrl === null;
           if (targetSlot === 0) {
+            this.slotAFallbackCss.set(useCssBlur);
             this.slotAUrl.set(resolvedSrc);
           } else {
+            this.slotBFallbackCss.set(useCssBlur);
             this.slotBUrl.set(resolvedSrc);
           }
           this.lastRenderedUrl = url;
@@ -263,8 +274,9 @@ export class Backdrop {
   }
 
   private extractAlbumColors(img: HTMLImageElement): void {
+    let sample: HTMLCanvasElement | null = null;
     try {
-      const sample = document.createElement('canvas');
+      sample = document.createElement('canvas');
       sample.width = 64;
       sample.height = 64;
       const ctx = sample.getContext('2d', { willReadFrequently: true });
@@ -274,46 +286,88 @@ export class Backdrop {
       this.lyricsColors.extractFromCanvas(sample, isDuet);
     } catch {
       // Ignore tainted canvas / decode errors gracefully.
+    } finally {
+      if (sample) {
+        sample.width = 0;
+        sample.height = 0;
+      }
     }
   }
 
   /**
-   * Produces a smooth blurred JPEG data URL using a short-lived 2-pass downscale/upscale
-   * offscreen canvas (avoids Skia/D3D11 ctx.filter crashes and permanent GPU canvas layers).
+   * Produces the exact original 320x180 `#2a3033` + `blur(24px) brightness(0.65) saturate(0.88)`
+   * backdrop as a short-lived JPEG data URL (avoids persistent GPU canvas layers while preserving
+   * exact blur and lyric contrast).
    */
   private paintBlurredDataUrl(img: HTMLImageElement): string | null {
+    let canvas: HTMLCanvasElement | null = null;
+    let tiny: HTMLCanvasElement | null = null;
     try {
-      const tiny = document.createElement('canvas');
-      tiny.width = 24;
-      tiny.height = 14;
-      const tctx = tiny.getContext('2d');
-      if (!tctx) return null;
-      tctx.imageSmoothingEnabled = true;
-      tctx.imageSmoothingQuality = 'high';
-      tctx.drawImage(img, 0, 0, 24, 14);
-
-      const canvas = document.createElement('canvas');
-      canvas.width = 256;
-      canvas.height = 144;
+      canvas = document.createElement('canvas');
+      canvas.width = 320;
+      canvas.height = 180;
       const ctx = canvas.getContext('2d');
       if (!ctx) return null;
 
-      ctx.fillStyle = '#1d222b';
-      ctx.fillRect(0, 0, 256, 144);
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = 'high';
-      ctx.globalAlpha = 0.72;
-      ctx.drawImage(tiny, -22, -14, 300, 172);
-      ctx.globalAlpha = 1;
+      const w = canvas.width;
+      const h = canvas.height;
+      const overscan = 1.32;
+      const imgAspect = (img.naturalWidth || 1) / (img.naturalHeight || 1);
+      const boxAspect = w / h;
 
-      const out = canvas.toDataURL('image/jpeg', 0.85);
-      tiny.width = 0;
-      tiny.height = 0;
-      canvas.width = 0;
-      canvas.height = 0;
-      return out;
+      let drawW = w * overscan;
+      let drawH = h * overscan;
+      if (imgAspect > boxAspect) {
+        drawW = drawH * imgAspect;
+      } else {
+        drawH = drawW / imgAspect;
+      }
+      const dx = (w - drawW) / 2;
+      const dy = (h - drawH) / 2;
+
+      ctx.save();
+      ctx.clearRect(0, 0, w, h);
+      ctx.fillStyle = '#2a3033';
+      ctx.fillRect(0, 0, w, h);
+
+      const supportsFilter = typeof (ctx as { filter?: unknown }).filter === 'string';
+      if (supportsFilter) {
+        ctx.filter = 'blur(24px) brightness(0.65) saturate(0.88)';
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(img, dx, dy, drawW, drawH);
+      } else {
+        tiny = document.createElement('canvas');
+        tiny.width = 24;
+        tiny.height = 14;
+        const tctx = tiny.getContext('2d');
+        if (tctx) {
+          tctx.imageSmoothingEnabled = true;
+          tctx.imageSmoothingQuality = 'high';
+          tctx.drawImage(img, 0, 0, 24, 14);
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = 'high';
+          ctx.globalAlpha = 0.68;
+          ctx.drawImage(tiny, -18, -12, w + 36, h + 24);
+        } else {
+          ctx.globalAlpha = 0.65;
+          ctx.drawImage(img, dx, dy, drawW, drawH);
+        }
+      }
+      ctx.restore();
+
+      return canvas.toDataURL('image/jpeg', 0.9);
     } catch {
       return null;
+    } finally {
+      if (tiny) {
+        tiny.width = 0;
+        tiny.height = 0;
+      }
+      if (canvas) {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
     }
   }
 }

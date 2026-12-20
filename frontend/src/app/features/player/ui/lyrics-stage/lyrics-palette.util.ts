@@ -43,8 +43,9 @@ export function scheduleAlbumPaletteExtraction(
       idleHandle = null;
       fallbackTimer = null;
       if (cancelled) return;
+      let canvas: HTMLCanvasElement | null = null;
       try {
-        const canvas = document.createElement('canvas');
+        canvas = document.createElement('canvas');
         canvas.width = canvas.height = 64;
         const context = canvas.getContext('2d', { willReadFrequently: true });
         if (!context) throw new Error('Canvas is unavailable');
@@ -53,6 +54,11 @@ export function scheduleAlbumPaletteExtraction(
       } catch (error) {
         console.warn('Could not extract album lyric colors:', error);
         resetToDefaultPalette(isDuet, colors);
+      } finally {
+        if (canvas) {
+          canvas.width = 0;
+          canvas.height = 0;
+        }
       }
     };
 

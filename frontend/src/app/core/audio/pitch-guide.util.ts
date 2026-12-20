@@ -748,19 +748,19 @@ export function evaluateBleedGate(input: BleedGateInput): BleedGateResult {
 
   if (playbackActive) {
     const minHnrDb = onHeadphones
-      ? 1.5
+      ? 1.9
       : input.sensitivity === 'strict'
-        ? 3.6
+        ? 4.0
         : input.sensitivity === 'sensitive'
-          ? 1.8
-          : 2.4;
+          ? 2.4
+          : 2.8;
     const minVocalRatio = onHeadphones
-      ? 0.36
+      ? 0.40
       : input.sensitivity === 'strict'
-        ? 0.52
+        ? 0.54
         : input.sensitivity === 'sensitive'
-          ? 0.38
-          : 0.44;
+          ? 0.42
+          : 0.46;
     const strongMarginDb = input.workletDb - effectiveFloorDb;
     const strictHnr = !onHeadphones && strongMarginDb < 5 ? minHnrDb + 0.8 : minHnrDb;
 

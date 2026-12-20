@@ -1,21 +1,27 @@
 /**
- * Off-thread AudioWorkletProcessor for real-time vocal VAD & YIN pitch detection (65 Hz - 1100 Hz).
- * Downsamples 2x before running YIN CMND with parabolic interpolation for ~1-2 cent accuracy at <0.5 ms/frame.
+ * Off-thread AudioWorkletProcessor for real-time vocal VAD & McLeod Pitch Method (NSDF) detection (65 Hz - 1100 Hz).
+ * Downsamples 2x before running allocation-free MPM with subharmonic guard, mild continuity tie-breaker,
+ * and parabolic interpolation for ~1-2 cent accuracy matching the native Rust WASAPI analyzer.
  */
 class MicPitchProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
     this.bufSize = 2048;
-    this.hopSize = 512;
+    this.hopSize = 1024;
     this.ring = new Float32Array(this.bufSize);
     this.writePos = 0;
     this.samplesSinceEmit = 0;
 
-    // 2x downsampled working buffers (1024 samples -> 512 integration window)
+    // 2x downsampled working buffers (1024 samples -> 42.7 ms window at 48 kHz)
     this.halfSize = this.bufSize >> 1;
-    this.winSize = this.halfSize >> 1;
     this.dsBuf = new Float32Array(this.halfSize);
-    this.yinBuf = new Float32Array(this.winSize);
+    this.sqPrefix = new Float64Array(this.halfSize + 1);
+    this.nsdfBuf = new Float32Array(this.halfSize);
+    this.maxTau = new Float32Array(64);
+    this.maxVal = new Float32Array(64);
+
+    this.prevMidi = null;
+    this.unvoicedStreak = 0;
   }
 
   process(inputs) {
@@ -69,8 +75,12 @@ class MicPitchProcessor extends AudioWorkletProcessor {
     const rms = Math.sqrt(sumSq / bufSize);
     const rmsDb = rms > 1e-6 ? 20 * Math.log10(rms) : -120;
 
-    // Skip YIN entirely during near-silence to keep idle CPU near zero.
-    if (rms < 0.0014) {
+    // Skip MPM entirely during near-silence to keep idle CPU near zero.
+    if (rms < 0.0020) {
+      this.unvoicedStreak++;
+      if (this.unvoicedStreak > 8) {
+        this.prevMidi = null;
+      }
       this.port.postMessage({
         rms,
         rmsDb,
@@ -82,79 +92,184 @@ class MicPitchProcessor extends AudioWorkletProcessor {
       return;
     }
 
-    // Remove DC bias from downsampled window.
+    // Remove DC bias and build energy prefix table.
     let mean = 0;
     for (let i = 0; i < halfSize; i++) mean += dsBuf[i];
     mean /= halfSize;
-    for (let i = 0; i < halfSize; i++) dsBuf[i] -= mean;
+
+    const sqPrefix = this.sqPrefix;
+    sqPrefix[0] = 0;
+    for (let i = 0; i < halfSize; i++) {
+      const v = dsBuf[i] - mean;
+      dsBuf[i] = v;
+      sqPrefix[i + 1] = sqPrefix[i] + v * v;
+    }
+    const totalE = sqPrefix[halfSize];
 
     const sr2 = sampleRate * 0.5;
-    const win = this.winSize;
-    const tauMin = Math.max(8, Math.floor(sr2 / 1150)); // ~1150 Hz ceiling
-    const tauMax = Math.min(win - 2, Math.ceil(sr2 / 62)); // ~62 Hz floor (below E2)
+    const tauMin = Math.max(4, Math.floor(sr2 / 1150)); // ~1150 Hz ceiling
+    const tauMax = Math.min(halfSize - 16, Math.ceil(sr2 / 60)); // ~60 Hz floor (below E2)
 
-    const yin = this.yinBuf;
-    yin[0] = 1.0;
-    let runningSum = 0;
-
-    for (let tau = 1; tau <= tauMax; tau++) {
-      let diffSum = 0;
-      for (let j = 0; j < win; j++) {
-        const d = dsBuf[j] - dsBuf[j + tau];
-        diffSum += d * d;
+    // Fused NSDF computation (no Hann window, so low frequencies are unbiased).
+    const nsdf = this.nsdfBuf;
+    for (let tau = 0; tau <= tauMax; tau++) {
+      const limit = halfSize - tau;
+      let acf = 0;
+      for (let j = 0; j < limit; j++) {
+        acf += dsBuf[j] * dsBuf[j + tau];
       }
-      runningSum += diffSum;
-      yin[tau] = runningSum > 1e-12 ? (diffSum * tau) / runningSum : 1.0;
-    }
-
-    // YIN absolute threshold search: pick first dip below 0.24, else fall back to best valley.
-    let bestTau = -1;
-    for (let tau = tauMin; tau <= tauMax; tau++) {
-      if (yin[tau] < 0.24) {
-        while (tau + 1 <= tauMax && yin[tau + 1] < yin[tau]) {
-          tau++;
-        }
-        bestTau = tau;
-        break;
+      const m = sqPrefix[limit] + (totalE - sqPrefix[tau]);
+      if (m > 1e-12) {
+        const val = (2 * acf) / m;
+        nsdf[tau] = val > 1 ? 1 : val < -1 ? -1 : val;
+      } else {
+        nsdf[tau] = 0;
       }
     }
 
-    if (bestTau < 0) {
-      let minVal = 1.0;
-      for (let tau = tauMin; tau <= tauMax; tau++) {
-        if (yin[tau] < minVal) {
-          minVal = yin[tau];
-          bestTau = tau;
+    // MPM Key Maxima extraction into pre-allocated typed arrays.
+    let tauIdx = 0;
+    while (tauIdx < tauMax && nsdf[tauIdx] > 0) {
+      tauIdx++;
+    }
+
+    const maxTau = this.maxTau;
+    const maxVal = this.maxVal;
+    let maximaCount = 0;
+    let maxPeak = 0;
+
+    while (tauIdx < tauMax) {
+      while (tauIdx < tauMax && nsdf[tauIdx] <= 0) {
+        tauIdx++;
+      }
+      if (tauIdx >= tauMax) break;
+
+      let bestIdx = tauIdx;
+      let bestVal = nsdf[tauIdx];
+      while (tauIdx < tauMax && nsdf[tauIdx] > 0) {
+        if (nsdf[tauIdx] > bestVal) {
+          bestVal = nsdf[tauIdx];
+          bestIdx = tauIdx;
         }
+        tauIdx++;
+      }
+
+      if (bestIdx < tauMin || bestIdx >= tauMax) continue;
+
+      let refinedTau = bestIdx;
+      let refinedVal = bestVal;
+      if (bestIdx > 0 && bestIdx + 1 <= tauMax) {
+        const y0 = nsdf[bestIdx - 1];
+        const y1 = nsdf[bestIdx];
+        const y2 = nsdf[bestIdx + 1];
+        const denom = y0 - 2 * y1 + y2;
+        if (Math.abs(denom) > 1e-9) {
+          let delta = (0.5 * (y0 - y2)) / denom;
+          if (delta > 0.5) delta = 0.5;
+          else if (delta < -0.5) delta = -0.5;
+          refinedTau = bestIdx + delta;
+          const rv = y1 - 0.25 * (y0 - y2) * delta;
+          refinedVal = rv > 1 ? 1 : rv < -1 ? -1 : rv;
+        }
+      }
+
+      if (refinedTau <= 0) continue;
+      const estHz = sr2 / refinedTau;
+      if (estHz >= 60 && estHz <= 1150) {
+        if (refinedVal > maxPeak) maxPeak = refinedVal;
+        if (maximaCount < 64) {
+          maxTau[maximaCount] = refinedTau;
+          maxVal[maximaCount] = refinedVal;
+          maximaCount++;
+        }
+      }
+    }
+
+    // Unified subharmonic-safe + continuity-aware MPM peak selection.
+    let selectedTau = 0;
+    let selectedVal = 0;
+    let hasSelected = false;
+
+    if (maximaCount > 0 && maxPeak > 0) {
+      const thresh = 0.84 * maxPeak;
+      const fsThresh = 0.82 * maxPeak;
+      let fsTau = 0;
+      let fsVal = 0;
+      let hasFirstStrong = false;
+      for (let i = 0; i < maximaCount; i++) {
+        if (maxVal[i] >= fsThresh) {
+          fsTau = maxTau[i];
+          fsVal = maxVal[i];
+          hasFirstStrong = true;
+          break;
+        }
+      }
+
+      const prevMidi = this.prevMidi;
+      let bestScore = -1e9;
+      for (let i = 0; i < maximaCount; i++) {
+        const tau = maxTau[i];
+        const val = maxVal[i];
+        if (val < thresh) continue;
+
+        // Skip pure subharmonic replicas (tau ~= k * fsTau, k >= 2)
+        // whose correlation is not meaningfully higher than the true fundamental.
+        if (hasFirstStrong && tau > fsTau * 1.45) {
+          const ratio = tau / fsTau;
+          const nearestInt = Math.round(ratio);
+          if (
+            nearestInt >= 2 &&
+            Math.abs(ratio - nearestInt) < 0.07 &&
+            val <= fsVal + 0.015
+          ) {
+            continue;
+          }
+        }
+
+        const midi = 69 + 12 * Math.log2(sr2 / tau / 440);
+        let score = val - 0.028 * i;
+
+        if (prevMidi !== null) {
+          const dist = Math.abs(midi - prevMidi);
+          if (dist <= 3.5) {
+            score += 0.055 * (1 - dist / 3.5);
+          }
+        }
+
+        if (score > bestScore) {
+          bestScore = score;
+          selectedTau = tau;
+          selectedVal = val;
+          hasSelected = true;
+        }
+      }
+
+      if (!hasSelected && hasFirstStrong) {
+        selectedTau = fsTau;
+        selectedVal = fsVal;
+        hasSelected = true;
       }
     }
 
     let hz = 0;
     let clarity = 0;
-    if (bestTau >= tauMin && bestTau <= tauMax) {
-      const val = yin[bestTau];
-      clarity = Math.max(0, Math.min(1, 1 - val));
-
-      // Parabolic interpolation around local valley for sub-sample pitch precision.
-      let refinedTau = bestTau;
-      if (bestTau > tauMin && bestTau < tauMax) {
-        const y0 = yin[bestTau - 1];
-        const y1 = yin[bestTau];
-        const y2 = yin[bestTau + 1];
-        const denom = 2 * (2 * y1 - y2 - y0);
-        if (Math.abs(denom) > 1e-9) {
-          const shift = (y2 - y0) / denom;
-          if (shift > -0.5 && shift < 0.5) {
-            refinedTau = bestTau + shift;
-          }
-        }
+    let voiced = false;
+    if (hasSelected && selectedTau > 0) {
+      const estHz = sr2 / selectedTau;
+      clarity = selectedVal < 0 ? 0 : selectedVal > 1 ? 1 : selectedVal;
+      if (clarity >= 0.48 && estHz >= 65 && estHz <= 1100) {
+        hz = estHz;
+        voiced = true;
       }
+    }
 
-      if (clarity >= 0.40 && refinedTau > 0) {
-        const estHz = sr2 / refinedTau;
-        if (estHz >= 65 && estHz <= 1100) {
-          hz = estHz;
-        }
+    if (voiced) {
+      this.unvoicedStreak = 0;
+      this.prevMidi = 69 + 12 * Math.log2(hz / 440);
+    } else {
+      this.unvoicedStreak++;
+      if (this.unvoicedStreak > 8) {
+        this.prevMidi = null;
       }
     }
 
@@ -164,7 +279,7 @@ class MicPitchProcessor extends AudioWorkletProcessor {
       peak,
       hz,
       clarity,
-      voiced: hz > 0,
+      voiced,
     });
   }
 }

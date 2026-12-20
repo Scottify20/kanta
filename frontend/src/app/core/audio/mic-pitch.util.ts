@@ -235,23 +235,23 @@ const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 
 
 export const SENSITIVITY_PRESETS: Record<MicSensitivity, SensitivityPreset> = {
   sensitive: {
-    rmsDbThreshold: -48,
-    noiseMarginDb: 5,
-    clarityThreshold: 0.48,
-    attackMs: 60,
-    releaseMs: 380,
+    rmsDbThreshold: -44,
+    noiseMarginDb: 6,
+    clarityThreshold: 0.55,
+    attackMs: 70,
+    releaseMs: 360,
   },
   balanced: {
-    rmsDbThreshold: -42,
-    noiseMarginDb: 6,
-    clarityThreshold: 0.56,
-    attackMs: 80,
-    releaseMs: 340,
+    rmsDbThreshold: -38,
+    noiseMarginDb: 7.5,
+    clarityThreshold: 0.63,
+    attackMs: 85,
+    releaseMs: 320,
   },
   strict: {
     rmsDbThreshold: -32,
-    noiseMarginDb: 9,
-    clarityThreshold: 0.70,
+    noiseMarginDb: 9.5,
+    clarityThreshold: 0.72,
     attackMs: 105,
     releaseMs: 280,
   },
@@ -512,4 +512,160 @@ export function readStoredProfiles(): Record<string, MicCalibrationResult> {
 
 export function writeStoredProfiles(map: Record<string, MicCalibrationResult>): void {
   writeStorage(MIC_CAL_PROFILES_KEY, JSON.stringify(map));
+}
+
+export interface LivePitchTrackResult {
+  midi: number | null;
+  hz: number | null;
+  note: string | null;
+}
+
+/**
+ * Non-latching live pitch tracker using 2-frame jump confirmation (Config C),
+ * phrase-onset consonant guard, and 3-frame median smoothing.
+ * Never folds real >=11 semitone leaps back an octave.
+ */
+export class LivePitchTracker {
+  private readonly history: number[] = [];
+  private lastAcceptedMidi: number | null = null;
+  private pendingJumpMidi: number | null = null;
+
+  get historyLength(): number {
+    return this.history.length;
+  }
+
+  reset(): void {
+    this.history.length = 0;
+    this.lastAcceptedMidi = null;
+    this.pendingJumpMidi = null;
+  }
+
+  update(
+    frameVoiced: boolean,
+    hz: number,
+    clarity: number,
+    nowMs: number,
+    lastVoicedPerfMs: number,
+  ): LivePitchTrackResult {
+    if (frameVoiced && hz > 0) {
+      const rawMidi = hzToFractionalMidi(hz);
+      let emitFramePitch = true;
+
+      if (this.lastAcceptedMidi === null && clarity < 0.74) {
+        // Phrase-onset consonant spike guard (confirms on 2nd consecutive frame).
+        if (this.pendingJumpMidi !== null && Math.abs(rawMidi - this.pendingJumpMidi) <= 2.0) {
+          this.pendingJumpMidi = null;
+          this.history.length = 0;
+        } else {
+          this.pendingJumpMidi = rawMidi;
+          emitFramePitch = false;
+        }
+      } else if (this.lastAcceptedMidi !== null) {
+        const jump = Math.abs(rawMidi - this.lastAcceptedMidi);
+        const needsConfirm = (jump > 5.0 && clarity < 0.95) || (jump > 2.5 && clarity < 0.85);
+        if (needsConfirm) {
+          if (this.pendingJumpMidi !== null && Math.abs(rawMidi - this.pendingJumpMidi) <= 2.0) {
+            this.pendingJumpMidi = null;
+            this.history.length = 0;
+          } else {
+            this.pendingJumpMidi = rawMidi;
+            emitFramePitch = false;
+          }
+        } else {
+          this.pendingJumpMidi = null;
+          if (jump > 2.5 && clarity >= 0.90) {
+            // Clean high-clarity melodic leap — reset median history for crisp transition.
+            this.history.length = 0;
+          }
+        }
+      } else {
+        this.pendingJumpMidi = null;
+      }
+
+      if (emitFramePitch) {
+        this.lastAcceptedMidi = rawMidi;
+        this.history.push(rawMidi);
+        if (this.history.length > 3) {
+          this.history.shift();
+        }
+        let finalMidi: number;
+        if (this.history.length >= 3) {
+          const a = this.history[0];
+          const b = this.history[1];
+          const c = this.history[2];
+          finalMidi = a > b ? (b > c ? b : a > c ? c : a) : a > c ? a : b > c ? c : b;
+        } else {
+          finalMidi = rawMidi;
+        }
+        const finalHz = 440 * 2 ** ((finalMidi - 69) / 12);
+        return { midi: finalMidi, hz: finalHz, note: midiToNoteName(finalMidi) };
+      }
+
+      return { midi: null, hz: null, note: null };
+    }
+
+    if (nowMs - lastVoicedPerfMs > 140) {
+      this.history.length = 0;
+      this.pendingJumpMidi = null;
+      if (nowMs - lastVoicedPerfMs > 240) {
+        this.lastAcceptedMidi = null;
+      }
+    }
+    return { midi: null, hz: null, note: null };
+  }
+}
+
+export type NativeSeqAction = 'accept' | 'restart' | 'drop';
+
+/**
+ * Classifies an incoming native WASAPI telemetry frame sequence number.
+ * Detects fresh WASAPI analyzer restarts (seq reset back to 1..5 after >10).
+ */
+export function shouldAcceptNativeSeq(seq: number, lastSeq: number): NativeSeqAction {
+  if (!Number.isFinite(seq) || seq <= 0) return 'drop';
+  if (seq > lastSeq) return 'accept';
+  if (seq <= 5 && lastSeq > 10) return 'restart';
+  return 'drop';
+}
+
+/**
+ * Maps native Rust `frame.timestampMs` into monotonic browser `performance.now()` time
+ * so multi-frame drained batches preserve their ~20 ms inter-frame spacing.
+ */
+export class NativeFrameClock {
+  private offsetMs: number | null = null;
+  private lastPerfMs = 0;
+
+  reset(): void {
+    this.offsetMs = null;
+    this.lastPerfMs = 0;
+  }
+
+  resolveFramePerfMs(frameTimestampMs: number, wallNowMs: number): number {
+    if (!Number.isFinite(frameTimestampMs)) {
+      const est =
+        this.lastPerfMs > 0 && wallNowMs <= this.lastPerfMs ? this.lastPerfMs + 0.5 : wallNowMs;
+      this.lastPerfMs = est;
+      return est;
+    }
+
+    const rawOffset = wallNowMs - frameTimestampMs;
+    if (this.offsetMs === null || Math.abs(rawOffset - this.offsetMs) > 250) {
+      this.offsetMs = rawOffset;
+    } else if (rawOffset < this.offsetMs) {
+      this.offsetMs = rawOffset;
+    } else {
+      this.offsetMs = this.offsetMs * 0.96 + rawOffset * 0.04;
+    }
+
+    let est = frameTimestampMs + this.offsetMs;
+    const minAllowed = wallNowMs - 180;
+    if (est < minAllowed) est = minAllowed;
+    if (est > wallNowMs) est = wallNowMs;
+    if (this.lastPerfMs > 0 && est <= this.lastPerfMs) {
+      est = this.lastPerfMs + 0.5;
+    }
+    this.lastPerfMs = est;
+    return est;
+  }
 }

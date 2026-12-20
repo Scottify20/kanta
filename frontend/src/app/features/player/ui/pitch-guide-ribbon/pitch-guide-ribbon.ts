@@ -118,6 +118,7 @@ export class PitchGuideRibbon {
   private reducedMotionMql: MediaQueryList | null = null;
   private reducedGlass = false;
   private reducedMotion = false;
+  private contextLost = false;
   private lastSongKey = '';
   private lastGuideRef: unknown = null;
 
@@ -209,9 +210,10 @@ export class PitchGuideRibbon {
         return;
       }
 
+      this.contextLost = false;
       this.renderer = new PitchRibbonRenderer(canvas);
       const syncSize = (): void => {
-        if (!this.renderer || !shell.isConnected) return;
+        if (this.contextLost || !this.renderer || !shell.isConnected) return;
         const rect = shell.getBoundingClientRect();
         const rootPx = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
         this.renderer.resize(rect.width, rect.height, rootPx);
@@ -219,9 +221,12 @@ export class PitchGuideRibbon {
       };
       const onContextLost = (ev: Event): void => {
         ev.preventDefault();
+        this.contextLost = true;
         this.stopLoop();
       };
       const onContextRestored = (): void => {
+        this.contextLost = false;
+        this.renderer?.dispose();
         this.renderer = new PitchRibbonRenderer(canvas);
         syncSize();
         if (untracked(() => this.playing())) {
@@ -387,7 +392,7 @@ export class PitchGuideRibbon {
   }
 
   private drawOnce(nowPerfMs: number): void {
-    if (!this.renderer || !this.active()) return;
+    if (this.contextLost || !this.renderer || !this.active()) return;
     const rawSongMs = Math.max(0, this.audioPlayer.getLiveCurrentTime() * 1000);
     const audioCtxSec =
       typeof this.audioPlayer.getAudioContextTimeSeconds === 'function'
@@ -428,7 +433,7 @@ export class PitchGuideRibbon {
         countInSec: this.practiceLoop.countInSec(),
       },
       samples,
-      this.canvasRef()?.nativeElement ?? null,
+      this.canvasShellRef()?.nativeElement ?? null,
       this.mode() === 'practice' ? this.onTelemetry : undefined,
     );
   }
@@ -448,8 +453,9 @@ export class PitchGuideRibbon {
     this.stopLoop();
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
-    this.renderer?.reset();
+    this.renderer?.dispose();
     this.renderer = null;
+    this.contextLost = false;
     this.playheadClock.reset();
     this.sampleScratch.length = 0;
     this.lastNoteText = '';

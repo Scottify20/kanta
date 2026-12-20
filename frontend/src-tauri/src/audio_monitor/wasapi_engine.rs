@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::sync::{
     atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering},
     Arc, Condvar, Mutex,
@@ -8,6 +9,8 @@ use arc_swap::ArcSwap;
 use tauri::ipc::Channel;
 
 use super::params::{MonitorParams, MonitorStatus, NativePitchTelemetryFrame, PitchTelemetryConfig};
+
+const PITCH_QUEUE_CAP: usize = 64;
 
 /// Lock-free telemetry written by the real-time audio render thread and read on status queries.
 struct MonitorTelemetry {
@@ -48,7 +51,7 @@ pub struct NativeAudioEngine {
     telemetry: Arc<MonitorTelemetry>,
     pitch_enabled: Arc<AtomicBool>,
     pitch_config: Arc<ArcSwap<PitchTelemetryConfig>>,
-    pitch_channel: Arc<ArcSwap<Option<Channel<NativePitchTelemetryFrame>>>>,
+    pitch_queue: Arc<Mutex<VecDeque<NativePitchTelemetryFrame>>>,
     pitch_wake: Arc<(Mutex<()>, Condvar)>,
 }
 
@@ -64,7 +67,7 @@ impl NativeAudioEngine {
             telemetry: Arc::new(MonitorTelemetry::new()),
             pitch_enabled: Arc::new(AtomicBool::new(false)),
             pitch_config: Arc::new(ArcSwap::from_pointee(PitchTelemetryConfig::default())),
-            pitch_channel: Arc::new(ArcSwap::from_pointee(None)),
+            pitch_queue: Arc::new(Mutex::new(VecDeque::with_capacity(PITCH_QUEUE_CAP))),
             pitch_wake: Arc::new((Mutex::new(()), Condvar::new())),
         }
     }
@@ -73,25 +76,36 @@ impl NativeAudioEngine {
         self.params.store(Arc::new(next));
     }
 
-    /// Updates pitch telemetry configuration and optional streaming channel without restarting WASAPI.
-    /// Never called from real-time audio threads.
+    /// Updates pitch telemetry configuration without restarting WASAPI.
+    /// The optional channel parameter is retained for command backwards compatibility; frames are
+    /// buffered in a bounded queue and drained by the frontend with backpressure.
     pub fn set_pitch_telemetry(
         &self,
         config: PitchTelemetryConfig,
-        channel: Option<Channel<NativePitchTelemetryFrame>>,
+        _channel: Option<Channel<NativePitchTelemetryFrame>>,
     ) {
         self.pitch_config.store(Arc::new(config));
         if !config.enabled {
             self.pitch_enabled.store(false, Ordering::Release);
-            self.pitch_channel.store(Arc::new(None));
+            if let Ok(mut q) = self.pitch_queue.lock() {
+                q.clear();
+            }
             self.pitch_wake.1.notify_one();
             return;
         }
-        if channel.is_some() {
-            self.pitch_channel.store(Arc::new(channel));
-        }
         self.pitch_enabled.store(true, Ordering::Release);
         self.pitch_wake.1.notify_one();
+    }
+
+    /// Drains all buffered pitch telemetry frames without blocking.
+    pub fn drain_pitch_frames(&self) -> Vec<NativePitchTelemetryFrame> {
+        let Ok(mut q) = self.pitch_queue.lock() else {
+            return Vec::new();
+        };
+        if q.is_empty() {
+            return Vec::new();
+        }
+        q.drain(..).collect()
     }
 
     pub fn status(&self) -> MonitorStatus {
@@ -120,6 +134,9 @@ impl NativeAudioEngine {
         }
         if let Ok(mut st) = self.status.lock() {
             st.running = false;
+        }
+        if let Ok(mut q) = self.pitch_queue.lock() {
+            q.clear();
         }
         self.telemetry
             .peak_bits
@@ -983,7 +1000,7 @@ mod win_impl {
             let ren_stop_ev = Arc::clone(&stop_event);
             let pitch_enabled_ref = Arc::clone(&self.pitch_enabled);
             let pitch_config_ref = Arc::clone(&self.pitch_config);
-            let pitch_channel_ref = Arc::clone(&self.pitch_channel);
+            let pitch_queue_ref = Arc::clone(&self.pitch_queue);
             let pitch_wake_ref = Arc::clone(&self.pitch_wake);
 
             let handle = thread::Builder::new()
@@ -1182,6 +1199,7 @@ mod win_impl {
                     let cap_status = Arc::clone(&status_ref);
                     let cap_pitch_enabled = Arc::clone(&pitch_enabled_ref);
                     let cap_pitch_wake = Arc::clone(&pitch_wake_ref);
+                    let cap_pitch_hop = ((post_sr as f32 * 0.020).round() as usize).max(64);
                     let cap_thread = thread::Builder::new()
                         .name("kanta-wasapi-capture".into())
                         .spawn(move || {
@@ -1295,7 +1313,7 @@ mod win_impl {
                                     }
 
                                     let _ = unsafe { send_cap.service.ReleaseBuffer(frames) };
-                                    if tap_pitch && frames > 0 {
+                                    if tap_pitch && pitch_prod.occupied_len() >= cap_pitch_hop {
                                         cap_pitch_wake.1.notify_one();
                                     }
                                 }
@@ -1307,7 +1325,7 @@ mod win_impl {
                     let pitch_stop = Arc::clone(&stop_flag);
                     let pitch_en = Arc::clone(&pitch_enabled_ref);
                     let pitch_cfg = Arc::clone(&pitch_config_ref);
-                    let pitch_ch = Arc::clone(&pitch_channel_ref);
+                    let pitch_q = Arc::clone(&pitch_queue_ref);
                     let pitch_wake = Arc::clone(&pitch_wake_ref);
                     let base_hw_latency_ms = cap_ms + rnn_ms;
                     let pitch_thread = thread::Builder::new()
@@ -1316,15 +1334,22 @@ mod win_impl {
                             let mut analyzer = PitchAnalyzer::new(post_sr);
                             let hop_samples = analyzer.hop_samples();
                             let mut was_enabled = false;
+                            let mut last_was_quiet = false;
+                            let mut last_quiet_emit_ms = -1000.0_f64;
                             let wake_timeout = std::time::Duration::from_millis(100);
-                            let poll_sleep = std::time::Duration::from_millis(2);
+                            let poll_sleep = std::time::Duration::from_millis(4);
 
                             while !pitch_stop.load(Ordering::Relaxed) {
                                 if !pitch_en.load(Ordering::Acquire) {
                                     if was_enabled {
                                         pitch_cons.clear();
                                         analyzer.reset();
+                                        if let Ok(mut q) = pitch_q.lock() {
+                                            q.clear();
+                                        }
                                         was_enabled = false;
+                                        last_was_quiet = false;
+                                        last_quiet_emit_ms = -1000.0;
                                     }
                                     if let Ok(guard) = pitch_wake.0.lock() {
                                         if !pitch_stop.load(Ordering::Relaxed)
@@ -1340,37 +1365,37 @@ mod win_impl {
                                     pitch_cons.clear();
                                     analyzer.reset();
                                     was_enabled = true;
+                                    last_was_quiet = false;
+                                    last_quiet_emit_ms = -1000.0;
                                 }
 
                                 let cfg = pitch_cfg.load();
-                                let ch_guard = pitch_ch.load();
                                 let now_ms = start_instant.elapsed().as_secs_f64() * 1000.0;
-                                let mut channel_dead = false;
                                 analyzer.drain_ringbuf(
                                     &mut pitch_cons,
                                     &cfg,
                                     now_ms,
                                     base_hw_latency_ms,
                                     |frame| {
-                                        if channel_dead {
+                                        let is_quiet = !frame.voiced && frame.rms_db <= -55.0;
+                                        if is_quiet
+                                            && last_was_quiet
+                                            && frame.timestamp_ms - last_quiet_emit_ms < 220.0
+                                        {
                                             return;
                                         }
-                                        if let Some(ref ch) = **ch_guard {
-                                            if ch.send(frame).is_err() {
-                                                channel_dead = true;
+                                        last_was_quiet = is_quiet;
+                                        if is_quiet {
+                                            last_quiet_emit_ms = frame.timestamp_ms;
+                                        }
+                                        if let Ok(mut q) = pitch_q.lock() {
+                                            if q.len() >= super::PITCH_QUEUE_CAP {
+                                                q.pop_front();
                                             }
+                                            q.push_back(frame);
                                         }
                                     },
                                 );
-                                if channel_dead {
-                                    // WebView2 IPC channel closed (e.g., page reload / F5) — stop streaming cleanly.
-                                    pitch_en.store(false, Ordering::Release);
-                                    pitch_ch.store(Arc::new(None));
-                                    pitch_cons.clear();
-                                    analyzer.reset();
-                                    was_enabled = false;
-                                    continue;
-                                }
 
                                 if pitch_cons.occupied_len() < hop_samples {
                                     if let Ok(guard) = pitch_wake.0.lock() {

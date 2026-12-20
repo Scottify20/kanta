@@ -8,8 +8,8 @@ const MIN_DETECT_HZ: f32 = 60.0;
 const MAX_DETECT_HZ: f32 = 1150.0;
 const MIN_VOICED_HZ: f32 = 65.0;
 const MAX_VOICED_HZ: f32 = 1100.0;
-const MIN_VOICED_CLARITY: f32 = 0.40;
-const SILENCE_RMS_THRESHOLD: f32 = 0.0012;
+const MIN_VOICED_CLARITY: f32 = 0.48;
+const SILENCE_RMS_THRESHOLD: f32 = 0.0018;
 const MAX_KEY_MAXIMA: usize = 64;
 
 #[inline]
@@ -141,11 +141,14 @@ pub struct PitchAnalyzer {
     vocal_ring: Vec<f32>,
     pitch_ring: Vec<f32>,
     ds_buf: Vec<f32>,
+    sq_prefix: Vec<f64>,
     nsdf_buf: Vec<f32>,
 
     write_idx: usize,
     filled_samples: usize,
     hop_counter: usize,
+    prev_midi: Option<f32>,
+    unvoiced_streak: u32,
     seq: u64,
 }
 
@@ -162,9 +165,9 @@ impl PitchAnalyzer {
         };
         let ds_sr = sr_f / (decim as f32);
 
-        let hop_samples = ((sr_f * 0.015).round() as usize).max(64);
-        let target_win = (sr_f * 0.038).round() as usize;
-        let min_win = if sr >= 44_100 { 1792 } else { 512 };
+        let hop_samples = ((sr_f * 0.020).round() as usize).max(64);
+        let target_win = (sr_f * 0.0427).round() as usize;
+        let min_win = if sr >= 44_100 { 2048 } else { 512 };
         let raw_win = target_win.max(min_win).clamp(512, 4096);
         let window_samples = ((raw_win + decim - 1) / decim) * decim;
 
@@ -195,11 +198,14 @@ impl PitchAnalyzer {
             vocal_ring: vec![0.0; window_samples],
             pitch_ring: vec![0.0; window_samples],
             ds_buf: vec![0.0; ds_len],
+            sq_prefix: vec![0.0; ds_len + 1],
             nsdf_buf: vec![0.0; tau_max + 2],
 
             write_idx: 0,
             filled_samples: 0,
             hop_counter: 0,
+            prev_midi: None,
+            unvoiced_streak: 0,
             seq: 0,
         }
     }
@@ -222,10 +228,13 @@ impl PitchAnalyzer {
         self.vocal_ring.fill(0.0);
         self.pitch_ring.fill(0.0);
         self.ds_buf.fill(0.0);
+        self.sq_prefix.fill(0.0);
         self.nsdf_buf.fill(0.0);
         self.write_idx = 0;
         self.filled_samples = 0;
         self.hop_counter = 0;
+        self.prev_midi = None;
+        self.unvoiced_streak = 0;
     }
 
     pub fn push_sample(
@@ -341,6 +350,10 @@ impl PitchAnalyzer {
 
         // Fast silence short-circuit.
         if rms < SILENCE_RMS_THRESHOLD {
+            self.unvoiced_streak = self.unvoiced_streak.saturating_add(1);
+            if self.unvoiced_streak > 8 {
+                self.prev_midi = None;
+            }
             return NativePitchTelemetryFrame {
                 seq: self.seq,
                 timestamp_ms,
@@ -377,18 +390,22 @@ impl PitchAnalyzer {
         }
 
         // 3. Fused NSDF computation (no Hann window, so low frequencies are unbiased).
+        self.sq_prefix[0] = 0.0;
+        for i in 0..ds_len {
+            let v = self.ds_buf[i] as f64;
+            self.sq_prefix[i + 1] = self.sq_prefix[i] + v * v;
+        }
+        let total_e = self.sq_prefix[ds_len];
         let tau_max = self.tau_max;
         let ds = &self.ds_buf[..ds_len];
+        let sq_pre = &self.sq_prefix[..=ds_len];
         for tau in 0..=tau_max {
             let limit = ds_len - tau;
             let mut acf = 0.0_f64;
-            let mut m = 0.0_f64;
             for j in 0..limit {
-                let a = ds[j] as f64;
-                let b = ds[j + tau] as f64;
-                acf += a * b;
-                m += a * a + b * b;
+                acf += (ds[j] as f64) * (ds[j + tau] as f64);
             }
+            let m = sq_pre[limit] + (total_e - sq_pre[tau]);
             self.nsdf_buf[tau] = if m > 1e-12 {
                 ((2.0 * acf) / m).clamp(-1.0, 1.0) as f32
             } else {
@@ -462,7 +479,7 @@ impl PitchAnalyzer {
             }
         }
 
-        // 5. Peak selection with optional soft vocal-range prior to suppress octave flicker.
+        // 5. Unified subharmonic-safe + continuity-aware MPM peak selection.
         let prior = match (config.min_midi, config.max_midi) {
             (Some(lo), Some(hi)) if lo.is_finite() && hi.is_finite() && hi > lo => Some((lo, hi)),
             _ => None,
@@ -470,45 +487,60 @@ impl PitchAnalyzer {
 
         let mut selected: Option<(f32, f32)> = None;
         if maxima_count > 0 && max_peak > 0.0 {
-            if let Some((min_m, max_m)) = prior {
-                let thresh = (0.75 * max_peak).max(0.45);
-                let soft_min = min_m - 1.5;
-                let soft_max = max_m + 1.5;
-                let mut best_score = f32::NEG_INFINITY;
-                for (idx, &(tau, val)) in maxima[..maxima_count].iter().enumerate() {
-                    if val < thresh {
-                        continue;
-                    }
-                    let midi = hz_to_midi(self.ds_sr / tau);
-                    let mut score = val - 0.025 * (idx as f32);
-                    if midi < soft_min {
-                        score -= 0.045 * (soft_min - midi).min(18.0);
-                    } else if midi > soft_max {
-                        score -= 0.045 * (midi - soft_max).min(18.0);
-                    }
-                    if score > best_score {
-                        best_score = score;
-                        selected = Some((tau, val));
-                    }
+            let thresh = 0.84 * max_peak;
+            let first_strong = maxima[..maxima_count]
+                .iter()
+                .copied()
+                .find(|&(_, v)| v >= 0.82 * max_peak);
+            let mut best_score = f32::NEG_INFINITY;
+
+            for (idx, &(tau, val)) in maxima[..maxima_count].iter().enumerate() {
+                if val < thresh {
+                    continue;
                 }
-                if selected.is_none() {
-                    // Fall back to highest-value peak if none met the prior threshold.
-                    let mut best = maxima[0];
-                    for &cand in &maxima[1..maxima_count] {
-                        if cand.1 > best.1 {
-                            best = cand;
+                // Skip pure subharmonic replicas (tau ~= k * first_strong.tau, k >= 2)
+                // whose correlation is not meaningfully higher than the true fundamental.
+                if let Some((fs_tau, fs_val)) = first_strong {
+                    if tau > fs_tau * 1.45 {
+                        let ratio = tau / fs_tau;
+                        let nearest_int = ratio.round();
+                        if nearest_int >= 2.0
+                            && (ratio - nearest_int).abs() < 0.07
+                            && val <= fs_val + 0.015
+                        {
+                            continue;
                         }
                     }
-                    selected = Some(best);
                 }
-            } else {
-                let thresh = 0.88 * max_peak;
-                for &cand in &maxima[..maxima_count] {
-                    if cand.1 >= thresh {
-                        selected = Some(cand);
-                        break;
+
+                let midi = hz_to_midi(self.ds_sr / tau);
+                let mut score = val - 0.028 * (idx as f32);
+
+                if let Some(prev) = self.prev_midi {
+                    let dist = (midi - prev).abs();
+                    if dist <= 3.5 {
+                        score += 0.055 * (1.0 - dist / 3.5);
                     }
                 }
+
+                if let Some((min_m, max_m)) = prior {
+                    let soft_min = min_m - 2.0;
+                    let soft_max = max_m + 2.0;
+                    if midi < soft_min {
+                        score -= 0.025 * (soft_min - midi).min(12.0);
+                    } else if midi > soft_max {
+                        score -= 0.025 * (midi - soft_max).min(12.0);
+                    }
+                }
+
+                if score > best_score {
+                    best_score = score;
+                    selected = Some((tau, val));
+                }
+            }
+
+            if selected.is_none() {
+                selected = first_strong;
             }
         }
 
@@ -518,6 +550,15 @@ impl PitchAnalyzer {
         };
 
         let voiced = clarity >= MIN_VOICED_CLARITY && est_hz >= MIN_VOICED_HZ && est_hz <= MAX_VOICED_HZ;
+        if voiced {
+            self.unvoiced_streak = 0;
+            self.prev_midi = Some(hz_to_midi(est_hz));
+        } else {
+            self.unvoiced_streak = self.unvoiced_streak.saturating_add(1);
+            if self.unvoiced_streak > 8 {
+                self.prev_midi = None;
+            }
+        }
 
         let hnr_r = if voiced {
             clarity
@@ -775,6 +816,104 @@ mod tests {
             assert!(f.voiced);
             let err_cents = (f.midi_note.unwrap() - target_midi).abs() * 100.0;
             assert!(err_cents < 10.0, "wrap-around D4 error {err_cents:.2}¢");
+        }
+    }
+
+    #[test]
+    fn pure_sine_octave_leaps_with_mismatched_prior_never_fold_or_stick() {
+        let sr = 48_000_u32;
+        let seg_midis = [60.0_f32, 72.0, 71.0, 60.0, 76.0, 55.0];
+        let seg_s = 0.35_f32;
+        let seg_n = (sr as f32 * seg_s).round() as usize;
+        let mut sig = Vec::with_capacity(seg_n * seg_midis.len());
+        let mut phase = 0.0_f64;
+
+        for &m in &seg_midis {
+            let hz = 440.0_f64 * 2.0_f64.powf(((m - 69.0) / 12.0) as f64);
+            for _ in 0..seg_n {
+                phase += 2.0 * std::f64::consts::PI * hz / sr as f64;
+                sig.push(0.45 * phase.sin() as f32);
+            }
+        }
+
+        let cfg = PitchTelemetryConfig {
+            enabled: true,
+            min_midi: Some(45.0),
+            max_midi: Some(66.0),
+        };
+        let frames = analyze_signal(&sig, sr, cfg);
+        for (seg_idx, &target_midi) in seg_midis.iter().enumerate() {
+            let t0 = seg_idx as f64 * seg_s as f64 * 1000.0 + 90.0;
+            let t1 = (seg_idx + 1) as f64 * seg_s as f64 * 1000.0 - 40.0;
+            let settled: Vec<_> = frames
+                .iter()
+                .filter(|f| f.timestamp_ms >= t0 && f.timestamp_ms <= t1)
+                .collect();
+            assert!(!settled.is_empty(), "expected settled frames in segment {seg_idx}");
+            for f in settled {
+                assert!(
+                    f.voiced,
+                    "expected voiced in segment {seg_idx} (MIDI {target_midi}) at {} ms",
+                    f.timestamp_ms
+                );
+                let err_cents = (f.midi_note.unwrap() - target_midi).abs() * 100.0;
+                assert!(
+                    err_cents < 15.0,
+                    "segment {seg_idx} target={target_midi} got={} (err={err_cents:.1}¢) at {} ms",
+                    f.midi_note.unwrap(),
+                    f.timestamp_ms
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn bright_harmonic_leaps_track_true_fundamental() {
+        let sr = 48_000_u32;
+        let seg_midis = [60.0_f32, 72.0, 71.0, 60.0, 76.0, 55.0];
+        let seg_s = 0.35_f32;
+        let seg_n = (sr as f32 * seg_s).round() as usize;
+        let mut sig = Vec::with_capacity(seg_n * seg_midis.len());
+        let mut phase = 0.0_f64;
+
+        for &m in &seg_midis {
+            let hz = 440.0_f64 * 2.0_f64.powf(((m - 69.0) / 12.0) as f64);
+            for _ in 0..seg_n {
+                phase += 2.0 * std::f64::consts::PI * hz / sr as f64;
+                let sample =
+                    0.7 * phase.sin() + 1.0 * (2.0 * phase).sin() + 0.35 * (3.0 * phase).sin();
+                sig.push((0.25 * sample) as f32);
+            }
+        }
+
+        let cfg = PitchTelemetryConfig {
+            enabled: true,
+            min_midi: Some(45.0),
+            max_midi: Some(66.0),
+        };
+        let frames = analyze_signal(&sig, sr, cfg);
+        for (seg_idx, &target_midi) in seg_midis.iter().enumerate() {
+            let t0 = seg_idx as f64 * seg_s as f64 * 1000.0 + 90.0;
+            let t1 = (seg_idx + 1) as f64 * seg_s as f64 * 1000.0 - 40.0;
+            let settled: Vec<_> = frames
+                .iter()
+                .filter(|f| f.timestamp_ms >= t0 && f.timestamp_ms <= t1)
+                .collect();
+            assert!(!settled.is_empty(), "expected settled frames in segment {seg_idx}");
+            for f in settled {
+                assert!(
+                    f.voiced,
+                    "expected voiced in harmonic segment {seg_idx} (MIDI {target_midi}) at {} ms",
+                    f.timestamp_ms
+                );
+                let err_cents = (f.midi_note.unwrap() - target_midi).abs() * 100.0;
+                assert!(
+                    err_cents < 15.0,
+                    "harmonic segment {seg_idx} target={target_midi} got={} (err={err_cents:.1}¢) at {} ms",
+                    f.midi_note.unwrap(),
+                    f.timestamp_ms
+                );
+            }
         }
     }
 }

@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import '@angular/compiler';
 import {
   Injector,
@@ -13,7 +16,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { AudioPlayerService } from '../src/app/core/audio/audio-player.service.ts';
 import { MicPitchService } from '../src/app/core/audio/mic-pitch.service.ts';
-import { PitchSampleRingBuffer } from '../src/app/core/audio/mic-pitch.util.ts';
+import {
+  LivePitchTracker,
+  NativeFrameClock,
+  PitchSampleRingBuffer,
+  shouldAcceptNativeSeq,
+} from '../src/app/core/audio/mic-pitch.util.ts';
 import { NativeMicMonitorService } from '../src/app/core/audio/native-mic-monitor.service.ts';
 import {
   decodePitchGuide,
@@ -448,5 +456,488 @@ describe('PitchRibbonRenderer latency-aligned short note hit fill & orb smoothin
     expect(renderer.smoothedOrbMidi).not.toBeNull();
     expect(renderer.smoothedOrbMidi).toBeGreaterThan(64);
     expect(renderer.smoothedOrbMidi).toBeLessThan(67);
+  });
+
+  it('guards context loss, collapses zero-dx trail points, clamps offscreen capsules, and zeroes canvas on dispose', () => {
+    const noop = () => {};
+    let lost = false;
+    const drawCalls = { bezier: 0, roundRects: [] };
+    const fakeGrad = { addColorStop: noop };
+    const ctx = {
+      isContextLost: () => lost,
+      setTransform: noop,
+      clearRect: noop,
+      fillRect: noop,
+      beginPath: noop,
+      closePath: noop,
+      moveTo: noop,
+      lineTo: noop,
+      arc: noop,
+      arcTo: (x1) => {
+        drawCalls.roundRects.push(x1);
+      },
+      bezierCurveTo: () => {
+        drawCalls.bezier++;
+      },
+      fill: noop,
+      stroke: noop,
+      setLineDash: noop,
+      fillText: noop,
+      measureText: () => ({ width: 20 }),
+      createLinearGradient: () => fakeGrad,
+      globalCompositeOperation: 'source-over',
+      globalAlpha: 1,
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+      lineCap: 'butt',
+      lineJoin: 'miter',
+      font: '',
+      textAlign: 'left',
+      textBaseline: 'alphabetic',
+    };
+    const fakeCanvas = { width: 0, height: 0, getContext: () => ctx };
+    const renderer = new PitchRibbonRenderer(fakeCanvas);
+    renderer.resize(800, 180, 16);
+
+    const guide = decodePitchGuide({
+      schema: 'kanta.pitch_guide',
+      version: 1,
+      tier: 1,
+      source: 'midi',
+      status: 'ready',
+      duration_ms: 20000,
+      key_tonic: 'C',
+      key_mode: 'major',
+      scale_pitch_classes: [0, 2, 4, 5, 7, 9, 11],
+      notes: [makeNote(0, 18000, 60)],
+      contour: null,
+    });
+    const state = {
+      guide,
+      timedWords: [],
+      lyrics: null,
+      lyricsOffsetMs: 0,
+      mode: 'ribbon',
+      transposeSemitones: 0,
+      tempo: 1,
+      accentColor: '#4ade80',
+      reducedGlass: false,
+      reducedMotion: false,
+      showWords: false,
+      expanded: false,
+      isPlaying: true,
+      loopStartMs: null,
+      loopEndMs: null,
+      loopEnabled: false,
+      countInSec: 0,
+    };
+
+    // Context lost skips drawing completely.
+    lost = true;
+    renderer.render(1000, 5000, state, [makeSample(990, 60, 4990), makeSample(1000, 62, 4990)], null);
+    expect(drawCalls.bezier).toBe(0);
+    expect(drawCalls.roundRects.length).toBe(0);
+
+    // Context active: duplicate-X points collapse instead of producing degenerate vertical Beziers.
+    lost = false;
+    renderer.render(
+      1000,
+      5000,
+      state,
+      [
+        makeSample(960, 60, 4900),
+        makeSample(970, 63, 4900.1),
+        makeSample(980, 64, 4900.2),
+        makeSample(990, 60, 4900.3),
+      ],
+      null,
+    );
+    expect(drawCalls.bezier).toBe(0);
+    // Clamped offscreen capsule never emits extreme X coordinates.
+    expect(drawCalls.roundRects.length).toBeGreaterThan(0);
+    for (const x of drawCalls.roundRects) {
+      expect(x).toBeGreaterThanOrEqual(-24);
+      expect(x).toBeLessThanOrEqual(824);
+    }
+
+    // dispose() zeroes backing store dimensions to release GPU VRAM.
+    renderer.dispose();
+    expect(fakeCanvas.width).toBe(0);
+    expect(fakeCanvas.height).toBe(0);
+  });
+});
+
+describe('MicPitchService non-sticking jump confirmation', () => {
+  it('holds one isolated >7st low-clarity outlier and accepts on the second consecutive frame', () => {
+    const nativeMock = {
+      isTauriRuntime: true,
+      supported: signal(true),
+      preferNative: signal(true),
+      running: signal(true),
+      status: signal({ supported: true, running: true, estimatedRoundtripMs: 10 }),
+      error: signal(''),
+      pitchTelemetryActive: signal(true),
+      disconnected: new Subject(),
+      canUseNative: signal(true),
+      inputChannels: signal(1),
+      latencyBadgeText: signal(''),
+      healthSummary: signal(''),
+      onPitchFrame: vi.fn(() => () => {}),
+      setPitchTelemetry: vi.fn().mockResolvedValue(true),
+      start: vi.fn().mockResolvedValue(true),
+      stop: vi.fn().mockResolvedValue(undefined),
+      hardMuteImmediate: vi.fn(),
+      pushParams: vi.fn(),
+      refreshStatus: vi.fn().mockResolvedValue(null),
+      probeSupport: vi.fn().mockResolvedValue(true),
+    };
+    const audioMock = {
+      playbackMixMatchDb: signal(0),
+      playbackMixMatchReason: signal(''),
+      outputDeviceId: signal(''),
+      isPlaying: signal(true),
+      hasMedia: true,
+      tempo: signal(1),
+      getPlaybackBleedGainScale: () => 0,
+      getStemOutputLatencySeconds: () => 0,
+      getAudioContextTimeSeconds: () => null,
+      getLiveCurrentTime: () => 5,
+      pause: vi.fn(),
+      play: vi.fn().mockResolvedValue(undefined),
+    };
+    const injector = createEnvironmentInjector(
+      [
+        { provide: ɵChangeDetectionScheduler, useValue: { notify() {}, runningTick: false } },
+        { provide: ɵEffectScheduler, useValue: { add() {}, schedule() {}, remove() {} } },
+        {
+          provide: NgZone,
+          useValue: { run: (fn) => fn(), runOutsideAngular: (fn) => fn() },
+        },
+        { provide: AudioPlayerService, useValue: audioMock },
+        { provide: NativeMicMonitorService, useValue: nativeMock },
+        {
+          provide: ToastService,
+          useValue: { notify: vi.fn(), dismissSlot: vi.fn(), error: vi.fn(), toggle: vi.fn() },
+        },
+      ],
+      Injector.NULL,
+    );
+    injectors.push(injector);
+    const service = runInInjectionContext(injector, () => new MicPitchService());
+
+    // Establish stable pitch around C4 (261.63 Hz, MIDI 60).
+    for (let i = 0; i < 3; i++) {
+      service.processPitchTelemetryFrame({
+        now: 1000 + i * 20,
+        rawDb: -20,
+        workletDb: -20,
+        rawPeak: 0.25,
+        voiced: true,
+        hz: 261.63,
+        clarity: 0.85,
+        hnrDb: 18,
+        vocalBandRatio: 0.9,
+        inputLatencyMs: 25,
+        fromNative: true,
+      });
+    }
+    expect(service.getLatestPitchSample()?.midi).toBeCloseTo(60, 1);
+
+    // First frame >7 st jump (A4 = 440 Hz, MIDI 69) with clarity 0.66 is held for 1 frame (not latched to 60).
+    service.processPitchTelemetryFrame({
+      now: 1060,
+      rawDb: -20,
+      workletDb: -20,
+      rawPeak: 0.25,
+      voiced: true,
+      hz: 440,
+      clarity: 0.66,
+      hnrDb: 14,
+      vocalBandRatio: 0.88,
+      inputLatencyMs: 25,
+      fromNative: true,
+    });
+    expect(service.getLatestPitchSample()?.midi).toBeNull();
+
+    // Second consecutive frame at A4 (440 Hz, MIDI 69) with clarity 0.66 confirms and accepts immediately.
+    service.processPitchTelemetryFrame({
+      now: 1080,
+      rawDb: -20,
+      workletDb: -20,
+      rawPeak: 0.25,
+      voiced: true,
+      hz: 440,
+      clarity: 0.66,
+      hnrDb: 14,
+      vocalBandRatio: 0.88,
+      inputLatencyMs: 25,
+      fromNative: true,
+    });
+    expect(service.getLatestPitchSample()?.midi).toBeCloseTo(69, 1);
+    expect(service.getLatestPitchSample()?.voiced).toBe(true);
+  });
+
+  it('tracks direct ±12 st and ±11 st leaps without folding onto the previous octave and recovers from WASAPI seq restart', () => {
+    const nativeMock = {
+      supported: signal(true),
+      running: signal(true),
+      canUseNative: signal(true),
+      inputChannels: signal(1),
+      exclusiveCapture: signal(false),
+      disconnected: new Subject(),
+      onPitchFrame: vi.fn().mockReturnValue(() => undefined),
+      setPitchTelemetry: vi.fn().mockResolvedValue(true),
+      start: vi.fn().mockResolvedValue(true),
+      stop: vi.fn().mockResolvedValue(undefined),
+      hardMuteImmediate: vi.fn(),
+      pushParams: vi.fn(),
+      refreshStatus: vi.fn().mockResolvedValue(null),
+      probeSupport: vi.fn().mockResolvedValue(true),
+    };
+    const audioMock = {
+      playbackMixMatchDb: signal(0),
+      playbackMixMatchReason: signal(''),
+      outputDeviceId: signal(''),
+      isPlaying: signal(true),
+      hasMedia: true,
+      tempo: signal(1),
+      getPlaybackBleedGainScale: () => 0,
+      getStemOutputLatencySeconds: () => 0,
+      getAudioContextTimeSeconds: () => null,
+      getLiveCurrentTime: () => 5,
+      pause: vi.fn(),
+      play: vi.fn().mockResolvedValue(undefined),
+    };
+    const injector = createEnvironmentInjector(
+      [
+        { provide: ɵChangeDetectionScheduler, useValue: { notify() {}, runningTick: false } },
+        { provide: ɵEffectScheduler, useValue: { add() {}, schedule() {}, remove() {} } },
+        {
+          provide: NgZone,
+          useValue: { run: (fn) => fn(), runOutsideAngular: (fn) => fn() },
+        },
+        { provide: AudioPlayerService, useValue: audioMock },
+        { provide: NativeMicMonitorService, useValue: nativeMock },
+        {
+          provide: ToastService,
+          useValue: { notify: vi.fn(), dismissSlot: vi.fn(), error: vi.fn(), toggle: vi.fn() },
+        },
+      ],
+      Injector.NULL,
+    );
+    injectors.push(injector);
+    const service = runInInjectionContext(injector, () => new MicPitchService());
+    service.active.set(true);
+    service.muted.set(false);
+    service.setPitchTelemetryDemand('test-owner', true);
+
+    const midiToHz = (m) => 440 * 2 ** ((m - 69) / 12);
+    const emit = (seq, timestampMs, midi, clarity = 0.96) => {
+      service.handleNativePitchFrame({
+        seq,
+        timestampMs,
+        captureLatencyMs: 22,
+        f0Hz: midiToHz(midi),
+        midiNote: midi,
+        clarity,
+        rmsDb: -18,
+        peak: 0.3,
+        hnrDb: 20,
+        vocalBandRatio: 0.92,
+        voiced: true,
+      });
+    };
+
+    // High sequence run: C4 (60) -> C5 (72) -> B4 (71) -> C4 (60)
+    emit(500, 1000, 60);
+    emit(501, 1020, 60);
+    expect(service.getLatestPitchSample()?.midi).toBeCloseTo(60, 1);
+
+    emit(502, 1040, 72);
+    expect(service.getLatestPitchSample()?.midi).toBeCloseTo(72, 1);
+    emit(503, 1060, 71);
+    expect(service.getLatestPitchSample()?.midi).toBeCloseTo(71, 1);
+    emit(504, 1080, 60);
+    expect(service.getLatestPitchSample()?.midi).toBeCloseTo(60, 1);
+
+    // Simulated WASAPI restart sends seq=1 after lastNativeSeq=504 -> must recover immediately.
+    emit(1, 20, 64);
+    expect(service.getLatestPitchSample()?.midi).toBeCloseTo(64, 1);
+  });
+});
+
+describe('LivePitchTracker stability and leap tracking', () => {
+  const midiToHz = (m) => 440 * 2 ** ((m - 69) / 12);
+
+  it('tracks direct ±12 st and ±11 st leaps without octave folding or latching', () => {
+    const tracker = new LivePitchTracker();
+    let lastVoiced = 0;
+
+    const push = (tMs, midi, clarity = 0.96) => {
+      lastVoiced = tMs;
+      return tracker.update(true, midiToHz(midi), clarity, tMs, lastVoiced);
+    };
+
+    expect(push(0, 60).midi).toBeCloseTo(60, 2);
+    expect(push(20, 60).midi).toBeCloseTo(60, 2);
+    expect(push(40, 72).midi).toBeCloseTo(72, 2);
+    expect(push(60, 71).midi).toBeCloseTo(71, 2);
+    expect(push(80, 60).midi).toBeCloseTo(60, 2);
+  });
+
+  it('rejects isolated 1-frame spikes and phrase-onset consonant spikes while confirming real leaps on frame 2', () => {
+    const tracker = new LivePitchTracker();
+
+    // Phrase-onset low-clarity consonant spike held until a 2nd consistent frame arrives.
+    expect(tracker.update(true, midiToHz(74), 0.65, 100, 100).midi).toBeNull();
+    expect(tracker.update(true, midiToHz(60), 0.85, 120, 120).midi).toBeCloseTo(60, 2);
+    expect(tracker.update(true, midiToHz(60), 0.85, 140, 140).midi).toBeCloseTo(60, 2);
+
+    // Isolated +4 st spike at clarity 0.72 is rejected.
+    expect(tracker.update(true, midiToHz(64), 0.72, 160, 160).midi).toBeNull();
+    expect(tracker.update(true, midiToHz(60), 0.85, 180, 180).midi).toBeCloseTo(60, 2);
+
+    // Isolated +7 st spike at clarity 0.88 is rejected.
+    expect(tracker.update(true, midiToHz(67), 0.88, 200, 200).midi).toBeNull();
+    expect(tracker.update(true, midiToHz(60), 0.85, 220, 220).midi).toBeCloseTo(60, 2);
+
+    // Genuine 2-frame melodic leap at moderate clarity (0.80) confirms on frame 2 without median lag.
+    expect(tracker.update(true, midiToHz(65), 0.80, 240, 240).midi).toBeNull();
+    expect(tracker.update(true, midiToHz(65), 0.80, 260, 260).midi).toBeCloseTo(65, 2);
+
+    // Unvoiced gap >240 ms resets tracker anchor so next high-clarity note starts fresh.
+    expect(tracker.update(false, 0, 0, 520, 260).midi).toBeNull();
+    expect(tracker.update(true, midiToHz(72), 0.80, 540, 540).midi).toBeCloseTo(72, 2);
+  });
+});
+
+describe('shouldAcceptNativeSeq & NativeFrameClock', () => {
+  it('accepts increasing sequences, drops duplicates/stale frames, and detects WASAPI restarts', () => {
+    expect(shouldAcceptNativeSeq(1, 0)).toBe('accept');
+    expect(shouldAcceptNativeSeq(10, 9)).toBe('accept');
+    expect(shouldAcceptNativeSeq(9, 9)).toBe('drop');
+    expect(shouldAcceptNativeSeq(8, 10)).toBe('drop');
+    expect(shouldAcceptNativeSeq(0, 10)).toBe('drop');
+    expect(shouldAcceptNativeSeq(1, 4500)).toBe('restart');
+    expect(shouldAcceptNativeSeq(5, 11)).toBe('restart');
+    expect(shouldAcceptNativeSeq(8, 4500)).toBe('drop');
+  });
+
+  it('preserves ~20 ms inter-frame spacing across multi-frame drained batches', () => {
+    const clock = new NativeFrameClock();
+    // Anchor clock in steady state, then drain a 3-frame batch arriving together at 5040 ms.
+    const t0 = clock.resolveFramePerfMs(980, 4980);
+    const t1 = clock.resolveFramePerfMs(1000, 5040);
+    const t2 = clock.resolveFramePerfMs(1020, 5040);
+    const t3 = clock.resolveFramePerfMs(1040, 5040);
+
+    expect(t0).toBe(4980);
+    expect(t2 - t1).toBeGreaterThan(15);
+    expect(t2 - t1).toBeLessThan(25);
+    expect(t3 - t2).toBeGreaterThan(15);
+    expect(t3 - t2).toBeLessThan(25);
+    expect(t3).toBeCloseTo(5040, 0);
+  });
+});
+
+describe('mic-pitch-processor.js MPM_v3 worklet', () => {
+  function loadWorkletProcessor(sampleRate = 48000) {
+    const testDir = dirname(fileURLToPath(import.meta.url));
+    const src = readFileSync(resolve(testDir, '../public/mic-pitch-processor.js'), 'utf8');
+    const messages = [];
+    let ProcessorCtor = null;
+
+    class MockAudioWorkletProcessor {
+      constructor() {
+        this.port = {
+          postMessage: (msg) => messages.push(msg),
+        };
+      }
+    }
+
+    const factory = new Function(
+      'AudioWorkletProcessor',
+      'registerProcessor',
+      'sampleRate',
+      src,
+    );
+    factory(
+      MockAudioWorkletProcessor,
+      (_name, ctor) => {
+        ProcessorCtor = ctor;
+      },
+      sampleRate,
+    );
+
+    const processor = new ProcessorCtor();
+    const feed = (signal) => {
+      const block = 128;
+      for (let i = 0; i < signal.length; i += block) {
+        processor.process([[signal.subarray(i, Math.min(i + block, signal.length))]]);
+      }
+    };
+    return { processor, messages, feed };
+  }
+
+  it('tracks pure sines from E2 (82.41 Hz) through G5 (783.99 Hz) within 15 cents', () => {
+    const sr = 48000;
+    const freqs = [82.41, 110.0, 146.83, 220.0, 293.66, 440.0, 523.25, 783.99];
+    const midiOf = (hz) => 69 + 12 * Math.log2(hz / 440);
+
+    for (const freq of freqs) {
+      const { messages, feed } = loadWorkletProcessor(sr);
+      const n = Math.round(sr * 0.3);
+      const sig = new Float32Array(n);
+      for (let i = 0; i < n; i++) {
+        sig[i] = 0.45 * Math.sin((2 * Math.PI * freq * i) / sr);
+      }
+      feed(sig);
+      const settled = messages.slice(3);
+      expect(settled.length).toBeGreaterThan(3);
+      for (const m of settled) {
+        expect(m.voiced).toBe(true);
+        const errCents = Math.abs(midiOf(m.hz) - midiOf(freq)) * 100;
+        expect(errCents).toBeLessThan(15);
+      }
+    }
+  });
+
+  it('tracks bright H2-dominant tones across direct ±12 st leaps (MIDI 60 -> 72 -> 60) with zero octave errors', () => {
+    const sr = 48000;
+    const { messages, feed } = loadWorkletProcessor(sr);
+    const segMidis = [60, 72, 60];
+    const segSamples = Math.round(sr * 0.35);
+    const sig = new Float32Array(segSamples * segMidis.length);
+    const midiOf = (hz) => 69 + 12 * Math.log2(hz / 440);
+
+    let phase = 0;
+    let outIdx = 0;
+    for (const m of segMidis) {
+      const hz = 440 * 2 ** ((m - 69) / 12);
+      for (let i = 0; i < segSamples; i++) {
+        phase += (2 * Math.PI * hz) / sr;
+        sig[outIdx++] = 0.25 * (0.7 * Math.sin(phase) + 1.0 * Math.sin(2 * phase));
+      }
+    }
+
+    feed(sig);
+    // Hop size = 1024 samples -> ~21.33 ms/frame. Check settled interior frames of each 350 ms segment.
+    const hopMs = (1024 / sr) * 1000;
+    for (let s = 0; s < segMidis.length; s++) {
+      const target = segMidis[s];
+      const t0 = s * 350 + 90;
+      const t1 = (s + 1) * 350 - 30;
+      const frames = messages.filter((_m, idx) => {
+        const t = (idx + 1) * hopMs;
+        return t >= t0 && t <= t1;
+      });
+      expect(frames.length).toBeGreaterThan(3);
+      for (const f of frames) {
+        expect(f.voiced).toBe(true);
+        const errCents = Math.abs(midiOf(f.hz) - target) * 100;
+        expect(errCents).toBeLessThan(15);
+      }
+    }
   });
 });

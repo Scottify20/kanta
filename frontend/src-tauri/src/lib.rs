@@ -4,9 +4,9 @@ use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
 use audio_monitor::{
-  mic_monitor_list_devices, mic_monitor_set_params, mic_monitor_set_pitch_telemetry,
-  mic_monitor_start, mic_monitor_status, mic_monitor_stop, mic_monitor_subscribe_pitch_telemetry,
-  AudioMonitorState,
+  mic_monitor_drain_pitch_frames, mic_monitor_list_devices, mic_monitor_set_params,
+  mic_monitor_set_pitch_telemetry, mic_monitor_start, mic_monitor_status, mic_monitor_stop,
+  mic_monitor_subscribe_pitch_telemetry, AudioMonitorState,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{window::Color, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
@@ -506,9 +506,10 @@ fn configure_webview_permissions(window: &tauri::WebviewWindow) {
   use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY,
     COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
-    COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+    COREWEBVIEW2_PERMISSION_STATE_ALLOW, COREWEBVIEW2_PROCESS_FAILED_KIND,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
   };
-  use webview2_com::PermissionRequestedEventHandler;
+  use webview2_com::{PermissionRequestedEventHandler, ProcessFailedEventHandler};
 
   let _ = window.with_webview(|platform_webview| unsafe {
     if let Ok(webview) = platform_webview.controller().CoreWebView2() {
@@ -530,6 +531,23 @@ fn configure_webview_permissions(window: &tauri::WebviewWindow) {
       }));
       let mut token = Default::default();
       let _ = webview.add_PermissionRequested(&handler, &mut token);
+
+      let fail_handler = ProcessFailedEventHandler::create(Box::new(|sender, args| {
+        if let Some(args) = args {
+          let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+          if args.ProcessFailedKind(&mut kind).is_ok() {
+            log::error!("WebView2 process failed: {:?}", kind);
+            if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
+              if let Some(wv) = sender {
+                let _ = wv.Reload();
+              }
+            }
+          }
+        }
+        Ok(())
+      }));
+      let mut fail_token = Default::default();
+      let _ = webview.add_ProcessFailed(&fail_handler, &mut fail_token);
     }
   });
 }
@@ -969,6 +987,7 @@ pub fn run() {
       mic_monitor_set_params,
       mic_monitor_subscribe_pitch_telemetry,
       mic_monitor_set_pitch_telemetry,
+      mic_monitor_drain_pitch_frames,
       mic_monitor_status,
     ])
     .setup(|app| {

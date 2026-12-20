@@ -228,7 +228,8 @@ export class NativeMicMonitorService {
     minMidi: null,
     maxMidi: null,
   };
-  private pitchChannel: unknown | null = null;
+  private pitchPollTimer: ReturnType<typeof setInterval> | null = null;
+  private pitchDrainInFlight = false;
   private pitchTelemetrySeq = 0;
 
   private readonly onBeforeUnload = (): void => {
@@ -254,7 +255,7 @@ export class NativeMicMonitorService {
       this.unlistenStatus = null;
       this.pitchFrameListeners.clear();
       this.pitchTelemetryEnabled = false;
-      this.pitchChannel = null;
+      this.stopPitchPollLoop();
       this.pitchTelemetryActive.set(false);
       void this.stop();
     });
@@ -287,53 +288,86 @@ export class NativeMicMonitorService {
 
     const tauri = getTauriInternals();
     if (!tauri || !this.supported()) {
-      this.pitchChannel = null;
+      this.stopPitchPollLoop();
       this.pitchTelemetryActive.set(false);
       return false;
     }
 
     try {
-      const { invoke, Channel } = await import('@tauri-apps/api/core');
+      await tauri.invoke('mic_monitor_set_pitch_telemetry', { config: nextConfig });
       if (seq !== this.pitchTelemetrySeq) return this.pitchTelemetryActive();
 
       if (!enabled) {
-        this.pitchChannel = null;
+        this.stopPitchPollLoop();
         this.pitchTelemetryActive.set(false);
-        await invoke('mic_monitor_set_pitch_telemetry', { config: nextConfig });
         return false;
       }
 
-      if (!this.pitchChannel) {
-        let created: unknown = null;
-        this.ngZone.runOutsideAngular(() => {
-          const ch = new Channel<NativePitchTelemetryFrame>();
-          ch.onmessage = (frame) => {
-            if (!this.pitchTelemetryEnabled || !this.running() || !frame) return;
-            for (const listener of this.pitchFrameListeners) {
-              listener(frame);
-            }
-          };
-          created = ch;
-        });
-        this.pitchChannel = created;
-        await invoke('mic_monitor_subscribe_pitch_telemetry', {
-          config: nextConfig,
-          onFrame: created,
-        });
-      } else {
-        await invoke('mic_monitor_set_pitch_telemetry', { config: nextConfig });
-      }
-
-      if (seq !== this.pitchTelemetrySeq) return this.pitchTelemetryActive();
       const active = this.running();
       this.pitchTelemetryActive.set(active);
+      if (active) {
+        this.ensurePitchPollLoop();
+      } else {
+        this.stopPitchPollLoop();
+      }
       return active;
     } catch {
       if (seq === this.pitchTelemetrySeq) {
+        this.stopPitchPollLoop();
         this.pitchTelemetryActive.set(false);
       }
       return false;
     }
+  }
+
+  private ensurePitchPollLoop(): void {
+    if (this.pitchPollTimer !== null) return;
+    this.ngZone.runOutsideAngular(() => {
+      this.pitchPollTimer = setInterval(() => {
+        if (
+          this.pitchDrainInFlight ||
+          !this.pitchTelemetryEnabled ||
+          !this.running() ||
+          this.pitchFrameListeners.size === 0
+        ) {
+          return;
+        }
+        const tauri = getTauriInternals();
+        if (!tauri) return;
+        this.pitchDrainInFlight = true;
+        void tauri
+          .invoke<NativePitchTelemetryFrame[]>('mic_monitor_drain_pitch_frames')
+          .then((frames) => {
+            if (
+              !this.pitchTelemetryEnabled ||
+              !this.running() ||
+              !Array.isArray(frames) ||
+              frames.length === 0
+            ) {
+              return;
+            }
+            for (let i = 0; i < frames.length; i++) {
+              const frame = frames[i];
+              if (!frame) continue;
+              for (const listener of this.pitchFrameListeners) {
+                listener(frame);
+              }
+            }
+          })
+          .catch(() => undefined)
+          .finally(() => {
+            this.pitchDrainInFlight = false;
+          });
+      }, 32);
+    });
+  }
+
+  private stopPitchPollLoop(): void {
+    if (this.pitchPollTimer !== null) {
+      clearInterval(this.pitchPollTimer);
+      this.pitchPollTimer = null;
+    }
+    this.pitchDrainInFlight = false;
   }
 
   setPreferNative(enabled: boolean): void {
@@ -425,14 +459,13 @@ export class NativeMicMonitorService {
       this.running.set(Boolean(st.running));
       if (st.running && this.pitchTelemetryEnabled) {
         this.pitchTelemetryActive.set(true);
-        if (!this.pitchChannel) {
-          void this.setPitchTelemetry(
-            true,
-            this.pitchTelemetryConfig.minMidi,
-            this.pitchTelemetryConfig.maxMidi,
-          );
-        }
+        void this.setPitchTelemetry(
+          true,
+          this.pitchTelemetryConfig.minMidi,
+          this.pitchTelemetryConfig.maxMidi,
+        );
       } else if (!st.running) {
+        this.stopPitchPollLoop();
         this.pitchTelemetryActive.set(false);
       }
       return Boolean(st.running);
@@ -448,6 +481,7 @@ export class NativeMicMonitorService {
   async stop(): Promise<void> {
     this.startSeq++;
     this.queuedParams = null;
+    this.stopPitchPollLoop();
     const tauri = getTauriInternals();
     const wasRunning = this.running();
     this.running.set(false);
@@ -496,6 +530,7 @@ export class NativeMicMonitorService {
           this.status.set(st);
           this.running.set(Boolean(st.running));
           if (!st.running) {
+            this.stopPitchPollLoop();
             this.pitchTelemetryActive.set(false);
           }
           if (st.error) {
