@@ -340,6 +340,85 @@ describe('PitchGuideService lifecycle & HTTP 202 retry', () => {
     expect(service.status()).toBe('idle');
     expect(service.guide()).toBeNull();
   });
+
+  it('fetches and caches hybrid audio vs midi pitch guides separately and clears both on invalidateSong', async () => {
+    const audioPayload = {
+      schema: 'kanta.pitch_guide',
+      version: 2,
+      tier: 1,
+      source: 'midi_aligned',
+      time_base: 'original',
+      status: 'ready',
+      duration_ms: 5000,
+      key_tonic: 'C',
+      key_mode: 'major',
+      scale_pitch_classes: [0, 2, 4, 5, 7, 9, 11],
+      notes: [],
+      contour: null,
+    };
+    const midiPayload = {
+      ...audioPayload,
+      source: 'midi_native',
+      time_base: 'midi',
+      key_tonic: 'D',
+    };
+    const fetchSpy = vi
+      .fn()
+      .mockResolvedValueOnce({ status: 200, ok: true, headers: { get: () => null }, json: async () => audioPayload })
+      .mockResolvedValueOnce({ status: 200, ok: true, headers: { get: () => null }, json: async () => midiPayload })
+      .mockResolvedValueOnce({ status: 200, ok: true, headers: { get: () => null }, json: async () => midiPayload });
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const { service } = setupPitchGuide('ribbon');
+    const song = { artist: 'A', album: 'B', title: 'Hybrid' };
+
+    await service.loadForSong(song, false, 'audio');
+    expect(String(fetchSpy.mock.calls[0][0])).toContain('/pitch-guide');
+    expect(String(fetchSpy.mock.calls[0][0])).not.toContain('mode=midi');
+    expect(service.guide()?.payload.time_base).toBe('original');
+
+    await service.loadForSong(song, false, 'midi');
+    expect(String(fetchSpy.mock.calls[1][0])).toContain('mode=midi');
+    expect(service.guide()?.payload.time_base).toBe('midi');
+    expect(service.guide()?.payload.key_tonic).toBe('D');
+
+    // Switching back to audio serves cached audio guide without extra fetch.
+    await service.loadForSong(song, false, 'audio');
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(service.guide()?.payload.time_base).toBe('original');
+
+    // Switching to midi hits cache, then invalidateSong clears both caches and refetches active mode.
+    await service.loadForSong(song, false, 'midi');
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+    service.invalidateSong(song, true);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(fetchSpy).toHaveBeenCalledTimes(3);
+    expect(String(fetchSpy.mock.calls[2][0])).toContain('mode=midi');
+    expect(String(fetchSpy.mock.calls[2][0])).toContain('refresh=true');
+  });
+
+  it('clamps ribbonScale and toggles showRibbonWords and focusMode with fallback signals', () => {
+    const { service } = setupPitchGuide('ribbon');
+    expect(service.ribbonScale()).toBe(1);
+    expect(service.showRibbonWords()).toBe(true);
+    expect(service.focusMode()).toBe(false);
+
+    service.setRibbonScale(2.5);
+    expect(service.ribbonScale()).toBe(1.6);
+    service.setRibbonScale(0.4);
+    expect(service.ribbonScale()).toBe(0.8);
+    service.setRibbonScale(1.24);
+    expect(service.ribbonScale()).toBe(1.2);
+
+    service.setShowRibbonWords(false);
+    expect(service.showRibbonWords()).toBe(false);
+
+    service.toggleFocusMode();
+    expect(service.focusMode()).toBe(true);
+    service.setFocusMode(false);
+    expect(service.focusMode()).toBe(false);
+  });
 });
 
 describe('PracticeLoopService', () => {

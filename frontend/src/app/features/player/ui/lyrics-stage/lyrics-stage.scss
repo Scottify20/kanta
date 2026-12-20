@@ -176,6 +176,10 @@
   .no-lyrics-status {
     background: rgba(20, 25, 34, 0.9);
   }
+
+  .lyrics-peek-bar {
+    background: rgba(18, 22, 30, 0.92);
+  }
 }
 
 .syncing-title {
@@ -265,6 +269,72 @@
   flex: 1 1 0;
   min-height: 0;
   width: 100%;
+
+  &.is-collapsed {
+    flex: 0 0 0;
+    height: 0;
+    min-height: 0;
+    overflow: hidden;
+    opacity: 0;
+    pointer-events: none;
+    visibility: hidden;
+  }
+}
+
+.lyrics-peek-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.9rem;
+  flex: 0 0 auto;
+  margin: 0 0.5rem 0 var(--cue-gutter);
+  padding: 0.65rem 0.9rem;
+  border: 0;
+  border-radius: 0.95rem;
+  background: rgba(255, 255, 255, 0.07);
+  backdrop-filter: var(--glass-blur-override, blur(14px) saturate(140%));
+  -webkit-backdrop-filter: var(--glass-blur-override, blur(14px) saturate(140%));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  color: rgba(255, 255, 255, 0.86);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 150ms var(--ease-out), color 150ms ease;
+
+  &:hover {
+    background: rgba(255, 255, 255, 0.12);
+    color: #fff;
+  }
+
+  &:focus-visible {
+    outline: 2px solid rgba(255, 255, 255, 0.72);
+    outline-offset: 2px;
+  }
+}
+
+.lyrics-peek-line {
+  min-width: 0;
+  flex: 1 1 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.94rem;
+  font-weight: 550;
+  color: rgba(255, 255, 255, 0.78);
+}
+
+.lyrics-peek-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.34rem;
+  flex: 0 0 auto;
+  padding: 0.28rem 0.68rem;
+  border-radius: 99rem;
+  background: rgba(255, 255, 255, 0.12);
+  color: rgba(255, 255, 255, 0.92);
+  font-size: 0.74rem;
+  font-weight: 650;
+  white-space: nowrap;
 }
 
 .lyrics-stage {
@@ -279,9 +349,30 @@
   isolation: isolate;
   contain: layout style;
 
-  /* When ribbon or practice studio is open: short top feather, top-edge anchor, high ui_scale guard */
+  &.is-pitch-focus {
+    .pitch-ribbon-slot.is-open {
+      flex: 1 1 0;
+      min-height: 0;
+      margin-bottom: 0.55rem;
+    }
+
+    .pitch-ribbon-slot-inner {
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+    }
+
+    app-pitch-guide-ribbon {
+      display: flex;
+      flex-direction: column;
+      flex: 1 1 0;
+      min-height: 0;
+    }
+  }
+
+  /* When ribbon or practice studio is open: short top feather & top-edge anchor WITHOUT changing lyrics size */
   &.has-pitch-ribbon braccato-lyrics {
-    --pitch-top-feather: clamp(2rem, 4.2vh, 2.65rem);
+    --pitch-top-feather: clamp(1.35rem, 3vh, 2.05rem);
     mask-image: linear-gradient(
       to bottom,
       transparent 0,
@@ -298,22 +389,10 @@
     );
     scroll-padding-top: calc(var(--pitch-top-feather) + 0.2rem);
     --blyrics-target-scroll-pos-ratio: 0.04;
-    --blyrics-font-size: min(
-      calc(clamp(1.85rem, 2.55vw + 0.45rem, 3.75rem) * var(--lyrics-scale, 1)),
-      6.2vh
-    );
-    --blyrics-padding: clamp(0.65rem, 1.85vh, 1.55rem);
-  }
-
-  &.has-pitch-ribbon.is-practice braccato-lyrics {
-    --blyrics-font-size: min(
-      calc(clamp(1.75rem, 2.4vw + 0.4rem, 3.45rem) * var(--lyrics-scale, 1)),
-      5.5vh
-    );
   }
 
   &.has-pitch-ribbon braccato-lyrics::ng-deep .blyrics-container {
-    padding-top: calc(var(--pitch-top-feather, 2.35rem) + 0.25rem) !important;
+    padding-top: calc(var(--pitch-top-feather, 1.85rem) + 0.25rem) !important;
   }
 
   /* Subtly soften Braccato's active-word cursor intensity when ribbon timed words are active */
@@ -537,11 +616,17 @@
       margin-left: 0;
       margin-right: 0;
     }
+
+    .lyrics-peek-bar {
+      margin-left: 0;
+      margin-right: 0;
+    }
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .pitch-ribbon-slot,
+  .lyrics-peek-bar,
   .cover-and-lyrics-container .album-art-wrap,
   .lyrics-stage braccato-lyrics::ng-deep [data-instrumental='true'],
   .lyrics-stage braccato-lyrics::ng-deep .blyrics-instrumental,

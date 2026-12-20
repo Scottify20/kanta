@@ -16,19 +16,18 @@
   >
     @switch (pitchGuide.mode()) {
       @case ('ribbon') {
-        <svg lucideAudioWaveform [size]="15" aria-hidden="true"></svg>
+        <svg lucideAudioWaveform [size]="18" aria-hidden="true"></svg>
       }
       @case ('dot') {
-        <svg lucideCircleDot [size]="15" aria-hidden="true"></svg>
+        <svg lucideCircleDot [size]="18" aria-hidden="true"></svg>
       }
       @case ('practice') {
-        <svg lucideTarget [size]="15" aria-hidden="true"></svg>
+        <svg lucideTarget [size]="18" aria-hidden="true"></svg>
       }
       @default {
-        <svg lucideEyeOff [size]="15" aria-hidden="true"></svg>
+        <svg lucideEyeOff [size]="18" aria-hidden="true"></svg>
       }
     }
-    <span class="trigger-label">{{ activeOption().shortLabel }}</span>
   </button>
 
   <section popup-content class="pitch-popover">
@@ -125,6 +124,90 @@
             <span>{{ practiceLoop.countInSec() > 0 ? practiceLoop.countInSec() + 's pre' : 'No pre' }}</span>
           </button>
         }
+      </div>
+    }
+
+    @if (pitchGuide.isRibbonOpen()) {
+      <div class="ribbon-display-section" data-keep-open>
+        <div class="ribbon-scale-head">
+          <strong>Ribbon display</strong>
+          @if (pitchGuide.focusMode()) {
+            <span class="scale-status">Full stage</span>
+          } @else {
+            <button
+              type="button"
+              class="scale-readout-btn"
+              data-keep-open
+              [disabled]="ribbonScalePct() === 100"
+              appTooltip="Reset ribbon size to 100%"
+              (click)="resetRibbonScale()"
+            >
+              {{ ribbonScalePct() }}%
+            </button>
+          }
+        </div>
+
+        <div class="ribbon-scale-row" [class.is-disabled]="pitchGuide.focusMode()">
+          <button
+            type="button"
+            class="scale-step-btn"
+            data-keep-open
+            aria-label="Decrease pitch guide size"
+            [disabled]="pitchGuide.focusMode() || pitchGuide.ribbonScale() <= 0.8"
+            (click)="nudgeRibbonScale(-0.1)"
+          >
+            <svg lucideMinus [size]="13" aria-hidden="true"></svg>
+          </button>
+          <input
+            type="range"
+            min="0.8"
+            max="1.6"
+            step="0.1"
+            data-keep-open
+            aria-label="Pitch guide size"
+            [disabled]="pitchGuide.focusMode()"
+            [value]="pitchGuide.ribbonScale()"
+            (input)="onRibbonScaleInput($event)"
+          />
+          <button
+            type="button"
+            class="scale-step-btn"
+            data-keep-open
+            aria-label="Increase pitch guide size"
+            [disabled]="pitchGuide.focusMode() || pitchGuide.ribbonScale() >= 1.6"
+            (click)="nudgeRibbonScale(0.1)"
+          >
+            <svg lucidePlus [size]="13" aria-hidden="true"></svg>
+          </button>
+        </div>
+
+        <label class="scoring-sub-toggle" data-keep-open>
+          <span>Words on ribbon</span>
+          <input
+            type="checkbox"
+            class="switch"
+            role="switch"
+            data-keep-open
+            [checked]="pitchGuide.showRibbonWords()"
+            (change)="setShowRibbonWords($any($event.target).checked)"
+          />
+        </label>
+
+        <label class="scoring-toggle-row" data-keep-open>
+          <span class="scoring-toggle-copy">
+            <strong>Focus on pitch guide</strong>
+            <small>Collapse main lyrics into peeking bar</small>
+          </span>
+          <input
+            type="checkbox"
+            class="switch"
+            role="switch"
+            data-keep-open
+            aria-label="Focus on pitch guide and collapse main lyrics"
+            [checked]="pitchGuide.focusMode()"
+            (change)="setFocusMode($any($event.target).checked)"
+          />
+        </label>
       </div>
     }
 

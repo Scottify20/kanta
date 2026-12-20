@@ -2,8 +2,8 @@
   display: inline-grid;
   place-items: center;
   flex: 0 0 auto;
-  width: $size;
-  height: $size;
+  width: var(--dock-btn-size, #{$size});
+  height: var(--dock-btn-size, #{$size});
   padding: 0;
   border: 0;
   border-radius: 50%;

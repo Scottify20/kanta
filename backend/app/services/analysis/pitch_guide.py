@@ -53,6 +53,7 @@ logger = logging.getLogger(__name__)
 PITCH_GUIDE_SCHEMA = "kanta.pitch_guide"
 PITCH_GUIDE_VERSION = 2
 PITCH_GUIDE_FILE = "pitch_guide.json.gz"
+PITCH_GUIDE_MIDI_FILE = "pitch_guide_midi.json.gz"
 CONTOUR_ENCODING = "zigzag-varint-b64"
 CONTOUR_PITCH_UNIT = 0.1
 SOFT_CONF_THRESHOLD = 0.85
@@ -101,8 +102,9 @@ def _song_lock(song_dir: Path) -> threading.Lock:
     return _LOCK_STRIPES[zlib.crc32(key.encode("utf-8")) & 63]
 
 
-def _pitch_guide_path(song_dir: Path) -> Path:
-    return melody_dir(song_dir) / PITCH_GUIDE_FILE
+def _pitch_guide_path(song_dir: Path, mode: str = "audio") -> Path:
+    filename = PITCH_GUIDE_MIDI_FILE if mode == "midi" else PITCH_GUIDE_FILE
+    return melody_dir(song_dir) / filename
 
 
 def _read_sidecar(song_dir: Path) -> dict[str, Any]:
@@ -325,10 +327,12 @@ def _find_vocal_stems_lazy(song_dir: Path) -> tuple[Optional[Path], Optional[Pat
     return find_vocal_stems(song_dir)
 
 
-def compute_inputs_fingerprint(song_dir: Path) -> str:
+def compute_inputs_fingerprint(song_dir: Path, mode: str = "audio") -> str:
     """Compute a fast stat-only SHA1 fingerprint over all inputs affecting the pitch guide."""
     hasher = hashlib.sha1()
     hasher.update(f"v:{PITCH_GUIDE_VERSION}\n".encode("utf-8"))
+    if mode == "midi":
+        hasher.update(b"mode:midi\n")
 
     mel_dir = melody_dir(song_dir)
     hasher.update(f"mel:{_stat_token(mel_dir / 'melody.json')}\n".encode("utf-8"))
@@ -357,20 +361,26 @@ def compute_inputs_fingerprint(song_dir: Path) -> str:
     vr = sidecar.get("vocal_range")
     vr = vr if isinstance(vr, dict) else {}
 
-    meta_fields = (
+    meta_fields: tuple[Any, ...] = (
         sidecar.get("musical_key"),
         sidecar.get("musical_key_mode"),
         vr.get("median_hz"),
         align_meta.get("confidence"),
         bool(midi_meta.get("melody_disabled")),
     )
+    if mode == "midi":
+        meta_fields = meta_fields + (
+            align_meta.get("key_shift_mod12"),
+            align_meta.get("semitone_shift"),
+            bool(align_meta.get("reliable")),
+        )
     hasher.update(json.dumps(meta_fields, separators=(",", ":")).encode("utf-8"))
     return hasher.hexdigest()
 
 
-def load_current_pitch_guide(song_dir: Path) -> Optional[dict[str, Any]]:
+def load_current_pitch_guide(song_dir: Path, mode: str = "audio") -> Optional[dict[str, Any]]:
     """Return cached pitch guide if present, valid, and matching the current input fingerprint."""
-    target = _pitch_guide_path(song_dir)
+    target = _pitch_guide_path(song_dir, mode=mode)
     if not target.is_file():
         return None
     try:
@@ -382,9 +392,9 @@ def load_current_pitch_guide(song_dir: Path) -> Optional[dict[str, Any]]:
         return None
     if data.get("version") != PITCH_GUIDE_VERSION:
         return None
-    if data.get("fingerprint") != compute_inputs_fingerprint(song_dir):
+    if data.get("fingerprint") != compute_inputs_fingerprint(song_dir, mode=mode):
         return None
-    if data.get("tier") != 1 and "stem_split_health" not in data:
+    if mode != "midi" and data.get("tier") != 1 and "stem_split_health" not in data:
         primary, _, backing = _find_vocal_stems_lazy(song_dir)
         is_three_stem = (
             primary is not None
@@ -397,19 +407,21 @@ def load_current_pitch_guide(song_dir: Path) -> Optional[dict[str, Any]]:
 
 
 def invalidate_pitch_guide(song_dir: Path) -> None:
-    """Remove cached pitch guide sidecar so next fetch recomputes fresh telemetry."""
+    """Remove cached pitch guide sidecars (audio & MIDI) so next fetch recomputes fresh telemetry."""
     with _song_lock(song_dir):
-        try:
-            _pitch_guide_path(song_dir).unlink(missing_ok=True)
-        except OSError:
-            pass
+        for mode in ("audio", "midi"):
+            try:
+                _pitch_guide_path(song_dir, mode=mode).unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
-def _write_pitch_guide_atomic(song_dir: Path, payload: dict[str, Any]) -> Path:
+def _write_pitch_guide_atomic(song_dir: Path, payload: dict[str, Any], mode: str = "audio") -> Path:
     target_dir = melody_dir(song_dir)
     target_dir.mkdir(parents=True, exist_ok=True)
-    target = target_dir / PITCH_GUIDE_FILE
-    tmp = target_dir / f"{PITCH_GUIDE_FILE}.tmp"
+    filename = PITCH_GUIDE_MIDI_FILE if mode == "midi" else PITCH_GUIDE_FILE
+    target = target_dir / filename
+    tmp = target_dir / f"{filename}.tmp"
     encoded = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     try:
         with gzip.open(tmp, "wb", compresslevel=6) as fh:
@@ -619,6 +631,7 @@ def _build_payload(
     stem_split_health: Optional[str] = None,
     lead_coverage_ratio: Optional[float] = None,
     backing_dominance_ratio: Optional[float] = None,
+    time_base: str = "original",
 ) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "schema": PITCH_GUIDE_SCHEMA,
@@ -628,7 +641,7 @@ def _build_payload(
         "status": "ready",
         "generated_at": round(time.time(), 3),
         "fingerprint": fingerprint,
-        "time_base": "original",
+        "time_base": time_base,
         "pitch_base": "original",
         "duration_ms": int(max(0, duration_ms)),
         "key_tonic": key_tonic,
@@ -672,6 +685,7 @@ def _build_key_only_payload(
     key_mode: Optional[str],
     scale_pcs: Optional[list[int]],
     duration_ms: int = 0,
+    time_base: str = "original",
 ) -> dict[str, Any]:
     return _build_payload(
         tier=4,
@@ -689,6 +703,7 @@ def _build_key_only_payload(
         alignment_confidence=None,
         notes=[],
         contour=None,
+        time_base=time_base,
     )
 
 
@@ -697,6 +712,7 @@ def _extract_pitch_guide(
     fingerprint: str,
     *,
     preemptible: bool,
+    mode: str = "audio",
 ) -> dict[str, Any]:
     from app.services.midi.align import load_song_lyric_lines
 
@@ -712,9 +728,10 @@ def _extract_pitch_guide(
     sc_mode = sidecar.get("musical_key_mode")
     sc_dur_s = sidecar.get("duration_seconds")
     sc_dur_ms = int(round(float(sc_dur_s) * 1000.0)) if isinstance(sc_dur_s, (int, float)) and sc_dur_s > 0 else 0
+    time_base = "midi" if mode == "midi" else "original"
 
     # Tier 1: Symbolic MIDI/KAR melody reference.
-    midi_ref = build_midi_pitch_reference(song_dir, vocal_median_midi=vocal_median_midi)
+    midi_ref = build_midi_pitch_reference(song_dir, vocal_median_midi=vocal_median_midi, mode=mode)
     if midi_ref is not None and midi_ref.get("notes"):
         key_tonic, key_mode, scale_pcs = parse_key(
             sc_key or midi_ref.get("musical_key"),
@@ -756,9 +773,21 @@ def _extract_pitch_guide(
             alignment_confidence=align_conf,
             notes=notes_out,
             contour=contour,
+            time_base=time_base,
         )
 
     key_tonic, key_mode, scale_pcs = parse_key(sc_key, sc_mode)
+
+    # In MIDI playback mode, never fall back to audio-timeline vocal stem F0.
+    if mode == "midi":
+        return _build_key_only_payload(
+            fingerprint,
+            key_tonic,
+            key_mode,
+            scale_pcs,
+            sc_dur_ms,
+            time_base="midi",
+        )
 
     lyric_lines = load_song_lyric_lines(song_dir)
     lyric_spans = [
@@ -1055,16 +1084,18 @@ def build_and_save_pitch_guide(
     song_dir: Path,
     force: bool = False,
     preemptible: bool = True,
+    mode: str = "audio",
 ) -> dict[str, Any]:
-    """Build (or reuse if current) and atomically persist melody/pitch_guide.json.gz."""
+    """Build (or reuse if current) and atomically persist melody/pitch_guide[_midi].json.gz."""
+    norm_mode = "midi" if mode == "midi" else "audio"
     with _song_lock(song_dir):
         if not force:
-            cached = load_current_pitch_guide(song_dir)
+            cached = load_current_pitch_guide(song_dir, mode=norm_mode)
             if cached is not None:
                 return cached
-        fingerprint = compute_inputs_fingerprint(song_dir)
-        payload = _extract_pitch_guide(song_dir, fingerprint, preemptible=preemptible)
-        _write_pitch_guide_atomic(song_dir, payload)
+        fingerprint = compute_inputs_fingerprint(song_dir, mode=norm_mode)
+        payload = _extract_pitch_guide(song_dir, fingerprint, preemptible=preemptible, mode=norm_mode)
+        _write_pitch_guide_atomic(song_dir, payload, mode=norm_mode)
         return payload
 
 

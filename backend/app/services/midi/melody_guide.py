@@ -400,13 +400,37 @@ def _make_piecewise_time_warp(time_map: list[Any], tempo_ratio: float):
     return _warp
 
 
+def _resolve_midi_key_compensation(align_info: Any) -> int:
+    """Fold alignment semitone shift into [-6, +5], matching frontend resolveMidiBandKeyCompensation."""
+    if not isinstance(align_info, dict):
+        return 0
+    raw_conf = align_info.get("confidence")
+    is_reliable = bool(align_info.get("reliable")) or (
+        isinstance(raw_conf, (int, float)) and float(raw_conf) >= 0.45
+    )
+    if not is_reliable:
+        return 0
+    key_mod = align_info.get("key_shift_mod12")
+    if isinstance(key_mod, (int, float)):
+        return max(-6, min(5, int(round(float(key_mod)))))
+    raw_shift = align_info.get("semitone_shift")
+    if isinstance(raw_shift, (int, float)):
+        st = int(round(float(raw_shift)))
+        return (((st + 6) % 12) + 12) % 12 - 6
+    return 0
+
+
 def build_midi_pitch_reference(
     song_dir: Path,
     *,
     vocal_median_midi: Optional[float] = None,
+    mode: str = "audio",
 ) -> Optional[dict[str, Any]]:
     """
-    Extract a Tier-1 symbolic MIDI melody reference aligned to original song audio time.
+    Extract a Tier-1 symbolic MIDI melody reference.
+
+    - `mode="audio"` (default): aligned to original song audio timeline.
+    - `mode="midi"`: unwarped native MIDI timeline with mod-12 key compensation for hybrid tracks.
 
     Returns None when melody is disabled, unavailable, or contains fewer than 8 lead notes.
     """
@@ -425,53 +449,84 @@ def build_midi_pitch_reference(
     warp_fn = None
     semitone_shift = 0
 
-    # (a) Prefer symbolic melody.json if present and not audio-extracted.
-    guide = read_melody_guide(song_dir)
-    if _is_symbolic_guide(guide):
-        assert guide is not None
-        chosen_guide = guide
-        raw_src = str(guide.get("source") or "")
-        if raw_src == "midi_karaoke_aligned":
-            source_label = "midi_aligned"
-        elif raw_src == "midi_upload":
-            source_label = "midi_upload"
-        else:
-            source_label = "midi_native"
-        align_info = guide.get("alignment")
-        if isinstance(align_info, dict) and isinstance(align_info.get("confidence"), (int, float)):
-            alignment_conf = max(0.0, min(1.0, float(align_info["confidence"])))
-    else:
-        midi_native_file = melody_dir(song_dir) / "melody_midi.json"
-        native_guide = _read_json_dict(midi_native_file)
+    if mode == "midi":
+        # Unwarped MIDI-native timeline: prefer melody_midi.json, else non-aligned melody.json, else parse .mid/.kar.
+        native_guide = _read_json_dict(melody_dir(song_dir) / "melody_midi.json")
         if _is_symbolic_guide(native_guide):
-            assert native_guide is not None
-            if not has_audio:
-                # (b) Standalone MIDI-only song.
-                chosen_guide = native_guide
-                source_label = "midi_native"
-                alignment_conf = 1.0
+            chosen_guide = native_guide
+        else:
+            guide = read_melody_guide(song_dir)
+            if _is_symbolic_guide(guide) and str((guide or {}).get("source") or "") != "midi_karaoke_aligned":
+                chosen_guide = guide
             else:
-                # (c) Hybrid song: warp melody_midi.json using saved sidecar alignment.
-                align_info = midi_meta.get("alignment")
-                if isinstance(align_info, dict):
-                    raw_conf = align_info.get("confidence")
-                    time_map = align_info.get("time_map")
-                    if (
-                        isinstance(raw_conf, (int, float))
-                        and float(raw_conf) >= 0.40
-                        and isinstance(time_map, list)
-                        and len(time_map) >= 2
-                    ):
-                        tempo_ratio = align_info.get("tempo_ratio")
-                        ratio = float(tempo_ratio) if isinstance(tempo_ratio, (int, float)) and tempo_ratio > 0 else 1.0
-                        warp_fn = _make_piecewise_time_warp(time_map, ratio)
-                        if warp_fn is not None:
-                            chosen_guide = native_guide
-                            source_label = "midi_aligned"
-                            alignment_conf = max(0.0, min(1.0, float(raw_conf)))
-                            raw_shift = align_info.get("semitone_shift")
-                            if isinstance(raw_shift, (int, float)):
-                                semitone_shift = int(round(raw_shift))
+                try:
+                    from app.services.midi.karaoke import find_song_midi_file, parse_midi_karaoke
+
+                    midi_file = find_song_midi_file(song_dir)
+                    if midi_file is not None and midi_file.is_file():
+                        parsed = parse_midi_karaoke(midi_file.read_bytes(), filename=midi_file.name)
+                        if isinstance(parsed.get("notes"), list) and parsed["notes"]:
+                            chosen_guide = {
+                                "notes": parsed["notes"],
+                                "musical_key": parsed.get("musical_key"),
+                                "duration_ms": int(round(float(parsed.get("duration_seconds") or 0) * 1000.0)),
+                            }
+                except Exception:
+                    chosen_guide = None
+
+        source_label = "midi_native"
+        alignment_conf = 1.0
+        warp_fn = None
+        if has_audio:
+            semitone_shift = _resolve_midi_key_compensation(midi_meta.get("alignment"))
+    else:
+        # (a) Prefer symbolic melody.json if present and not audio-extracted.
+        guide = read_melody_guide(song_dir)
+        if _is_symbolic_guide(guide):
+            assert guide is not None
+            chosen_guide = guide
+            raw_src = str(guide.get("source") or "")
+            if raw_src == "midi_karaoke_aligned":
+                source_label = "midi_aligned"
+            elif raw_src == "midi_upload":
+                source_label = "midi_upload"
+            else:
+                source_label = "midi_native"
+            align_info = guide.get("alignment")
+            if isinstance(align_info, dict) and isinstance(align_info.get("confidence"), (int, float)):
+                alignment_conf = max(0.0, min(1.0, float(align_info["confidence"])))
+        else:
+            midi_native_file = melody_dir(song_dir) / "melody_midi.json"
+            native_guide = _read_json_dict(midi_native_file)
+            if _is_symbolic_guide(native_guide):
+                assert native_guide is not None
+                if not has_audio:
+                    # (b) Standalone MIDI-only song.
+                    chosen_guide = native_guide
+                    source_label = "midi_native"
+                    alignment_conf = 1.0
+                else:
+                    # (c) Hybrid song: warp melody_midi.json using saved sidecar alignment.
+                    align_info = midi_meta.get("alignment")
+                    if isinstance(align_info, dict):
+                        raw_conf = align_info.get("confidence")
+                        time_map = align_info.get("time_map")
+                        if (
+                            isinstance(raw_conf, (int, float))
+                            and float(raw_conf) >= 0.40
+                            and isinstance(time_map, list)
+                            and len(time_map) >= 2
+                        ):
+                            tempo_ratio = align_info.get("tempo_ratio")
+                            ratio = float(tempo_ratio) if isinstance(tempo_ratio, (int, float)) and tempo_ratio > 0 else 1.0
+                            warp_fn = _make_piecewise_time_warp(time_map, ratio)
+                            if warp_fn is not None:
+                                chosen_guide = native_guide
+                                source_label = "midi_aligned"
+                                alignment_conf = max(0.0, min(1.0, float(raw_conf)))
+                                raw_shift = align_info.get("semitone_shift")
+                                if isinstance(raw_shift, (int, float)):
+                                    semitone_shift = int(round(raw_shift))
 
     if chosen_guide is None:
         return None

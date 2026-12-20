@@ -60,6 +60,91 @@ export interface MicPitchSample {
   bleedRejected: boolean;
 }
 
+/**
+ * Fixed-capacity circular buffer for live mic pitch samples.
+ * Avoids Array.prototype.shift() and per-frame .slice() allocations.
+ */
+export class PitchSampleRingBuffer {
+  private readonly slots: Array<MicPitchSample | undefined>;
+  private readonly capacity: number;
+  private head = 0;
+  private count = 0;
+
+  constructor(capacity = 160) {
+    this.capacity = Math.max(1, Math.trunc(capacity));
+    this.slots = new Array<MicPitchSample | undefined>(this.capacity);
+  }
+
+  get length(): number {
+    return this.count;
+  }
+
+  push(sample: MicPitchSample): void {
+    const cap = this.capacity;
+    if (this.count < cap) {
+      const idx = (this.head + this.count) % cap;
+      this.slots[idx] = sample;
+      this.count++;
+    } else {
+      this.slots[this.head] = sample;
+      this.head = (this.head + 1) % cap;
+    }
+  }
+
+  pruneOlderThan(minCapturedPerfMs: number): void {
+    const cap = this.capacity;
+    while (this.count > 0) {
+      const oldest = this.slots[this.head];
+      if (oldest && oldest.capturedPerfMs >= minCapturedPerfMs) {
+        break;
+      }
+      this.slots[this.head] = undefined;
+      this.head = (this.head + 1) % cap;
+      this.count--;
+    }
+  }
+
+  copyRecentSince(minCapturedPerfMs: number, out: MicPitchSample[]): number {
+    const cap = this.capacity;
+    let written = 0;
+    for (let i = 0; i < this.count; i++) {
+      const s = this.slots[(this.head + i) % cap];
+      if (!s || s.capturedPerfMs < minCapturedPerfMs) continue;
+      out[written++] = s;
+    }
+    out.length = written;
+    return written;
+  }
+
+  getRecentSince(minCapturedPerfMs?: number): MicPitchSample[] {
+    const out: MicPitchSample[] = [];
+    if (this.count === 0) return out;
+    const cap = this.capacity;
+    const threshold = minCapturedPerfMs ?? -Infinity;
+    for (let i = 0; i < this.count; i++) {
+      const s = this.slots[(this.head + i) % cap];
+      if (!s || s.capturedPerfMs < threshold) continue;
+      out.push(s);
+    }
+    return out;
+  }
+
+  getLatest(): MicPitchSample | null {
+    if (this.count === 0) return null;
+    const idx = (this.head + this.count - 1) % this.capacity;
+    return this.slots[idx] ?? null;
+  }
+
+  clear(): void {
+    const cap = this.capacity;
+    for (let i = 0; i < this.count; i++) {
+      this.slots[(this.head + i) % cap] = undefined;
+    }
+    this.head = 0;
+    this.count = 0;
+  }
+}
+
 export interface LiveRegisterSnapshot {
   register: VocalRegisterEstimate;
   /** 0 = pure/fluty head tone, 1 = dense brassy chest harmonics. */

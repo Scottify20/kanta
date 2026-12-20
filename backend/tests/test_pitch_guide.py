@@ -384,6 +384,46 @@ class PitchGuideWaterfallAndPersistenceTests(unittest.TestCase):
         self.assertEqual(payload["notes"][0]["start_ms"], 1500)
         self.assertEqual(payload["notes"][0]["midi_note"], 62)
 
+    def test_hybrid_midi_mode_uses_unwarped_timeline_and_separate_cache(self):
+        self._make_audio_stub()
+        notes = _sample_midi_notes(10, 60, start_ms=1000, step_ms=500)
+        _write_midi_notes_json(self.song / "melody" / "melody_midi.json", notes, source="midi_karaoke")
+        sidecar = {
+            "vocal_range": {"median_hz": 261.63},  # MIDI 60
+            "midi_karaoke": {
+                "alignment": {
+                    "confidence": 0.85,
+                    "reliable": True,
+                    "tempo_ratio": 1.0,
+                    "semitone_shift": 14,  # folds mod 12 -> +2 key shift
+                    "time_map": [[0, 500], [10000, 10500]],
+                }
+            },
+        }
+        (self.song / ".kanta.json").write_text(json.dumps(sidecar), encoding="utf-8")
+
+        audio_payload = pitch_guide.build_and_save_pitch_guide(self.song, force=True, mode="audio")
+        midi_payload = pitch_guide.build_and_save_pitch_guide(self.song, force=True, mode="midi")
+
+        self.assertEqual(audio_payload["source"], "midi_aligned")
+        self.assertEqual(audio_payload["time_base"], "original")
+        self.assertEqual(audio_payload["notes"][0]["start_ms"], 1500)
+
+        self.assertEqual(midi_payload["source"], "midi_native")
+        self.assertEqual(midi_payload["time_base"], "midi")
+        self.assertEqual(midi_payload["notes"][0]["start_ms"], 1000)
+        self.assertEqual(midi_payload["notes"][0]["midi_note"], 62)
+
+        audio_path = self.song / "melody" / pitch_guide.PITCH_GUIDE_FILE
+        midi_path = self.song / "melody" / pitch_guide.PITCH_GUIDE_MIDI_FILE
+        self.assertTrue(audio_path.is_file())
+        self.assertTrue(midi_path.is_file())
+        self.assertIsNotNone(pitch_guide.load_current_pitch_guide(self.song, mode="midi"))
+
+        pitch_guide.invalidate_pitch_guide(self.song)
+        self.assertFalse(audio_path.exists())
+        self.assertFalse(midi_path.exists())
+
     def test_tier1_octave_sanity(self):
         self._make_audio_stub()
         _write_midi_notes_json(self.song / "melody" / "melody.json", _sample_midi_notes(10, 48))

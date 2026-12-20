@@ -47,6 +47,7 @@ import {
   MicPermissionState,
   MicPitchSample,
   MicSensitivity,
+  PitchSampleRingBuffer,
   SENSITIVITY_PRESETS,
   VocalRegisterEstimate,
   WORKLET_URL,
@@ -102,8 +103,9 @@ export type {
 };
 export { hzToFractionalMidi, midiToNoteName };
 
-const UI_TELEMETRY_INTERVAL_MS = 50;
-const MAX_PITCH_SAMPLES = 320;
+const UI_TELEMETRY_INTERVAL_MS = 90;
+const PITCH_SAMPLE_BUFFER_CAPACITY = 160;
+const PITCH_SAMPLE_MAX_AGE_MS = 2500;
 const WORKLET_WINDOW_LATENCY_MS = 32;
 const LN10_OVER_20 = Math.LN10 / 20;
 
@@ -443,9 +445,16 @@ export class MicPitchService {
   private singerRangeMinMidi: number | null = null;
   private singerRangeMaxMidi: number | null = null;
   private guideVocalGain = 0;
-  private readonly pitchSampleBuffer: MicPitchSample[] = [];
+  private readonly pitchSampleBuffer = new PitchSampleRingBuffer(PITCH_SAMPLE_BUFFER_CAPACITY);
   private readonly pitchSampleListeners = new Set<(sample: MicPitchSample) => void>();
   private lastUiTelemetryPerfMs = 0;
+  private isSingingState = false;
+  private lastUiLevel = 0;
+  private lastUiRmsDb = -96;
+  private lastUiClarity = 0;
+  private lastUiNote: string | null = null;
+  private lastUiHz: number | null = null;
+  private lastUiMidi: number | null = null;
   private latestSnapshot: LivePitchSnapshot = {
     perfMs: 0,
     capturedPerfMs: 0,
@@ -609,6 +618,13 @@ export class MicPitchService {
       }
       this.muted.set(true);
       this.resetPitchTrackingState();
+      this.isSingingState = false;
+      this.lastUiLevel = 0;
+      this.lastUiRmsDb = -96;
+      this.lastUiClarity = 0;
+      this.lastUiNote = null;
+      this.lastUiHz = null;
+      this.lastUiMidi = null;
       this.isSinging.set(false);
       this.inputLevel.set(0);
       this.rmsDb.set(-96);
@@ -713,7 +729,7 @@ export class MicPitchService {
     this.lastVoicedPerfMs = 0;
     this.pitchHistory = [];
     this.lastAcceptedMidi = null;
-    this.pitchSampleBuffer.length = 0;
+    this.pitchSampleBuffer.clear();
   }
 
   /** Pushed by PitchGuideService with the active singer's calibrated vocal range (soft octave prior). */
@@ -749,22 +765,16 @@ export class MicPitchService {
 
   /** Latency-compensated pitch history ring buffer for zero-CD canvas rendering. */
   getRecentPitchSamples(sincePerfMs?: number): readonly MicPitchSample[] {
-    if (sincePerfMs === undefined || !this.pitchSampleBuffer.length) {
-      return this.pitchSampleBuffer;
-    }
-    let startIdx = 0;
-    while (
-      startIdx < this.pitchSampleBuffer.length &&
-      this.pitchSampleBuffer[startIdx].capturedPerfMs < sincePerfMs
-    ) {
-      startIdx++;
-    }
-    return startIdx === 0 ? this.pitchSampleBuffer : this.pitchSampleBuffer.slice(startIdx);
+    return this.pitchSampleBuffer.getRecentSince(sincePerfMs);
+  }
+
+  /** Copies samples captured at or after `sincePerfMs` into caller-owned `out` with zero allocations. */
+  copyRecentPitchSamples(sincePerfMs: number, out: MicPitchSample[]): number {
+    return this.pitchSampleBuffer.copyRecentSince(sincePerfMs, out);
   }
 
   getLatestPitchSample(): MicPitchSample | null {
-    const len = this.pitchSampleBuffer.length;
-    return len > 0 ? this.pitchSampleBuffer[len - 1] : null;
+    return this.pitchSampleBuffer.getLatest();
   }
 
   /** Subscribes to latency-compensated, bleed-gated mic frames outside Angular's zone. */
@@ -1870,8 +1880,15 @@ export class MicPitchService {
     this.smoothedLevel = 0;
     this.pitchHistory = [];
     this.lastAcceptedMidi = null;
-    this.pitchSampleBuffer.length = 0;
+    this.pitchSampleBuffer.clear();
     this.lastUiTelemetryPerfMs = 0;
+    this.isSingingState = false;
+    this.lastUiLevel = 0;
+    this.lastUiRmsDb = -96;
+    this.lastUiClarity = 0;
+    this.lastUiNote = null;
+    this.lastUiHz = null;
+    this.lastUiMidi = null;
     this.gateOpen.set(startGateOpen);
     this.isClipping.set(false);
     this.inputLevel.set(0);
@@ -2163,7 +2180,7 @@ export class MicPitchService {
       this.noiseFloorDb = this.noiseFloorDb * (1 - alpha) + rawDb * alpha;
     }
 
-    let singingNow = this.isSinging();
+    let singingNow = this.isSingingState;
     if (frameVoiced) {
       this.lastVoicedPerfMs = now;
       if (this.voicedStartPerfMs === null) {
@@ -2224,9 +2241,7 @@ export class MicPitchService {
       bleedRejected,
     };
     this.pitchSampleBuffer.push(sample);
-    if (this.pitchSampleBuffer.length > MAX_PITCH_SAMPLES) {
-      this.pitchSampleBuffer.shift();
-    }
+    this.pitchSampleBuffer.pruneOlderThan(capturedPerfMs - PITCH_SAMPLE_MAX_AGE_MS);
     if (this.pitchSampleListeners.size > 0) {
       for (const listener of this.pitchSampleListeners) {
         listener(sample);
@@ -2247,21 +2262,24 @@ export class MicPitchService {
       isSinging: singingNow,
     };
 
-    const singingChanged = singingNow !== this.isSinging();
+    const singingChanged = singingNow !== this.isSingingState;
+    this.isSingingState = singingNow;
     const uiDue = singingChanged || now - this.lastUiTelemetryPerfMs >= UI_TELEMETRY_INTERVAL_MS;
     if (!uiDue) return;
 
     this.lastUiTelemetryPerfMs = now;
     const nextLevel = this.smoothedLevel < 0.01 ? 0 : this.smoothedLevel;
     const levelChanged =
-      Math.abs(nextLevel - this.inputLevel()) >= 0.015 ||
-      (nextLevel === 0 && this.inputLevel() !== 0);
+      Math.abs(nextLevel - this.lastUiLevel) >= 0.02 ||
+      (nextLevel === 0 && this.lastUiLevel !== 0);
     const nextRmsDb = Math.round(postTrimDb);
-    const rmsChanged = nextRmsDb !== this.rmsDb();
-    const noteChanged = finalNote !== this.detectedNote();
-    const hzChanged = finalHz !== this.detectedHz();
-    const midiChanged = finalMidi !== this.detectedMidi();
-    const clarityChanged = Math.abs(clarity - this.clarity()) >= 0.02;
+    const rmsChanged = nextRmsDb !== this.lastUiRmsDb;
+    const noteChanged = finalNote !== this.lastUiNote;
+    const nextHz = finalHz !== null ? Math.round(finalHz * 2) / 2 : null;
+    const hzChanged = nextHz !== this.lastUiHz;
+    const nextMidi = finalMidi !== null ? Math.round(finalMidi * 20) / 20 : null;
+    const midiChanged = nextMidi !== this.lastUiMidi;
+    const clarityChanged = Math.abs(clarity - this.lastUiClarity) >= 0.04;
 
     if (
       !singingChanged &&
@@ -2275,14 +2293,21 @@ export class MicPitchService {
       return;
     }
 
+    if (levelChanged) this.lastUiLevel = nextLevel;
+    if (rmsChanged) this.lastUiRmsDb = nextRmsDb;
+    if (clarityChanged) this.lastUiClarity = clarity;
+    if (noteChanged) this.lastUiNote = finalNote;
+    if (hzChanged) this.lastUiHz = nextHz;
+    if (midiChanged) this.lastUiMidi = nextMidi;
+
     this.ngZone.run(() => {
       if (singingChanged) this.isSinging.set(singingNow);
       if (levelChanged) this.inputLevel.set(nextLevel);
       if (rmsChanged) this.rmsDb.set(nextRmsDb);
       if (clarityChanged) this.clarity.set(clarity);
       if (noteChanged) this.detectedNote.set(finalNote);
-      if (hzChanged) this.detectedHz.set(finalHz);
-      if (midiChanged) this.detectedMidi.set(finalMidi);
+      if (hzChanged) this.detectedHz.set(nextHz);
+      if (midiChanged) this.detectedMidi.set(nextMidi);
     });
   }
 }

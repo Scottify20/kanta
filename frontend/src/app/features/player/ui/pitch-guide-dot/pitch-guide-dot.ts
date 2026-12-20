@@ -150,11 +150,39 @@ export class PitchGuideDot {
   private smoothOffsetRem = 0;
   private lastPerfMs = 0;
   private lastDotColor = '';
+  private cachedRootPx = 16;
+  private reducedMotion = false;
+  private reducedMotionMql: MediaQueryList | null = null;
+
+  private readonly onReducedMotionChange = (event: MediaQueryListEvent): void => {
+    this.reducedMotion = event.matches;
+  };
+
+  private readonly onWindowResize = (): void => {
+    this.refreshRootPx();
+  };
 
   constructor() {
+    this.refreshRootPx();
+    if (typeof window !== 'undefined') {
+      if (typeof window.matchMedia === 'function') {
+        this.reducedMotionMql = window.matchMedia('(prefers-reduced-motion: reduce)');
+        this.reducedMotion = Boolean(this.reducedMotionMql.matches);
+        this.reducedMotionMql.addEventListener?.('change', this.onReducedMotionChange);
+      }
+      this.ngZone.runOutsideAngular(() => {
+        window.addEventListener('resize', this.onWindowResize, { passive: true });
+      });
+    }
+
     this.destroyRef.onDestroy(() => {
       this.stopLoop();
       this.detachFromLine();
+      this.reducedMotionMql?.removeEventListener?.('change', this.onReducedMotionChange);
+      this.reducedMotionMql = null;
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('resize', this.onWindowResize);
+      }
     });
 
     effect(() => {
@@ -219,12 +247,18 @@ export class PitchGuideDot {
     return null;
   }
 
+  private refreshRootPx(): void {
+    if (typeof document === 'undefined' || typeof getComputedStyle !== 'function') return;
+    this.cachedRootPx = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+  }
+
   private attachToLine(lineEl: HTMLElement, shell: HTMLElement): void {
     if (this.attachedLineEl === lineEl && shell.parentElement === lineEl) return;
     this.detachFromLine();
     lineEl.classList.add('kanta-cue-host');
     lineEl.appendChild(shell);
     this.attachedLineEl = lineEl;
+    this.refreshRootPx();
     const anchor = resolveAnchorElement(lineEl);
     this.anchorOffset = measureAnchorInLine(lineEl, anchor);
   }
@@ -268,7 +302,7 @@ export class PitchGuideDot {
       this.lastPerfMs > 0 ? Math.max(0.001, Math.min(0.05, (nowPerfMs - this.lastPerfMs) / 1000)) : 1 / 60;
     this.lastPerfMs = nowPerfMs;
 
-    const rootPx = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+    const rootPx = this.cachedRootPx;
     const gapPx = Math.round(rootPx * 1.15);
     const x = this.anchorOffset.left - gapPx;
     shell.style.transform = `translate3d(${x.toFixed(1)}px, ${this.anchorOffset.centerY.toFixed(1)}px, 0) translate(-50%, -50%)`;
@@ -318,10 +352,7 @@ export class PitchGuideDot {
       }
     }
 
-    const reducedMotion =
-      typeof window !== 'undefined' &&
-      Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
-    if (reducedMotion) {
+    if (this.reducedMotion) {
       this.smoothOffsetRem = targetOffsetRem;
     } else {
       this.smoothOffsetRem += (targetOffsetRem - this.smoothOffsetRem) * Math.min(1, dt * 14);

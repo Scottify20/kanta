@@ -1,9 +1,12 @@
 <div
   class="pitch-ribbon"
   [class.is-practice]="mode() === 'practice'"
+  [class.is-expanded]="expanded()"
   [style.--ribbon-accent]="accentColor()"
+  [style.--ribbon-scale]="ribbonScale()"
   aria-label="Pitch guide"
 >
+  <div class="ribbon-glass-bg" aria-hidden="true"></div>
   @if (mode() === 'practice') {
     <div class="practice-strip">
       <div #meterPillEl class="cents-meter-pill" aria-live="off">
@@ -106,10 +109,27 @@
   <div #canvasShell class="ribbon-canvas-shell">
     <canvas #ribbonCanvas class="ribbon-canvas"></canvas>
 
+    @if (canExpand()) {
+      <button
+        type="button"
+        class="ribbon-focus-btn"
+        [appTooltip]="expanded() ? 'Show main lyrics' : 'Focus on pitch guide'"
+        [attr.aria-label]="expanded() ? 'Show main lyrics' : 'Focus on pitch guide'"
+        [attr.aria-pressed]="expanded()"
+        (click)="toggleExpand.emit()"
+      >
+        @if (expanded()) {
+          <svg lucideMinimize2 [size]="13" aria-hidden="true"></svg>
+        } @else {
+          <svg lucideMaximize2 [size]="13" aria-hidden="true"></svg>
+        }
+      </button>
+    }
+
     @if (statusLabel(); as msg) {
-      <span class="ribbon-badge is-status" role="status">{{ msg }}</span>
+      <span class="ribbon-badge is-status" [class.has-focus-btn]="canExpand()" role="status">{{ msg }}</span>
     } @else if (isTier4() && keyBadgeLabel(); as keyName) {
-      <span class="ribbon-badge is-key">Key: {{ keyName }}</span>
+      <span class="ribbon-badge is-key" [class.has-focus-btn]="canExpand()">Key: {{ keyName }}</span>
     }
   </div>
 </div>

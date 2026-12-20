@@ -5,7 +5,7 @@ import logging
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Literal, Optional
 
 from fastapi import APIRouter, Body, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -329,10 +329,11 @@ async def get_song_pitch_guide(
     album: str,
     title: str,
     refresh: bool = False,
+    mode: Literal["audio", "midi"] = "audio",
 ) -> Any:
     song_dir, _, _ = _locate(artist, album, title)
     if not refresh:
-        cached = await asyncio.to_thread(pitch_guide.load_current_pitch_guide, song_dir)
+        cached = await asyncio.to_thread(pitch_guide.load_current_pitch_guide, song_dir, mode)
         if cached is not None:
             return {**cached, "cached": True}
     try:
@@ -340,6 +341,8 @@ async def get_song_pitch_guide(
             pitch_guide.build_and_save_pitch_guide,
             song_dir,
             refresh,
+            True,
+            mode,
         )
     except pitch_guide.PitchGuideDeferred:
         return JSONResponse(

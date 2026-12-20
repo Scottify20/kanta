@@ -54,6 +54,7 @@
       [class.is-idle-reset]="idleReset()"
       [class.has-pitch-ribbon]="showRibbon()"
       [class.is-practice]="pitchGuide.isPracticeMode()"
+      [class.is-pitch-focus]="isPitchFocus()"
       [class.has-ribbon-words]="ribbonWordsActive()"
       [class.colored]="colors.mode() !== 'white'"
       [class.automatic]="colors.mode() === 'automatic' && !colors.automaticUsesCustom() && !colors.automaticUsesSingers()"
@@ -73,6 +74,11 @@
                 [tempo]="tempo()"
                 [effectiveSemitones]="effectiveSemitones()"
                 [accentColor]="pitchAccentColor()"
+                [showWords]="pitchGuide.showRibbonWords()"
+                [ribbonScale]="pitchGuide.ribbonScale()"
+                [expanded]="isPitchFocus()"
+                [canExpand]="hasLyrics()"
+                (toggleExpand)="togglePitchFocus()"
               />
             }
           </div>
@@ -80,7 +86,7 @@
       }
 
       @if (compact() || hasLyrics()) {
-        <div class="lyrics-viewport-wrap">
+        <div class="lyrics-viewport-wrap" [class.is-collapsed]="isPitchFocus()">
           @if (!compact() && syncingLyrics()) {
             <div class="lyrics-sync-pill" role="status" aria-live="polite">
               <i class="sync-dot" aria-hidden="true"></i>
@@ -93,7 +99,7 @@
             [lyricsOptions]="lyricsOptions()"
             [lyrics]="displayLyrics() ?? []"
             [currentTime]="effectiveBraccatoTime()"
-            [playing]="effectiveBraccatoPlaying()"
+            [playing]="!isPitchFocus() && effectiveBraccatoPlaying()"
             [style.--kanta-lyric-primary]="colors.colors()[0]"
             [style.--kanta-lyric-secondary]="colors.colors()[1]"
             [style.--kanta-lyric-combined]="colors.combined()"
@@ -106,6 +112,23 @@
           >
           </braccato-lyrics>
         </div>
+
+        @if (isPitchFocus() && hasLyrics()) {
+          <button
+            type="button"
+            class="lyrics-peek-bar"
+            aria-label="Expand main lyrics"
+            (click)="expandLyrics()"
+          >
+            <span class="lyrics-peek-line">
+              {{ peekingLyricLine() || 'Lyrics collapsed' }}
+            </span>
+            <span class="lyrics-peek-action">
+              <svg lucideChevronUp [size]="14" aria-hidden="true"></svg>
+              <span>Show lyrics</span>
+            </span>
+          </button>
+        }
       }
     </section>
   }
@@ -114,7 +137,7 @@
     <app-lyrics-countdown-cue
       [lyricsEl]="lyricsEl()"
       [targets]="cueTargets()"
-      [active]="!idleReset() && !announcing()"
+      [active]="!idleReset() && !announcing() && !isPitchFocus()"
       [playing]="playing()"
       [currentTime]="currentTime()"
       [offsetMs]="offsetMs()"

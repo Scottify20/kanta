@@ -8,9 +8,10 @@ import {
   computePitchDeltaCents,
   findContourMidiAtMs,
   findTargetNoteAtMs,
+  findVisibleNoteRange,
+  findVisibleWordRange,
   hasVocalActivityInWindow,
   midiToNoteLabel,
-  shiftedScalePitchClasses,
 } from '../../../../core/audio/pitch-guide.util';
 
 export interface RibbonRenderState {
@@ -24,6 +25,8 @@ export interface RibbonRenderState {
   accentColor: string;
   reducedGlass: boolean;
   reducedMotion: boolean;
+  showWords: boolean;
+  expanded: boolean;
   loopStartMs: number | null;
   loopEndMs: number | null;
   loopEnabled: boolean;
@@ -43,11 +46,32 @@ const SPRING_OMEGA = 5.5;
 const LOCK_TOLERANCE_CENTS = 48;
 const EXPRESSIVE_LOCK_CENTS = 65;
 const WARN_TOLERANCE_CENTS = 120;
+const TELEMETRY_INTERVAL_MS = 90;
+const MAX_WORD_WIDTH_CACHE = 512;
+const INITIAL_TRAIL_CAPACITY = 256;
+const INITIAL_CAP_CAPACITY = 256;
 const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'] as const;
 
 const COLOR_EMERALD = '#4ade80';
 const COLOR_AMBER = '#fbbf24';
 const COLOR_MUTED_TRAIL = 'rgba(255, 255, 255, 0.34)';
+const COLOR_MUTED_TRAIL_SOFT = 'rgba(255, 255, 255, 0.14)';
+const COLOR_AMBER_SOFT = 'rgba(251, 191, 36, 0.22)';
+const COLOR_FALLBACK_ACCENT_SOFT = 'rgba(74, 222, 128, 0.22)';
+
+// Trail color slot indices (pre-allocated flat arrays, zero object allocations per frame)
+const COL_MUTED = 0;
+const COL_ACCENT = 1;
+const COL_AMBER = 2;
+const COL_ACCENT_DIM = 3;
+const COL_COUNT = 4;
+
+// Taper bands (0 = oldest tail, 1 = mid, 2 = freshest near playhead)
+const BAND_COUNT = 3;
+const BAND_CORE_WIDTHS: readonly number[] = [1.5, 2.3, 3.2];
+const BAND_GLOW_WIDTHS: readonly number[] = [4.0, 5.4, 7.0];
+const BAND_CORE_ALPHAS: readonly number[] = [0.36, 0.68, 0.96];
+const BAND_GLOW_ALPHAS: readonly number[] = [0.16, 0.24, 0.32];
 
 function parseHexRgb(hex: string): [number, number, number] | null {
   const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec((hex || '').trim());
@@ -87,8 +111,13 @@ export class PitchRibbonRenderer {
 
   private centerMidi = 60;
   private centerVel = 0;
-  private halfSpan = 7.5;
+  private halfSpan = 10;
   private halfSpanVel = 0;
+  private framedCenterMidi = 60;
+  private framedHalfSpan = 10;
+  private framedGuideRef: DecodedPitchGuide | null | undefined = undefined;
+  private framedTranspose = NaN;
+  private framedExpanded = false;
   private framingInitialized = false;
 
   private lastSongMs = -1;
@@ -97,11 +126,83 @@ export class PitchRibbonRenderer {
   private lastAppliedAlpha = -1;
 
   private lastGuideRef: DecodedPitchGuide | null = null;
+  private lastWordsRef: readonly TimedRibbonWord[] | null = null;
+  private lastScaleGuideRef: DecodedPitchGuide | null | undefined = undefined;
+  private lastScaleTranspose = NaN;
+  private scaleBitmask = 0;
+  private tonicPc = -1;
+
   private noteHitFill = new Map<number, number>();
   private lastTelemetryPerfMs = 0;
+  private readonly telemetryOut: PracticeTelemetryFrame = {
+    noteLabel: null,
+    targetNoteLabel: null,
+    cents: null,
+    locked: false,
+  };
 
+  // Advancing windowed lookup cursors
+  private noteCursor = 0;
+  private wordCursor = 0;
+  private trailNoteCursor = 0;
+
+  // Cached fonts & word width measurements
+  private wordFontPx = 12;
+  private wordFont = '600 12px Inter, sans-serif';
+  private scaleLabelFont = '600 10px Inter, sans-serif';
+  private capsuleNoteFont = '650 9px Inter, sans-serif';
+  private readonly wordWidthCache = new Map<string, number>();
+
+  // Cached gradients
+  private leftEdgeFadeGrad: CanvasGradient | null = null;
+  private rightEdgeFadeGrad: CanvasGradient | null = null;
+  private playheadGrad: CanvasGradient | null = null;
+  private playheadGradTop = -1;
+  private playheadGradH = -1;
+
+  // Cached accent color strings (zero template allocations in rAF)
   private cachedAccentHex = '';
-  private cachedAccentRgb: [number, number, number] | null = null;
+  private accentSolid = COLOR_EMERALD;
+  private accentDim = 'rgba(255,255,255,0.68)';
+  private accentSoft = COLOR_FALLBACK_ACCENT_SOFT;
+  private accentTonicBandTier4 = 'rgba(255,255,255,0.14)';
+  private accentTonicBandPractice = 'rgba(255,255,255,0.08)';
+  private accentTonicLine = 'rgba(255,255,255,0.16)';
+  private accentLoopFill = 'rgba(113, 207, 169, 0.08)';
+  private accentLoopStroke = 'rgba(113, 207, 169, 0.55)';
+  private accentHitActive = 'rgba(74, 222, 128, 0.82)';
+  private accentHitPast = 'rgba(74, 222, 128, 0.58)';
+  private accentCapsuleStrokeActive = 'rgba(255,255,255,0.52)';
+  private trailCoreColors: string[] = [
+    COLOR_MUTED_TRAIL,
+    COLOR_EMERALD,
+    COLOR_AMBER,
+    'rgba(255,255,255,0.68)',
+  ];
+  private trailGlowColors: string[] = [
+    COLOR_MUTED_TRAIL_SOFT,
+    COLOR_FALLBACK_ACCENT_SOFT,
+    COLOR_AMBER_SOFT,
+    COLOR_FALLBACK_ACCENT_SOFT,
+  ];
+
+  // Pre-allocated flat scratch buffers for visible capsules (O(W+C) word alignment)
+  private capStartMs = new Float64Array(INITIAL_CAP_CAPACITY);
+  private capEndMs = new Float64Array(INITIAL_CAP_CAPACITY);
+  private capBottomY = new Float32Array(INITIAL_CAP_CAPACITY);
+  private capCount = 0;
+
+  // Pre-allocated flat scratch buffers for live pitch trail
+  private trailX = new Float32Array(INITIAL_TRAIL_CAPACITY);
+  private trailY = new Float32Array(INITIAL_TRAIL_CAPACITY);
+  private trailMidi = new Float32Array(INITIAL_TRAIL_CAPACITY);
+  private trailSongMs = new Float64Array(INITIAL_TRAIL_CAPACITY);
+  private trailColorIdx = new Uint8Array(INITIAL_TRAIL_CAPACITY);
+  private trailBreak = new Uint8Array(INITIAL_TRAIL_CAPACITY);
+  private trailCount = 0;
+
+  // Reusable bucket arrays for batched Bezier segment indices (band * COL_COUNT + colorIdx)
+  private readonly segBuckets: number[][] = Array.from({ length: BAND_COUNT * COL_COUNT }, () => []);
 
   constructor(private readonly canvas: HTMLCanvasElement) {
     this.ctx = canvas.getContext('2d', { alpha: true });
@@ -110,26 +211,50 @@ export class PitchRibbonRenderer {
   resize(cssWidth: number, cssHeight: number, rootFontPx = 16): void {
     const w = Math.max(1, Math.round(cssWidth));
     const h = Math.max(1, Math.round(cssHeight));
-    const dpr = Math.min(typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1, 2);
-    this.rootFontPx = Math.max(12, Math.min(34, rootFontPx || 16));
+    const dpr = Math.min(typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1, 1.5);
+    const nextRootPx = Math.max(12, Math.min(34, rootFontPx || 16));
+    const nextWordFontPx = Math.max(13, Math.min(24, Math.round(nextRootPx * 0.94 + (h >= 190 ? 3 : 0))));
+
+    if (nextWordFontPx !== this.wordFontPx) {
+      this.wordFontPx = nextWordFontPx;
+      this.wordFont = `600 ${nextWordFontPx}px Inter, sans-serif`;
+      this.wordWidthCache.clear();
+    }
+    this.rootFontPx = nextRootPx;
+    this.scaleLabelFont = `600 ${Math.max(10, Math.round(nextRootPx * 0.64))}px Inter, sans-serif`;
+    this.capsuleNoteFont = `650 ${Math.max(10, Math.round(nextRootPx * 0.66))}px Inter, sans-serif`;
+
     if (w === this.width && h === this.height && dpr === this.dpr) return;
     this.width = w;
     this.height = h;
     this.dpr = dpr;
     this.canvas.width = Math.round(w * dpr);
     this.canvas.height = Math.round(h * dpr);
+    this.rebuildEdgeFadeGradients();
+    this.playheadGrad = null;
   }
 
   reset(): void {
     this.noteHitFill.clear();
     this.framingInitialized = false;
+    this.framedGuideRef = undefined;
+    this.framedTranspose = NaN;
+    this.framedExpanded = false;
     this.lastSongMs = -1;
     this.lastPerfMs = 0;
     this.lastAppliedAlpha = -1;
     this.interludeAlpha = 1;
     this.lastGuideRef = null;
+    this.lastWordsRef = null;
+    this.lastScaleGuideRef = undefined;
+    this.lastScaleTranspose = NaN;
+    this.noteCursor = 0;
+    this.wordCursor = 0;
+    this.trailNoteCursor = 0;
+    this.lastTelemetryPerfMs = 0;
     if (this.ctx && this.width > 0 && this.height > 0) {
       this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+      this.ctx.globalCompositeOperation = 'source-over';
       this.ctx.clearRect(0, 0, this.width, this.height);
     }
   }
@@ -149,11 +274,21 @@ export class PitchRibbonRenderer {
       this.lastGuideRef = state.guide;
       this.noteHitFill.clear();
       this.framingInitialized = false;
+      this.noteCursor = 0;
+      this.trailNoteCursor = 0;
+    }
+
+    if (state.timedWords !== this.lastWordsRef) {
+      this.lastWordsRef = state.timedWords;
+      this.wordCursor = 0;
     }
 
     if (state.accentColor !== this.cachedAccentHex) {
-      this.cachedAccentHex = state.accentColor;
-      this.cachedAccentRgb = parseHexRgb(state.accentColor);
+      this.updateAccentCache(state.accentColor);
+    }
+
+    if (state.guide !== this.lastScaleGuideRef || state.transposeSemitones !== this.lastScaleTranspose) {
+      this.updateScaleCache(state.guide, state.transposeSemitones);
     }
 
     const dt =
@@ -163,6 +298,9 @@ export class PitchRibbonRenderer {
     const jumped = this.lastSongMs >= 0 && Math.abs(nowSongMs - this.lastSongMs) > 800;
     if (jumped) {
       this.noteHitFill.clear();
+      this.noteCursor = 0;
+      this.wordCursor = 0;
+      this.trailNoteCursor = 0;
     }
     this.lastSongMs = nowSongMs;
 
@@ -171,13 +309,12 @@ export class PitchRibbonRenderer {
     const playheadX = w * PLAYHEAD_RATIO;
     const pxPerRealSec = (w * (1 - PLAYHEAD_RATIO)) / LOOK_AHEAD_REAL_SEC;
     const tempo = Math.max(0.5, state.tempo || 1);
+    const invSongMsScale = pxPerRealSec / (1000 * tempo);
     const lookAheadSongMs = LOOK_AHEAD_REAL_SEC * 1000 * tempo;
-    const lookBehindSongMs = (LOOK_AHEAD_REAL_SEC * (PLAYHEAD_RATIO / (1 - PLAYHEAD_RATIO))) * 1000 * tempo;
+    const lookBehindRealSec = LOOK_AHEAD_REAL_SEC * (PLAYHEAD_RATIO / (1 - PLAYHEAD_RATIO));
+    const lookBehindSongMs = lookBehindRealSec * 1000 * tempo;
     const winStartMs = nowSongMs - lookBehindSongMs;
     const winEndMs = nowSongMs + lookAheadSongMs;
-
-    const xForSongMs = (songMs: number): number =>
-      playheadX + ((songMs - nowSongMs) / (1000 * tempo)) * pxPerRealSec;
 
     // Interlude dimming (~0.35 when quiet, fades smoothly to 1.0 before vocal entry)
     const hasActivity = hasVocalActivityInWindow(
@@ -200,117 +337,186 @@ export class PitchRibbonRenderer {
       alphaTargetEl.style.opacity = this.interludeAlpha.toFixed(3);
     }
 
-    // Reserve clean bottom lane for timed words when real word/syllable timings exist.
-    const hasTimedWords = state.timedWords.length > 0;
-    const wordFontPx = Math.max(10, Math.min(16, Math.round(this.rootFontPx * 0.72)));
-    const wordLaneH = hasTimedWords ? Math.round(wordFontPx + 7) : 0;
-    const topPad = state.mode === 'practice' ? 8 : 6;
-    const bottomPad = hasTimedWords ? wordLaneH + 4 : 6;
+    // Reserve clean bottom lane for timed words when real word/syllable timings exist and enabled.
+    const hasTimedWords = state.showWords && state.timedWords.length > 0;
+    const wordFontPx = this.wordFontPx;
+    const wordLaneH = hasTimedWords ? Math.round(wordFontPx + 9) : 0;
+    const topPad = state.mode === 'practice' ? 10 : 8;
+    const bottomPad = hasTimedWords ? wordLaneH + 6 : 8;
     const plotTop = topPad;
-    const plotH = Math.max(24, h - topPad - bottomPad);
+    const plotH = Math.max(32, h - topPad - bottomPad);
 
-    // Spring-damped Y-axis auto-framing (~14–16 semitone window)
-    const bounds = computePhraseWindowBounds(
-      state.guide,
-      nowSongMs,
-      state.transposeSemitones,
-      lookBehindSongMs,
-      lookAheadSongMs + 700 * tempo,
-      15,
-    );
+    // Steadier spring-damped Y-axis auto-framing (20 st split / 24 st expanded).
+    // Songs whose full vocal range fits cleanly stay locked with zero vertical pumping.
+    const guide = state.guide;
+    const targetSpan = state.expanded ? 24 : 20;
+    const defaultHalf = targetSpan / 2;
+    const frameContextChanged =
+      guide !== this.framedGuideRef ||
+      state.transposeSemitones !== this.framedTranspose ||
+      state.expanded !== this.framedExpanded;
+
+    if (guide && guide.notes.length > 0 && guide.maxMidi - guide.minMidi <= targetSpan - 3) {
+      this.framedCenterMidi = (guide.minMidi + guide.maxMidi) / 2 + state.transposeSemitones;
+      this.framedHalfSpan = defaultHalf;
+      this.framedGuideRef = guide;
+      this.framedTranspose = state.transposeSemitones;
+      this.framedExpanded = state.expanded;
+    } else if (frameContextChanged || !this.framingInitialized || jumped) {
+      const bounds = computePhraseWindowBounds(
+        guide,
+        nowSongMs,
+        state.transposeSemitones,
+        lookBehindSongMs,
+        Math.max(lookAheadSongMs, 8000 * tempo),
+        targetSpan,
+      );
+      this.framedCenterMidi = bounds.centerMidi;
+      this.framedHalfSpan = bounds.halfSpan;
+      this.framedGuideRef = guide;
+      this.framedTranspose = state.transposeSemitones;
+      this.framedExpanded = state.expanded;
+    } else {
+      const bounds = computePhraseWindowBounds(
+        guide,
+        nowSongMs,
+        state.transposeSemitones,
+        lookBehindSongMs,
+        Math.max(lookAheadSongMs, 8000 * tempo),
+        targetSpan,
+      );
+      const curMin = this.framedCenterMidi - this.framedHalfSpan;
+      const curMax = this.framedCenterMidi + this.framedHalfSpan;
+      const noteHalf = Math.max(0, bounds.halfSpan - 2.5);
+      const incomingMin = bounds.centerMidi - noteHalf;
+      const incomingMax = bounds.centerMidi + noteHalf;
+      if (
+        incomingMin < curMin + 2.2 ||
+        incomingMax > curMax - 2.2 ||
+        Math.abs(bounds.centerMidi - this.framedCenterMidi) > 3.5 ||
+        bounds.halfSpan > this.framedHalfSpan + 0.5
+      ) {
+        this.framedCenterMidi = bounds.centerMidi;
+        this.framedHalfSpan = bounds.halfSpan;
+      }
+    }
+
     if (!this.framingInitialized || jumped || state.reducedMotion) {
-      this.centerMidi = bounds.centerMidi;
-      this.halfSpan = bounds.halfSpan;
+      this.centerMidi = this.framedCenterMidi;
+      this.halfSpan = this.framedHalfSpan;
       this.centerVel = 0;
       this.halfSpanVel = 0;
       this.framingInitialized = true;
     } else {
       const k = SPRING_OMEGA * SPRING_OMEGA;
       const c = 2 * SPRING_OMEGA;
-      this.centerVel += ((bounds.centerMidi - this.centerMidi) * k - this.centerVel * c) * dt;
+      this.centerVel += ((this.framedCenterMidi - this.centerMidi) * k - this.centerVel * c) * dt;
       this.centerMidi += this.centerVel * dt;
-      this.halfSpanVel += ((bounds.halfSpan - this.halfSpan) * k - this.halfSpanVel * c) * dt;
+      this.halfSpanVel += ((this.framedHalfSpan - this.halfSpan) * k - this.halfSpanVel * c) * dt;
       this.halfSpan += this.halfSpanVel * dt;
     }
 
     const minMidi = this.centerMidi - this.halfSpan;
     const maxMidi = this.centerMidi + this.halfSpan;
     const midiSpan = Math.max(1, maxMidi - minMidi);
-    const yForMidi = (midi: number): number =>
-      plotTop + ((maxMidi - midi) / midiSpan) * plotH;
-
-    const accentRgb = this.cachedAccentRgb;
-    const accentSolid = accentRgb ? rgbaStr(accentRgb, 0.94, COLOR_EMERALD) : COLOR_EMERALD;
+    const invMidiSpanPlotH = plotH / midiSpan;
 
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+    ctx.setLineDash([]);
     ctx.clearRect(0, 0, w, h);
 
-    // 1. Key-aware scale lanes (subtle in Tiers 1–3, prominent clean guides in Tier 4)
-    const guide = state.guide;
+    // 1. Key-aware scale lanes (batched paths for minimal draw calls)
     const isTier4 = !guide || guide.payload.tier === 4 || guide.notes.length === 0;
-    const scalePcs = shiftedScalePitchClasses(
-      guide?.payload.scale_pitch_classes,
-      state.transposeSemitones,
-    );
-    const tonicPc = scalePcs.length > 0 ? scalePcs[0] : -1;
-    const scaleSet = scalePcs.length > 0 ? new Set(scalePcs) : null;
+    const scaleMask = this.scaleBitmask;
+    const tonicPc = this.tonicPc;
 
-    if (scaleSet) {
+    if (scaleMask !== 0) {
       const firstNote = Math.floor(minMidi);
       const lastNote = Math.ceil(maxMidi);
-      for (let m = firstNote; m <= lastNote; m++) {
-        const pc = ((m % 12) + 12) % 12;
-        if (!scaleSet.has(pc)) continue;
-        const y = yForMidi(m);
-        if (y < plotTop - 4 || y > plotTop + plotH + 4) continue;
-        const isTonic = pc === tonicPc;
-        if (isTier4 || state.mode === 'practice') {
-          ctx.fillStyle = isTonic
-            ? rgbaStr(accentRgb, isTier4 ? 0.14 : 0.08, 'rgba(255,255,255,0.08)')
-            : `rgba(255,255,255,${isTier4 ? 0.045 : 0.022})`;
-          const bandH = Math.max(2, plotH / midiSpan);
-          ctx.fillRect(0, y - bandH * 0.42, w, bandH * 0.84);
-        } else {
-          ctx.strokeStyle = isTonic
-            ? rgbaStr(accentRgb, 0.22, 'rgba(255,255,255,0.16)')
-            : 'rgba(255,255,255,0.06)';
-          ctx.lineWidth = isTonic ? 1 : 0.75;
-          ctx.beginPath();
+      if (isTier4 || state.mode === 'practice') {
+        const bandH = Math.max(2, invMidiSpanPlotH);
+        const drawH = bandH * 0.84;
+        const halfDrawH = bandH * 0.42;
+        ctx.fillStyle = `rgba(255,255,255,${isTier4 ? 0.045 : 0.022})`;
+        for (let m = firstNote; m <= lastNote; m++) {
+          const pc = ((m % 12) + 12) % 12;
+          if ((scaleMask & (1 << pc)) === 0 || pc === tonicPc) continue;
+          const y = plotTop + (maxMidi - m) * invMidiSpanPlotH;
+          if (y < plotTop - 4 || y > plotTop + plotH + 4) continue;
+          ctx.fillRect(0, y - halfDrawH, w, drawH);
+        }
+        if (tonicPc >= 0) {
+          ctx.fillStyle = isTier4 ? this.accentTonicBandTier4 : this.accentTonicBandPractice;
+          for (let m = firstNote; m <= lastNote; m++) {
+            const pc = ((m % 12) + 12) % 12;
+            if (pc !== tonicPc) continue;
+            const y = plotTop + (maxMidi - m) * invMidiSpanPlotH;
+            if (y < plotTop - 4 || y > plotTop + plotH + 4) continue;
+            ctx.fillRect(0, y - halfDrawH, w, drawH);
+          }
+        }
+      } else {
+        let tonicY = -1;
+        ctx.strokeStyle = 'rgba(255,255,255,0.06)';
+        ctx.lineWidth = 0.75;
+        ctx.beginPath();
+        for (let m = firstNote; m <= lastNote; m++) {
+          const pc = ((m % 12) + 12) % 12;
+          if ((scaleMask & (1 << pc)) === 0) continue;
+          const y = plotTop + (maxMidi - m) * invMidiSpanPlotH;
+          if (y < plotTop - 4 || y > plotTop + plotH + 4) continue;
+          if (pc === tonicPc) {
+            tonicY = y;
+            continue;
+          }
           ctx.moveTo(0, y);
           ctx.lineTo(w, y);
-          ctx.stroke();
         }
+        ctx.stroke();
+
+        ctx.strokeStyle = this.accentTonicLine;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        for (let m = firstNote; m <= lastNote; m++) {
+          const pc = ((m % 12) + 12) % 12;
+          if (pc !== tonicPc) continue;
+          const y = plotTop + (maxMidi - m) * invMidiSpanPlotH;
+          if (y < plotTop - 4 || y > plotTop + plotH + 4) continue;
+          ctx.moveTo(0, y);
+          ctx.lineTo(w, y);
+        }
+        if (tonicY >= 0 || tonicPc >= 0) ctx.stroke();
       }
 
       // Faint left-edge pitch note labels in Practice mode or Tier 4
       if (state.mode === 'practice' || isTier4) {
-        ctx.font = `600 ${Math.max(9, Math.round(this.rootFontPx * 0.6))}px Inter, sans-serif`;
+        ctx.font = this.scaleLabelFont;
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
         const step = midiSpan > 16 ? 4 : 3;
         const labelStart = Math.ceil(minMidi / step) * step;
         for (let m = labelStart; m <= Math.floor(maxMidi); m += step) {
-          const y = yForMidi(m);
+          const y = plotTop + (maxMidi - m) * invMidiSpanPlotH;
           if (y < plotTop + 6 || y > plotTop + plotH - 6) continue;
           const pc = ((m % 12) + 12) % 12;
           const name = NOTE_NAMES[pc];
           const oct = Math.floor(m / 12) - 1;
-          ctx.fillStyle =
-            pc === tonicPc ? 'rgba(255,255,255,0.68)' : 'rgba(255,255,255,0.34)';
+          ctx.fillStyle = pc === tonicPc ? 'rgba(255,255,255,0.68)' : 'rgba(255,255,255,0.34)';
           ctx.fillText(`${name}${oct}`, 6, y);
         }
       }
     } else {
-      // Neutral minimal center reference lines when song key is unknown
       ctx.strokeStyle = 'rgba(255,255,255,0.07)';
       ctx.lineWidth = 0.75;
-      for (const frac of [0.25, 0.5, 0.75]) {
-        const y = plotTop + plotH * frac;
-        ctx.beginPath();
+      ctx.beginPath();
+      for (let f = 1; f <= 3; f++) {
+        const y = plotTop + plotH * (f * 0.25);
         ctx.moveTo(0, y);
         ctx.lineTo(w, y);
-        ctx.stroke();
       }
+      ctx.stroke();
     }
 
     // 2. Practice A–B loop shading on canvas
@@ -321,27 +527,25 @@ export class PitchRibbonRenderer {
       state.loopEndMs !== null &&
       state.loopEndMs > state.loopStartMs
     ) {
-      const lx0 = xForSongMs(state.loopStartMs);
-      const lx1 = xForSongMs(state.loopEndMs);
+      const lx0 = playheadX + (state.loopStartMs - nowSongMs) * invSongMsScale;
+      const lx1 = playheadX + (state.loopEndMs - nowSongMs) * invSongMsScale;
       if (lx1 >= 0 && lx0 <= w) {
         const cx0 = Math.max(0, lx0);
         const cx1 = Math.min(w, lx1);
-        ctx.fillStyle = rgbaStr(accentRgb, 0.08, 'rgba(113, 207, 169, 0.08)');
+        ctx.fillStyle = this.accentLoopFill;
         ctx.fillRect(cx0, plotTop, Math.max(0, cx1 - cx0), plotH);
-        ctx.strokeStyle = rgbaStr(accentRgb, 0.55, 'rgba(113, 207, 169, 0.55)');
+        ctx.strokeStyle = this.accentLoopStroke;
         ctx.lineWidth = 1.5;
+        ctx.beginPath();
         if (lx0 >= 0 && lx0 <= w) {
-          ctx.beginPath();
           ctx.moveTo(lx0, plotTop);
           ctx.lineTo(lx0, plotTop + plotH);
-          ctx.stroke();
         }
         if (lx1 >= 0 && lx1 <= w) {
-          ctx.beginPath();
           ctx.moveTo(lx1, plotTop);
           ctx.lineTo(lx1, plotTop + plotH);
-          ctx.stroke();
         }
+        ctx.stroke();
       }
     }
 
@@ -353,7 +557,7 @@ export class PitchRibbonRenderer {
       nowPerfMs - latestSample.capturedPerfMs <= 260;
     const liveMidi = isFreshLive ? latestSample!.midi! : null;
 
-    // 3. Target note capsules (Tiers 1–3) + progressive hit fill
+    // 3. Target note capsules (Tiers 1–3) + progressive hit fill (zero ctx.clip())
     const activeTarget = guide
       ? findTargetNoteAtMs(guide.notes, nowSongMs, state.transposeSemitones)
       : null;
@@ -374,11 +578,10 @@ export class PitchRibbonRenderer {
           ? EXPRESSIVE_LOCK_CENTS
           : LOCK_TOLERANCE_CENTS;
       liveLocked = Math.abs(liveCents) <= tol;
-    } else if (liveMidi !== null && isTier4 && scaleSet) {
+    } else if (liveMidi !== null && isTier4 && scaleMask !== 0) {
       const pc = ((Math.round(liveMidi) % 12) + 12) % 12;
-      liveLocked = scaleSet.has(pc);
-      const nearestMidi = Math.round(liveMidi);
-      liveCents = computePitchDeltaCents(liveMidi, nearestMidi);
+      liveLocked = (scaleMask & (1 << pc)) !== 0;
+      liveCents = computePitchDeltaCents(liveMidi, Math.round(liveMidi));
     }
 
     if (activeTarget && !activeTarget.note.spoken && liveLocked) {
@@ -390,42 +593,60 @@ export class PitchRibbonRenderer {
       }
     }
 
-    const capsuleH = Math.max(8, Math.min(state.mode === 'practice' ? 18 : 13, (plotH / midiSpan) * 1.15));
-    const visibleCapsules: { x: number; w: number; y: number; startMs: number; endMs: number }[] = [];
+    const capsuleH = Math.max(
+      11,
+      Math.min(state.expanded ? 28 : state.mode === 'practice' ? 24 : 20, invMidiSpanPlotH * 1.32),
+    );
+    const halfCapH = capsuleH * 0.5;
+    let capCount = 0;
 
     if (guide?.notes?.length) {
       const notes = guide.notes;
-      let lo = 0;
-      let hi = notes.length;
-      while (lo < hi) {
-        const mid = (lo + hi) >>> 1;
-        if (notes[mid].end_ms < winStartMs) lo = mid + 1;
-        else hi = mid;
+      const range = findVisibleNoteRange(notes, winStartMs, winEndMs, this.noteCursor);
+      this.noteCursor = range.start;
+      const visCount = range.end - range.start;
+      if (visCount > this.capStartMs.length) {
+        this.growCapBuffers(visCount);
       }
 
-      for (let i = lo; i < notes.length; i++) {
-        const n = notes[i];
-        if (n.start_ms > winEndMs) break;
+      let dashActive = false;
+      const practiceMode = state.mode === 'practice';
+      if (practiceMode) {
+        ctx.font = this.capsuleNoteFont;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+      }
 
-        const x0 = xForSongMs(n.start_ms);
-        const x1 = xForSongMs(n.end_ms);
+      for (let i = range.start; i < range.end; i++) {
+        const n = notes[i];
+        const x0 = playheadX + (n.start_ms - nowSongMs) * invSongMsScale;
+        const x1 = playheadX + (n.end_ms - nowSongMs) * invSongMsScale;
         const nw = Math.max(5, x1 - x0);
         const cy = n.spoken
           ? plotTop + plotH * 0.5
           : Math.max(
-              plotTop + capsuleH * 0.5,
-              Math.min(plotTop + plotH - capsuleH * 0.5, yForMidi(n.midi_exact + state.transposeSemitones)),
+              plotTop + halfCapH,
+              Math.min(
+                plotTop + plotH - halfCapH,
+                plotTop + (maxMidi - (n.midi_exact + state.transposeSemitones)) * invMidiSpanPlotH,
+              ),
             );
-        const ry = cy - (n.spoken ? 3 : capsuleH * 0.5);
+        const ry = cy - (n.spoken ? 3 : halfCapH);
         const rh = n.spoken ? 6 : capsuleH;
 
-        visibleCapsules.push({ x: x0, w: nw, y: ry + rh, startMs: n.start_ms, endMs: n.end_ms });
+        this.capStartMs[capCount] = n.start_ms;
+        this.capEndMs[capCount] = n.end_ms;
+        this.capBottomY[capCount] = ry + rh;
+        capCount++;
 
         const isActive = nowSongMs >= n.start_ms && nowSongMs <= n.end_ms;
         const isPast = nowSongMs > n.end_ms;
 
         if (n.spoken) {
-          // Subtle neutral rhythm marker for unscored spoken passages
+          if (dashActive) {
+            ctx.setLineDash([]);
+            dashActive = false;
+          }
           ctx.fillStyle = isPast
             ? 'rgba(255,255,255,0.08)'
             : isActive
@@ -438,8 +659,8 @@ export class PitchRibbonRenderer {
 
         const isHarmony = Boolean(n.harmony);
         const baseAlpha = isHarmony ? (isPast ? 0.05 : 0.08) : isPast ? 0.1 : isActive ? 0.24 : 0.15;
-        ctx.save();
-        drawRoundedRect(ctx, x0, ry, nw, rh, rh / 2);
+        const r = rh * 0.5;
+        drawRoundedRect(ctx, x0, ry, nw, rh, r);
 
         if (state.reducedGlass) {
           ctx.fillStyle = isHarmony
@@ -452,47 +673,44 @@ export class PitchRibbonRenderer {
         }
         ctx.fill();
 
-        // Progressive left-to-right hit fill inside the capsule
-        const fillRatio = this.noteHitFill.get(i) ?? 0;
-        if (fillRatio > 0.01) {
-          ctx.save();
-          ctx.clip();
-          const fillW = Math.max(4, nw * fillRatio);
-          ctx.fillStyle = accentRgb
-            ? rgbaStr(accentRgb, isActive ? 0.85 : 0.65, COLOR_EMERALD)
-            : isActive
-              ? 'rgba(74, 222, 128, 0.82)'
-              : 'rgba(74, 222, 128, 0.58)';
-          ctx.fillRect(x0, ry, fillW, rh);
-          ctx.restore();
-        }
-
-        // Top glass sheen highlight
-        if (!isHarmony && rh >= 8) {
-          ctx.fillStyle = 'rgba(255,255,255,0.22)';
-          ctx.fillRect(x0 + rh * 0.4, ry + 1, Math.max(0, nw - rh * 0.8), 1);
-        }
-
-        // Capsule outline (dashed for low-confidence Tier 3 harmony segments)
+        // Capsule outline
         if (isHarmony) {
-          ctx.setLineDash([4, 3]);
+          if (!dashActive) {
+            ctx.setLineDash([4, 3]);
+            dashActive = true;
+          }
           ctx.strokeStyle = 'rgba(255,255,255,0.26)';
           ctx.lineWidth = 1;
         } else {
+          if (dashActive) {
+            ctx.setLineDash([]);
+            dashActive = false;
+          }
           ctx.strokeStyle = isActive
-            ? rgbaStr(accentRgb, 0.72, 'rgba(255,255,255,0.52)')
+            ? this.accentCapsuleStrokeActive
             : `rgba(255,255,255,${isPast ? 0.14 : 0.28})`;
           ctx.lineWidth = isActive ? 1.25 : 0.9;
         }
         ctx.stroke();
-        ctx.restore();
+
+        // Progressive left-to-right hit fill drawn directly as a rounded rect (no ctx.clip stencil!)
+        const fillRatio = this.noteHitFill.get(i) ?? 0;
+        if (fillRatio > 0.01) {
+          const fillW = Math.min(nw, Math.max(4, nw * fillRatio));
+          ctx.fillStyle = isActive ? this.accentHitActive : this.accentHitPast;
+          drawRoundedRect(ctx, x0, ry, fillW, rh, Math.min(r, fillW * 0.5));
+          ctx.fill();
+        }
+
+        // Top glass sheen highlight
+        if (!isHarmony && rh >= 8 && nw > rh * 0.8 + 1) {
+          ctx.fillStyle = 'rgba(255,255,255,0.22)';
+          ctx.fillRect(x0 + rh * 0.4, ry + 1, nw - rh * 0.8, 1);
+        }
 
         // Musical note label inside/beside capsules in Practice Studio mode
-        if (state.mode === 'practice' && nw >= 18) {
+        if (practiceMode && nw >= 18) {
           const label = midiToNoteLabel(n.midi_exact + state.transposeSemitones);
-          ctx.font = `650 ${Math.max(9, Math.round(this.rootFontPx * 0.58))}px Inter, sans-serif`;
-          ctx.textAlign = 'left';
-          ctx.textBaseline = 'middle';
           const textX = nw >= 34 ? x0 + 6 : x0 + nw + 4;
           const textY = nw >= 34 ? cy : cy - 1;
           ctx.fillStyle =
@@ -504,14 +722,17 @@ export class PitchRibbonRenderer {
           ctx.fillText(label, textX, textY);
         }
       }
+      if (dashActive) {
+        ctx.setLineDash([]);
+      }
     }
+    this.capCount = capCount;
 
-    // 4. Optional faint continuous reference contour line (Tiers 1–3)
+    // 4. Optional faint continuous reference contour line (Practice mode)
     if (guide?.contour && guide.contour.frames > 0 && state.mode === 'practice') {
       const c = guide.contour;
       const startIdx = Math.max(0, Math.floor((winStartMs - c.startMs) / c.hopMs));
       const endIdx = Math.min(c.frames - 1, Math.ceil((winEndMs - c.startMs) / c.hopMs));
-      ctx.save();
       ctx.strokeStyle = 'rgba(255,255,255,0.22)';
       ctx.lineWidth = 1.2;
       ctx.lineJoin = 'round';
@@ -525,8 +746,8 @@ export class PitchRibbonRenderer {
           open = false;
           continue;
         }
-        const x = xForSongMs(c.startMs + i * c.hopMs);
-        const y = yForMidi(m + state.transposeSemitones);
+        const x = playheadX + (c.startMs + i * c.hopMs - nowSongMs) * invSongMsScale;
+        const y = plotTop + (maxMidi - (m + state.transposeSemitones)) * invMidiSpanPlotH;
         if (!open) {
           ctx.moveTo(x, y);
           open = true;
@@ -535,46 +756,47 @@ export class PitchRibbonRenderer {
         }
       }
       ctx.stroke();
-      ctx.restore();
     }
 
-    // 5. Data-tier aware timed words rendered strictly from real word/syllable timings
+    // 5. Data-tier aware timed words with cached measureText widths & O(W+C) alignment
     if (hasTimedWords) {
       const words = state.timedWords;
-      let lo = 0;
-      let hi = words.length;
-      while (lo < hi) {
-        const mid = (lo + hi) >>> 1;
-        if (words[mid].endMs < winStartMs) lo = mid + 1;
-        else hi = mid;
-      }
+      const wRange = findVisibleWordRange(words, winStartMs, winEndMs, this.wordCursor);
+      this.wordCursor = wRange.start;
 
-      ctx.font = `600 ${wordFontPx}px Inter, sans-serif`;
+      ctx.font = this.wordFont;
       ctx.textAlign = 'left';
       ctx.textBaseline = 'bottom';
       let lastRightEdge = -Infinity;
       const baselineY = h - 4;
+      const minWordY = plotTop + plotH + wordFontPx - 2;
+      let capIdx = 0;
 
-      for (let i = lo; i < words.length; i++) {
+      for (let i = wRange.start; i < wRange.end; i++) {
         const wd = words[i];
-        if (wd.startMs > winEndMs) break;
-        const x = xForSongMs(wd.startMs);
+        const x = playheadX + (wd.startMs - nowSongMs) * invSongMsScale;
         if (x < -40 || x > w + 20) continue;
         const drawX = Math.max(x, lastRightEdge + 6);
         if (drawX > w - 8) break;
 
         const isActiveWord = nowSongMs >= wd.startMs && nowSongMs <= wd.endMs;
         const isPastWord = nowSongMs > wd.endMs;
-        const tw = ctx.measureText(wd.text).width;
-
-        // Place directly beneath corresponding note capsule bottom when close, else word lane floor.
-        let wordY = baselineY;
-        for (let cIdx = 0; cIdx < visibleCapsules.length; cIdx++) {
-          const cap = visibleCapsules[cIdx];
-          if (cap.endMs >= wd.startMs && cap.startMs <= wd.endMs) {
-            wordY = Math.min(baselineY, Math.max(plotTop + plotH + wordFontPx - 2, cap.y + wordFontPx + 3));
-            break;
+        let tw = this.wordWidthCache.get(wd.text);
+        if (tw === undefined) {
+          if (this.wordWidthCache.size >= MAX_WORD_WIDTH_CACHE) {
+            this.wordWidthCache.clear();
           }
+          tw = ctx.measureText(wd.text).width;
+          this.wordWidthCache.set(wd.text, tw);
+        }
+
+        // Single advancing capsule scan (O(W+C) instead of O(W*C))
+        while (capIdx < this.capCount && this.capEndMs[capIdx] < wd.startMs) {
+          capIdx++;
+        }
+        let wordY = baselineY;
+        if (capIdx < this.capCount && this.capStartMs[capIdx] <= wd.endMs) {
+          wordY = Math.min(baselineY, Math.max(minWordY, this.capBottomY[capIdx] + wordFontPx + 3));
         }
 
         ctx.fillStyle = isActiveWord
@@ -587,95 +809,148 @@ export class PitchRibbonRenderer {
       }
     }
 
-    // 6. Soft vertical playhead hairline at 28%
-    const phGrad = ctx.createLinearGradient(0, plotTop, 0, plotTop + plotH);
-    phGrad.addColorStop(0, 'rgba(255, 255, 255, 0.08)');
-    phGrad.addColorStop(0.5, 'rgba(255, 255, 255, 0.56)');
-    phGrad.addColorStop(1, 'rgba(255, 255, 255, 0.14)');
-    ctx.strokeStyle = phGrad;
+    // 6. Soft vertical playhead hairline at 28% (cached gradient)
+    if (!this.playheadGrad || this.playheadGradTop !== plotTop || this.playheadGradH !== plotH) {
+      this.playheadGradTop = plotTop;
+      this.playheadGradH = plotH;
+      const g = ctx.createLinearGradient(0, plotTop, 0, plotTop + plotH);
+      g.addColorStop(0, 'rgba(255, 255, 255, 0.08)');
+      g.addColorStop(0.5, 'rgba(255, 255, 255, 0.56)');
+      g.addColorStop(1, 'rgba(255, 255, 255, 0.14)');
+      this.playheadGrad = g;
+    }
+    ctx.strokeStyle = this.playheadGrad;
     ctx.lineWidth = 1.5;
     ctx.beginPath();
     ctx.moveTo(playheadX, plotTop);
     ctx.lineTo(playheadX, plotTop + plotH);
     ctx.stroke();
 
-    // 7. Tapering cubic Bezier live pitch trail (latency-compensated)
+    // 7. Batched tapering cubic Bezier live pitch trail (zero object allocs, zero shadowBlur)
     if (samples.length > 0) {
-      const trailPoints: { x: number; y: number; midi: number; songMs: number; color: string }[] = [];
-      for (let i = 0; i < samples.length; i++) {
+      const sampleCount = samples.length;
+      if (sampleCount > this.trailX.length) {
+        this.growTrailBuffers(sampleCount);
+      }
+      const maxAgeSec = lookBehindRealSec + 0.15;
+      const notes = guide?.notes ?? null;
+      const noteLen = notes ? notes.length : 0;
+      let tc = this.trailNoteCursor;
+      if (tc >= noteLen) tc = 0;
+
+      let count = 0;
+      let needBreak = true;
+
+      for (let i = 0; i < sampleCount; i++) {
         const s = samples[i];
         if (s.midi === null) {
-          if (trailPoints.length >= 2) this.strokeBezierTrail(ctx, trailPoints);
-          trailPoints.length = 0;
+          needBreak = true;
           continue;
         }
         const ageRealSec = (nowPerfMs - s.capturedPerfMs) / 1000;
-        if (ageRealSec > LOOK_AHEAD_REAL_SEC * (PLAYHEAD_RATIO / (1 - PLAYHEAD_RATIO)) + 0.15) continue;
-        if (ageRealSec < -0.25) continue;
-
-        const x = playheadX - ageRealSec * pxPerRealSec;
-        const y = Math.max(plotTop + 2, Math.min(plotTop + plotH - 2, yForMidi(s.midi)));
-
-        const prev = trailPoints.length > 0 ? trailPoints[trailPoints.length - 1] : null;
-        if (prev && (Math.abs(s.midi - prev.midi) > 7 || s.songTimeMs - prev.songMs > 180)) {
-          if (trailPoints.length >= 2) this.strokeBezierTrail(ctx, trailPoints);
-          trailPoints.length = 0;
+        if (ageRealSec > maxAgeSec || ageRealSec < -0.25) {
+          needBreak = true;
+          continue;
         }
 
-        let color = COLOR_MUTED_TRAIL;
-        const targetAtSample = guide
-          ? findTargetNoteAtMs(guide.notes, s.songTimeMs, state.transposeSemitones)
-          : null;
+        const x = playheadX - ageRealSec * pxPerRealSec;
+        const y = Math.max(
+          plotTop + 2,
+          Math.min(plotTop + plotH - 2, plotTop + (maxMidi - s.midi) * invMidiSpanPlotH),
+        );
+
+        if (
+          !needBreak &&
+          count > 0 &&
+          (Math.abs(s.midi - this.trailMidi[count - 1]) > 7 ||
+            s.songTimeMs - this.trailSongMs[count - 1] > 180)
+        ) {
+          needBreak = true;
+        }
+
+        // Advancing cursor lookup for sample's target note (O(1) amortized)
+        let targetNoteIdx = -1;
+        if (notes && noteLen > 0) {
+          if (tc > 0 && notes[tc - 1].end_ms >= s.songTimeMs) {
+            // Rare backward jump in sample timestamps — binary search once
+            const hit = findTargetNoteAtMs(notes, s.songTimeMs, state.transposeSemitones);
+            if (hit) {
+              targetNoteIdx = hit.index;
+              tc = hit.index;
+            }
+          } else {
+            while (tc < noteLen && notes[tc].end_ms < s.songTimeMs) {
+              tc++;
+            }
+            if (tc < noteLen && notes[tc].start_ms <= s.songTimeMs) {
+              targetNoteIdx = tc;
+            }
+          }
+        }
+        const targetNote = targetNoteIdx >= 0 && notes ? notes[targetNoteIdx] : null;
         const contourAtSample = guide
           ? findContourMidiAtMs(guide.contour, s.songTimeMs, state.transposeSemitones)
           : null;
         const refMidi =
-          targetAtSample && !targetAtSample.note.spoken
-            ? contourAtSample?.midi ?? targetAtSample.targetMidi
+          targetNote && !targetNote.spoken
+            ? contourAtSample?.midi ?? targetNote.midi_exact + state.transposeSemitones
             : contourAtSample?.midi ?? null;
 
+        let colorIdx = COL_MUTED;
         if (refMidi !== null) {
           const absCents = Math.abs(computePitchDeltaCents(s.midi, refMidi));
           const lockTol =
-            targetAtSample?.note.vibrato || targetAtSample?.note.glide
-              ? EXPRESSIVE_LOCK_CENTS
-              : LOCK_TOLERANCE_CENTS;
-          if (absCents <= lockTol) color = accentSolid;
-          else if (absCents <= WARN_TOLERANCE_CENTS) color = COLOR_AMBER;
-          else color = COLOR_MUTED_TRAIL;
-        } else if (isTier4 && scaleSet) {
+            targetNote?.vibrato || targetNote?.glide ? EXPRESSIVE_LOCK_CENTS : LOCK_TOLERANCE_CENTS;
+          if (absCents <= lockTol) colorIdx = COL_ACCENT;
+          else if (absCents <= WARN_TOLERANCE_CENTS) colorIdx = COL_AMBER;
+          else colorIdx = COL_MUTED;
+        } else if (isTier4 && scaleMask !== 0) {
           const pc = ((Math.round(s.midi) % 12) + 12) % 12;
-          color = scaleSet.has(pc) ? accentSolid : COLOR_AMBER;
+          colorIdx = (scaleMask & (1 << pc)) !== 0 ? COL_ACCENT : COL_AMBER;
         } else {
-          color = rgbaStr(accentRgb, 0.72, 'rgba(255,255,255,0.68)');
+          colorIdx = COL_ACCENT_DIM;
         }
 
-        trailPoints.push({ x, y, midi: s.midi, songMs: s.songTimeMs, color });
+        this.trailX[count] = x;
+        this.trailY[count] = y;
+        this.trailMidi[count] = s.midi;
+        this.trailSongMs[count] = s.songTimeMs;
+        this.trailColorIdx[count] = colorIdx;
+        this.trailBreak[count] = needBreak ? 1 : 0;
+        needBreak = false;
+        count++;
       }
-      if (trailPoints.length >= 2) {
-        this.strokeBezierTrail(ctx, trailPoints);
+      this.trailNoteCursor = tc;
+      this.trailCount = count;
+
+      if (count >= 2) {
+        this.strokeBatchedBezierTrail(ctx);
       }
 
-      // Luminous live pitch cursor orb at playhead
+      // Luminous live pitch cursor orb at playhead (3 concentric circles — zero gradient allocs, zero shadowBlur)
       if (liveMidi !== null) {
-        const orbY = Math.max(plotTop + 4, Math.min(plotTop + plotH - 4, yForMidi(liveMidi)));
+        const orbY = Math.max(
+          plotTop + 4,
+          Math.min(plotTop + plotH - 4, plotTop + (maxMidi - liveMidi) * invMidiSpanPlotH),
+        );
         const orbColor =
           liveCents === null
-            ? accentSolid
+            ? this.accentSolid
             : liveLocked
-              ? accentSolid
+              ? this.accentSolid
               : Math.abs(liveCents) <= WARN_TOLERANCE_CENTS
                 ? COLOR_AMBER
                 : 'rgba(255,255,255,0.78)';
 
-        ctx.save();
-        const halo = ctx.createRadialGradient(playheadX, orbY, 1, playheadX, orbY, 11);
-        halo.addColorStop(0, orbColor);
-        halo.addColorStop(1, 'rgba(0,0,0,0)');
-        ctx.fillStyle = halo;
-        ctx.globalAlpha = 0.65;
+        ctx.fillStyle = orbColor;
+        ctx.globalAlpha = 0.22;
         ctx.beginPath();
-        ctx.arc(playheadX, orbY, 11, 0, Math.PI * 2);
+        ctx.arc(playheadX, orbY, 11.5, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.globalAlpha = 0.45;
+        ctx.beginPath();
+        ctx.arc(playheadX, orbY, 6.8, 0, Math.PI * 2);
         ctx.fill();
 
         ctx.globalAlpha = 1;
@@ -683,53 +958,186 @@ export class PitchRibbonRenderer {
         ctx.beginPath();
         ctx.arc(playheadX, orbY, 3.6, 0, Math.PI * 2);
         ctx.fill();
-        ctx.restore();
       }
     }
 
-    // Throttled zero-CD live telemetry push for Practice Studio note/cents HUD
-    if (onPracticeTelemetry && state.mode === 'practice' && nowPerfMs - this.lastTelemetryPerfMs >= 65) {
+    // 8. Hardware-accelerated edge fades painted directly onto canvas (replaces CSS mask-image)
+    if (this.leftEdgeFadeGrad && this.rightEdgeFadeGrad) {
+      const leftW = Math.ceil(w * 0.07) + 1;
+      const rightStart = Math.floor(w * 0.92) - 1;
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = 'destination-out';
+      ctx.fillStyle = this.leftEdgeFadeGrad;
+      ctx.fillRect(0, 0, leftW, h);
+      ctx.fillStyle = this.rightEdgeFadeGrad;
+      ctx.fillRect(rightStart, 0, w - rightStart, h);
+      ctx.globalCompositeOperation = 'source-over';
+    }
+
+    // 9. Throttled zero-CD live telemetry push for Practice Studio note/cents HUD
+    if (
+      onPracticeTelemetry &&
+      state.mode === 'practice' &&
+      nowPerfMs - this.lastTelemetryPerfMs >= TELEMETRY_INTERVAL_MS
+    ) {
       this.lastTelemetryPerfMs = nowPerfMs;
-      onPracticeTelemetry({
-        noteLabel: liveMidi !== null ? midiToNoteLabel(liveMidi) : null,
-        targetNoteLabel:
-          activeRefMidi !== null ? midiToNoteLabel(activeRefMidi) : null,
-        cents: liveCents !== null ? Math.round(liveCents) : null,
-        locked: liveLocked,
-      });
+      this.telemetryOut.noteLabel = liveMidi !== null ? midiToNoteLabel(liveMidi) : null;
+      this.telemetryOut.targetNoteLabel =
+        activeRefMidi !== null ? midiToNoteLabel(activeRefMidi) : null;
+      this.telemetryOut.cents = liveCents !== null ? Math.round(liveCents) : null;
+      this.telemetryOut.locked = liveLocked;
+      onPracticeTelemetry(this.telemetryOut);
     }
   }
 
-  private strokeBezierTrail(
-    ctx: CanvasRenderingContext2D,
-    pts: readonly { x: number; y: number; color: string }[],
-  ): void {
-    const n = pts.length;
-    if (n < 2) return;
-    ctx.save();
+  private strokeBatchedBezierTrail(ctx: CanvasRenderingContext2D): void {
+    const count = this.trailCount;
+    const tx = this.trailX;
+    const ty = this.trailY;
+    const tc = this.trailColorIdx;
+    const tb = this.trailBreak;
+    const buckets = this.segBuckets;
+
+    for (let b = 0; b < buckets.length; b++) {
+      buckets[b].length = 0;
+    }
+
+    // Group contiguous segments into (taperBand, colorIdx) buckets.
+    let runStart = 0;
+    for (let i = 1; i <= count; i++) {
+      const isRunEnd = i === count || tb[i] === 1;
+      if (!isRunEnd) continue;
+      const runLen = i - runStart;
+      if (runLen >= 2) {
+        const denom = Math.max(1, runLen - 1);
+        for (let k = runStart; k < i - 1; k++) {
+          const t = (k - runStart) / denom;
+          const band = t < 0.34 ? 0 : t < 0.67 ? 1 : 2;
+          const colorIdx = tc[k + 1];
+          buckets[band * COL_COUNT + colorIdx].push(k, runStart, i - 1);
+        }
+      }
+      runStart = i;
+    }
+
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
 
-    for (let i = 0; i < n - 1; i++) {
-      const p0 = pts[Math.max(0, i - 1)];
-      const p1 = pts[i];
-      const p2 = pts[i + 1];
-      const p3 = pts[Math.min(n - 1, i + 2)];
+    // 2-pass liquid-glass glow: soft wide translucent stroke + crisp core stroke (no shadowBlur!)
+    for (let band = 0; band < BAND_COUNT; band++) {
+      for (let colorIdx = 0; colorIdx < COL_COUNT; colorIdx++) {
+        const segs = buckets[band * COL_COUNT + colorIdx];
+        if (segs.length === 0) continue;
 
-      const cp1x = p1.x + (p2.x - p0.x) / 6;
-      const cp1y = p1.y + (p2.y - p0.y) / 6;
-      const cp2x = p2.x - (p3.x - p1.x) / 6;
-      const cp2y = p2.y - (p3.y - p1.y) / 6;
+        ctx.beginPath();
+        for (let j = 0; j < segs.length; j += 3) {
+          const k = segs[j];
+          const rStart = segs[j + 1];
+          const rEnd = segs[j + 2];
+          const i0 = k > rStart ? k - 1 : k;
+          const i1 = k;
+          const i2 = k + 1;
+          const i3 = k + 2 <= rEnd ? k + 2 : k + 1;
 
-      const t = i / Math.max(1, n - 2);
-      ctx.lineWidth = 1.4 + t * 2.0;
-      ctx.globalAlpha = 0.28 + t * 0.72;
-      ctx.strokeStyle = p2.color;
-      ctx.beginPath();
-      ctx.moveTo(p1.x, p1.y);
-      ctx.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, p2.x, p2.y);
-      ctx.stroke();
+          const p1x = tx[i1];
+          const p1y = ty[i1];
+          const p2x = tx[i2];
+          const p2y = ty[i2];
+          const cp1x = p1x + (p2x - tx[i0]) / 6;
+          const cp1y = p1y + (p2y - ty[i0]) / 6;
+          const cp2x = p2x - (tx[i3] - p1x) / 6;
+          const cp2y = p2y - (ty[i3] - p1y) / 6;
+
+          ctx.moveTo(p1x, p1y);
+          ctx.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, p2x, p2y);
+        }
+
+        // Glow pass
+        ctx.strokeStyle = this.trailGlowColors[colorIdx];
+        ctx.lineWidth = BAND_GLOW_WIDTHS[band];
+        ctx.globalAlpha = BAND_GLOW_ALPHAS[band];
+        ctx.stroke();
+
+        // Core pass
+        ctx.strokeStyle = this.trailCoreColors[colorIdx];
+        ctx.lineWidth = BAND_CORE_WIDTHS[band];
+        ctx.globalAlpha = BAND_CORE_ALPHAS[band];
+        ctx.stroke();
+      }
     }
-    ctx.restore();
+    ctx.globalAlpha = 1;
+  }
+
+  private rebuildEdgeFadeGradients(): void {
+    const ctx = this.ctx;
+    if (!ctx || this.width <= 0) return;
+    const w = this.width;
+    const leftGrad = ctx.createLinearGradient(0, 0, w * 0.07, 0);
+    leftGrad.addColorStop(0, 'rgba(0, 0, 0, 1)');
+    leftGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    this.leftEdgeFadeGrad = leftGrad;
+
+    const rightGrad = ctx.createLinearGradient(w * 0.92, 0, w, 0);
+    rightGrad.addColorStop(0, 'rgba(0, 0, 0, 0)');
+    rightGrad.addColorStop(1, 'rgba(0, 0, 0, 1)');
+    this.rightEdgeFadeGrad = rightGrad;
+  }
+
+  private updateAccentCache(accentHex: string): void {
+    this.cachedAccentHex = accentHex;
+    const rgb = parseHexRgb(accentHex);
+    this.accentSolid = rgb ? rgbaStr(rgb, 0.94, COLOR_EMERALD) : COLOR_EMERALD;
+    this.accentDim = rgbaStr(rgb, 0.72, 'rgba(255,255,255,0.68)');
+    this.accentSoft = rgbaStr(rgb, 0.28, COLOR_FALLBACK_ACCENT_SOFT);
+    this.accentTonicBandTier4 = rgbaStr(rgb, 0.14, 'rgba(255,255,255,0.08)');
+    this.accentTonicBandPractice = rgbaStr(rgb, 0.08, 'rgba(255,255,255,0.08)');
+    this.accentTonicLine = rgbaStr(rgb, 0.22, 'rgba(255,255,255,0.16)');
+    this.accentLoopFill = rgbaStr(rgb, 0.08, 'rgba(113, 207, 169, 0.08)');
+    this.accentLoopStroke = rgbaStr(rgb, 0.55, 'rgba(113, 207, 169, 0.55)');
+    this.accentHitActive = rgb ? rgbaStr(rgb, 0.85, COLOR_EMERALD) : 'rgba(74, 222, 128, 0.82)';
+    this.accentHitPast = rgb ? rgbaStr(rgb, 0.65, COLOR_EMERALD) : 'rgba(74, 222, 128, 0.58)';
+    this.accentCapsuleStrokeActive = rgbaStr(rgb, 0.72, 'rgba(255,255,255,0.52)');
+    this.trailCoreColors[COL_ACCENT] = this.accentSolid;
+    this.trailCoreColors[COL_ACCENT_DIM] = this.accentDim;
+    this.trailGlowColors[COL_ACCENT] = this.accentSoft;
+    this.trailGlowColors[COL_ACCENT_DIM] = this.accentSoft;
+  }
+
+  private updateScaleCache(guide: DecodedPitchGuide | null, transposeSemitones: number): void {
+    this.lastScaleGuideRef = guide;
+    this.lastScaleTranspose = transposeSemitones;
+    const rawPcs = guide?.payload.scale_pitch_classes;
+    if (!Array.isArray(rawPcs) || rawPcs.length === 0) {
+      this.scaleBitmask = 0;
+      this.tonicPc = -1;
+      return;
+    }
+    const shift = Math.round(transposeSemitones);
+    let mask = 0;
+    let tonic = -1;
+    for (let i = 0; i < rawPcs.length; i++) {
+      const pc = (((Math.trunc(rawPcs[i]) + shift) % 12) + 12) % 12;
+      if (i === 0) tonic = pc;
+      mask |= 1 << pc;
+    }
+    this.scaleBitmask = mask;
+    this.tonicPc = tonic;
+  }
+
+  private growCapBuffers(needed: number): void {
+    const nextCap = Math.max(needed, this.capStartMs.length * 2);
+    this.capStartMs = new Float64Array(nextCap);
+    this.capEndMs = new Float64Array(nextCap);
+    this.capBottomY = new Float32Array(nextCap);
+  }
+
+  private growTrailBuffers(needed: number): void {
+    const nextCap = Math.max(needed, this.trailX.length * 2);
+    this.trailX = new Float32Array(nextCap);
+    this.trailY = new Float32Array(nextCap);
+    this.trailMidi = new Float32Array(nextCap);
+    this.trailSongMs = new Float64Array(nextCap);
+    this.trailColorIdx = new Uint8Array(nextCap);
+    this.trailBreak = new Uint8Array(nextCap);
   }
 }

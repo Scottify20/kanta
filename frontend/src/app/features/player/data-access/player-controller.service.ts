@@ -419,7 +419,7 @@ export class PlayerControllerService {
       if (switching) return;
       untracked(() => {
         void this.melodyGuide.loadForSong(manifest, mode);
-        void this.pitchGuide.loadForSong(manifest);
+        void this.pitchGuide.loadForSong(manifest, false, mode);
         if (manifest && manifest.has_midi_karaoke && !manifest.is_midi_only) {
           this.loader.prewarmLyricsUrl(manifest, mode === 'audio' ? 'midi' : 'audio');
         }
@@ -663,6 +663,7 @@ export class PlayerControllerService {
       }
 
       const guidePromise = this.melodyGuide.loadForSong(manifest, nextMode).catch(() => undefined);
+      const pitchPromise = this.pitchGuide.loadForSong(manifest, false, nextMode).catch(() => undefined);
 
       if (!this.audioPlayer.hasMedia) {
         this.loader.resetLoadedKey();
@@ -672,7 +673,7 @@ export class PlayerControllerService {
           this.preparePlayback(manifest, nextMode, request),
         ]);
         if (this.manifestRequest !== request) return;
-        await guidePromise;
+        await Promise.all([guidePromise, pitchPromise]);
         if (this.manifestRequest !== request) return;
         if (prepared && shouldResume) {
           await this.audioPlayer.play();
@@ -705,11 +706,12 @@ export class PlayerControllerService {
       await this.loadLyricsFor(manifest, nextMode, true);
       if (this.manifestRequest !== request) return;
 
-      await guidePromise;
+      await Promise.all([guidePromise, pitchPromise]);
     } catch (error) {
       if (this.manifestRequest === request) {
         this.playbackMode.set(prevMode);
         void this.melodyGuide.loadForSong(initialManifest, prevMode);
+        void this.pitchGuide.loadForSong(initialManifest, false, prevMode);
         void this.loadLyricsFor(initialManifest, prevMode, true);
         const message =
           error instanceof Error ? error.message : 'Could not switch playback source.';

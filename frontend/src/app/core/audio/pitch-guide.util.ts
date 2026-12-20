@@ -298,6 +298,88 @@ export function midiToNoteLabel(midi: number): string {
   return `${name}${octave}`;
 }
 
+/**
+ * Returns the half-open index range `[start, end)` of notes overlapping `[winStartMs, winEndMs]`.
+ * Uses an advancing cursor fast path when `hintIndex` is close, falling back to binary search on seeks.
+ */
+export function findVisibleNoteRange(
+  notes: readonly PitchGuideNote[],
+  winStartMs: number,
+  winEndMs: number,
+  hintIndex = 0,
+): { start: number; end: number } {
+  const n = notes.length;
+  if (n === 0) return { start: 0, end: 0 };
+
+  let start = 0;
+  if (
+    hintIndex >= 0 &&
+    hintIndex < n &&
+    (hintIndex === 0 || notes[hintIndex - 1].end_ms < winStartMs)
+  ) {
+    start = hintIndex;
+    while (start < n && notes[start].end_ms < winStartMs) {
+      start++;
+    }
+  } else {
+    let lo = 0;
+    let hi = n;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (notes[mid].end_ms < winStartMs) lo = mid + 1;
+      else hi = mid;
+    }
+    start = lo;
+  }
+
+  let end = start;
+  while (end < n && notes[end].start_ms <= winEndMs) {
+    end++;
+  }
+  return { start, end };
+}
+
+/**
+ * Returns the half-open index range `[start, end)` of timed words overlapping `[winStartMs, winEndMs]`.
+ * Uses an advancing cursor fast path when `hintIndex` is close, falling back to binary search on seeks.
+ */
+export function findVisibleWordRange(
+  words: readonly TimedRibbonWord[],
+  winStartMs: number,
+  winEndMs: number,
+  hintIndex = 0,
+): { start: number; end: number } {
+  const n = words.length;
+  if (n === 0) return { start: 0, end: 0 };
+
+  let start = 0;
+  if (
+    hintIndex >= 0 &&
+    hintIndex < n &&
+    (hintIndex === 0 || words[hintIndex - 1].endMs < winStartMs)
+  ) {
+    start = hintIndex;
+    while (start < n && words[start].endMs < winStartMs) {
+      start++;
+    }
+  } else {
+    let lo = 0;
+    let hi = n;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (words[mid].endMs < winStartMs) lo = mid + 1;
+      else hi = mid;
+    }
+    start = lo;
+  }
+
+  let end = start;
+  while (end < n && words[end].startMs <= winEndMs) {
+    end++;
+  }
+  return { start, end };
+}
+
 export function findTargetNoteAtMs(
   notes: readonly PitchGuideNote[],
   timeMs: number,
@@ -438,13 +520,23 @@ export function hasVocalActivityInWindow(
   }
 
   if (lyrics?.length) {
-    for (let i = 0; i < lyrics.length; i++) {
+    const n = lyrics.length;
+    const searchStart = winStart - 15000;
+    let lo = 0;
+    let hi = n;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (lyrics[mid].startTimeMs + lyricsOffsetMs < searchStart) lo = mid + 1;
+      else hi = mid;
+    }
+    for (let i = lo; i < n; i++) {
       const line = lyrics[i];
-      if (line.isInstrumental || !line.words?.trim()) continue;
       const start = line.startTimeMs + lyricsOffsetMs;
+      if (start > winEnd) break;
+      if (line.isInstrumental || !line.words?.trim()) continue;
       const dur = line.durationMs > 0 ? line.durationMs : 2500;
       const end = start + dur;
-      if (end >= winStart && start <= winEnd) {
+      if (end >= winStart) {
         return true;
       }
     }

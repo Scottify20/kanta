@@ -28,6 +28,9 @@ interface StoredPlaybackSettings {
   autoReflowMidiLyrics: boolean;
   autoFetchMissingMetadata: boolean;
   pitchGuideMode: PitchGuideMode;
+  pitchGuideScale: number;
+  pitchGuideShowWords: boolean;
+  pitchGuideFocusMode: boolean;
   scoringEnabled: boolean;
   scoringDifficulty: ScoringDifficulty;
   scoringStrictUnison: boolean;
@@ -58,6 +61,9 @@ const DEFAULTS: StoredPlaybackSettings = {
   autoReflowMidiLyrics: true,
   autoFetchMissingMetadata: true,
   pitchGuideMode: 'ribbon',
+  pitchGuideScale: 1,
+  pitchGuideShowWords: true,
+  pitchGuideFocusMode: false,
   scoringEnabled: false,
   scoringDifficulty: 'casual',
   scoringStrictUnison: false,
@@ -144,6 +150,17 @@ function readLocal(): StoredPlaybackSettings {
             const seeded = globalThis.localStorage?.getItem(PITCH_GUIDE_MODE_KEY);
             return isValidPitchGuideMode(seeded) ? seeded : DEFAULTS.pitchGuideMode;
           })(),
+      pitchGuideScale:
+        Math.round(clamp(Number(parsed.pitchGuideScale ?? DEFAULTS.pitchGuideScale), 0.8, 1.6) * 10) /
+        10,
+      pitchGuideShowWords:
+        typeof parsed.pitchGuideShowWords === 'boolean'
+          ? parsed.pitchGuideShowWords
+          : DEFAULTS.pitchGuideShowWords,
+      pitchGuideFocusMode:
+        typeof parsed.pitchGuideFocusMode === 'boolean'
+          ? parsed.pitchGuideFocusMode
+          : DEFAULTS.pitchGuideFocusMode,
       scoringEnabled:
         typeof parsed.scoringEnabled === 'boolean'
           ? parsed.scoringEnabled
@@ -185,6 +202,9 @@ export class PlaybackSettingsService {
   readonly autoReflowMidiLyrics = signal(this.initial.autoReflowMidiLyrics);
   readonly autoFetchMissingMetadata = signal(this.initial.autoFetchMissingMetadata);
   readonly pitchGuideMode = signal<PitchGuideMode>(this.initial.pitchGuideMode);
+  readonly pitchGuideScale = signal<number>(this.initial.pitchGuideScale);
+  readonly pitchGuideShowWords = signal<boolean>(this.initial.pitchGuideShowWords);
+  readonly pitchGuideFocusMode = signal<boolean>(this.initial.pitchGuideFocusMode);
   readonly scoringEnabled = signal<boolean>(this.initial.scoringEnabled);
   readonly scoringDifficulty = signal<ScoringDifficulty>(this.initial.scoringDifficulty);
   readonly scoringStrictUnison = signal<boolean>(this.initial.scoringStrictUnison);
@@ -361,6 +381,22 @@ export class PlaybackSettingsService {
     return next;
   }
 
+  setPitchGuideScale(scale: number): void {
+    const next = Math.round(clamp(scale, 0.8, 1.6) * 10) / 10;
+    this.pitchGuideScale.set(next);
+    this.persistLocal();
+  }
+
+  setPitchGuideShowWords(show: boolean): void {
+    this.pitchGuideShowWords.set(Boolean(show));
+    this.persistLocal();
+  }
+
+  setPitchGuideFocusMode(focus: boolean): void {
+    this.pitchGuideFocusMode.set(Boolean(focus));
+    this.persistLocal();
+  }
+
   setScoringEnabled(enabled: boolean): void {
     this.scoringEnabled.set(enabled);
     this.persistLocal();
@@ -407,6 +443,9 @@ export class PlaybackSettingsService {
         autoReflowMidiLyrics: this.autoReflowMidiLyrics(),
         autoFetchMissingMetadata: this.autoFetchMissingMetadata(),
         pitchGuideMode: this.pitchGuideMode(),
+        pitchGuideScale: this.pitchGuideScale(),
+        pitchGuideShowWords: this.pitchGuideShowWords(),
+        pitchGuideFocusMode: this.pitchGuideFocusMode(),
         scoringEnabled: this.scoringEnabled(),
         scoringDifficulty: this.scoringDifficulty(),
         scoringStrictUnison: this.scoringStrictUnison(),

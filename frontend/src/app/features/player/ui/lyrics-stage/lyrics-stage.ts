@@ -13,7 +13,7 @@ import {
   untracked,
   viewChild,
 } from '@angular/core';
-import { LucideMusic } from '@lucide/angular';
+import { LucideChevronUp, LucideMusic } from '@lucide/angular';
 import type { BraccatoLyricsElement } from '@braccato/core/element';
 import type { Lyric } from '@braccato/parsers';
 
@@ -35,7 +35,7 @@ import { scheduleAlbumPaletteExtraction } from './lyrics-palette.util';
 @Component({
   selector: 'app-lyrics-stage',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [LucideMusic, LyricsCountdownCue, PitchGuideRibbon, PitchGuideDot],
+  imports: [LucideChevronUp, LucideMusic, LyricsCountdownCue, PitchGuideRibbon, PitchGuideDot],
   templateUrl: './lyrics-stage.html',
   styleUrl: './lyrics-stage.scss',
   schemas: [CUSTOM_ELEMENTS_SCHEMA],
@@ -87,6 +87,9 @@ export class LyricsStage {
 
   readonly hasLyrics = computed(() => (this.lyrics()?.length ?? 0) > 0);
   readonly showRibbon = computed(() => !this.compact() && this.pitchGuide.isRibbonOpen());
+  readonly isPitchFocus = computed(
+    () => this.showRibbon() && this.pitchGuide.focusMode() && this.hasLyrics(),
+  );
   readonly showDot = computed(
     () => !this.compact() && this.pitchGuide.isDotMode() && this.hasLyrics(),
   );
@@ -100,8 +103,33 @@ export class LyricsStage {
       : 0,
   );
   readonly ribbonWordsActive = computed(
-    () => this.showRibbon() && this.timedWordsCount() > 0,
+    () => this.showRibbon() && this.pitchGuide.showRibbonWords() && this.timedWordsCount() > 0,
   );
+  readonly peekingLyricLine = computed(() => {
+    if (!this.isPitchFocus()) return '';
+    const lines = this.displayLyrics();
+    if (!lines?.length) return '';
+    const nowMs = Math.max(0, this.currentTime() * 1000);
+    let lo = 0;
+    let hi = lines.length - 1;
+    let hit = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >>> 1;
+      const start = lines[mid].startTimeMs;
+      if (start <= nowMs) {
+        hit = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    if (hit < 0) return '';
+    const line = lines[hit];
+    if (line.isInstrumental) return '';
+    const dur = line.durationMs > 0 ? line.durationMs : 4500;
+    if (nowMs > line.startTimeMs + dur + 600) return '';
+    return line.words?.trim() ?? '';
+  });
   readonly pitchAccentColor = computed(() => {
     const singer = this.party.currentSinger();
     if (singer?.accentColor) return singer.accentColor;
@@ -228,7 +256,7 @@ export class LyricsStage {
     // Invalidate Braccato CSS value caches (`--blyrics-target-scroll-pos-ratio`, glow tokens) when ribbon mode toggles.
     let lastLayoutSig = '';
     effect((onCleanup) => {
-      const sig = `${this.showRibbon() ? 1 : 0}|${this.pitchGuide.isPracticeMode() ? 1 : 0}|${this.ribbonWordsActive() ? 1 : 0}`;
+      const sig = `${this.showRibbon() ? 1 : 0}|${this.pitchGuide.isPracticeMode() ? 1 : 0}|${this.ribbonWordsActive() ? 1 : 0}|${this.isPitchFocus() ? 1 : 0}`;
       if (sig === lastLayoutSig) return;
       const isInitial = lastLayoutSig === '';
       lastLayoutSig = sig;
@@ -256,5 +284,13 @@ export class LyricsStage {
         ) ?? false;
       onCleanup(scheduleAlbumPaletteExtraction(this.coverUrl(), isDuet, this.colors));
     });
+  }
+
+  togglePitchFocus(): void {
+    this.pitchGuide.toggleFocusMode();
+  }
+
+  expandLyrics(): void {
+    this.pitchGuide.setFocusMode(false);
   }
 }

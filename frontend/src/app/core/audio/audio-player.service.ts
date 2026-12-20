@@ -1,4 +1,4 @@
-import { computed, effect, inject, Injectable, signal } from '@angular/core';
+import { computed, effect, inject, Injectable, NgZone, signal } from '@angular/core';
 import { Subject, catchError, debounceTime, EMPTY, switchMap } from 'rxjs';
 
 import {
@@ -104,6 +104,7 @@ export class AudioPlayerService {
   private readonly playbackSettings = inject(PlaybackSettingsService);
   private readonly settingsService = inject(SettingsService);
   private readonly midiPlayer = inject(MidiKaraokePlayerService);
+  private readonly ngZone = inject(NgZone, { optional: true });
 
   readonly isPlaying = signal(false);
   readonly playbackStarted = signal(false);
@@ -994,6 +995,10 @@ export class AudioPlayerService {
     return this.stems.getLiveCurrentTime(this.currentTime());
   }
 
+  getAudioContextTimeSeconds(): number | null {
+    return this.context && this.context.state === 'running' ? this.context.currentTime : null;
+  }
+
   private applyVocalPocket(immediate = false): void {
     const depth = this.vocalPocketDepth();
     const useDynamic = this.vocalPocketDynamic() && this.pocketMicActive;
@@ -1031,10 +1036,25 @@ export class AudioPlayerService {
 
   private startLoudnessProbe(): void {
     if (this.loudnessProbeTimer !== null) return;
-    this.loudnessProbeTimer = setInterval(
-      () => this.samplePlaybackLoudness(),
-      LOUDNESS_PROBE_INTERVAL_MS,
-    );
+    const start = (): void => {
+      this.loudnessProbeTimer = setInterval(
+        () => this.samplePlaybackLoudness(),
+        LOUDNESS_PROBE_INTERVAL_MS,
+      );
+    };
+    if (this.ngZone) {
+      this.ngZone.runOutsideAngular(start);
+    } else {
+      start();
+    }
+  }
+
+  private setLiveMeasuredResidualDb(value: number): void {
+    if (this.ngZone) {
+      this.ngZone.run(() => this.liveMeasuredResidualDb.set(value));
+    } else {
+      this.liveMeasuredResidualDb.set(value);
+    }
   }
 
   private stopLoudnessProbe(): void {
@@ -1054,7 +1074,7 @@ export class AudioPlayerService {
 
     const mode = this.playbackMode();
     if (mode === 'audio' && this.activeReplayGainTagDb() !== null) {
-      if (this.liveMeasuredResidualDb() !== 0) this.liveMeasuredResidualDb.set(0);
+      if (this.liveMeasuredResidualDb() !== 0) this.setLiveMeasuredResidualDb(0);
       return;
     }
 
@@ -1115,7 +1135,7 @@ export class AudioPlayerService {
         const remaining = Math.round((rawResidual + this.midiPlayer.effectiveAutoLevelDb()) * 10) / 10;
         const clampedRem = Math.max(-4, Math.min(5, remaining));
         if (Math.abs(clampedRem - this.liveMeasuredResidualDb()) >= 0.1) {
-          this.liveMeasuredResidualDb.set(clampedRem);
+          this.setLiveMeasuredResidualDb(clampedRem);
         }
         return;
       }
@@ -1124,7 +1144,7 @@ export class AudioPlayerService {
       const smoothed = this.liveMeasuredResidualDb() * 0.8 + clamped * 0.2;
       const rounded = Math.round(smoothed * 10) / 10;
       if (Math.abs(rounded - this.liveMeasuredResidualDb()) >= 0.1) {
-        this.liveMeasuredResidualDb.set(rounded);
+        this.setLiveMeasuredResidualDb(rounded);
       }
       return;
     }
@@ -1136,7 +1156,7 @@ export class AudioPlayerService {
     const smoothed = this.liveMeasuredResidualDb() * 0.8 + clamped * 0.2;
     const rounded = Math.round(smoothed * 10) / 10;
     if (Math.abs(rounded - this.liveMeasuredResidualDb()) >= 0.1) {
-      this.liveMeasuredResidualDb.set(rounded);
+      this.setLiveMeasuredResidualDb(rounded);
     }
   }
 

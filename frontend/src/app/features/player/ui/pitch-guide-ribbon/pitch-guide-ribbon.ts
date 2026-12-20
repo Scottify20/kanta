@@ -8,14 +8,22 @@ import {
   effect,
   inject,
   input,
+  output,
   untracked,
   viewChild,
 } from '@angular/core';
-import { LucideRepeat, LucideRotateCcw, LucideX } from '@lucide/angular';
+import {
+  LucideMaximize2,
+  LucideMinimize2,
+  LucideRepeat,
+  LucideRotateCcw,
+  LucideX,
+} from '@lucide/angular';
 import type { Lyric } from '@braccato/parsers';
 
 import { AudioPlayerService } from '../../../../core/audio/audio-player.service';
 import { MicPitchService } from '../../../../core/audio/mic-pitch.service';
+import type { MicPitchSample } from '../../../../core/audio/mic-pitch.util';
 import { PitchGuideService } from '../../../../core/audio/pitch-guide.service';
 import {
   extractTimedWordsFromLyrics,
@@ -23,14 +31,18 @@ import {
 } from '../../../../core/audio/pitch-guide.util';
 import { PracticeLoopService } from '../../../../core/playback/practice-loop.service';
 import { Tooltip } from '../../../../shared/directives/tooltip.directive';
+import { MonotonicPlayheadClock, RibbonRafController } from './pitch-ribbon-clock';
 import { PitchRibbonRenderer, PracticeTelemetryFrame } from './pitch-ribbon-renderer';
 
 const PRACTICE_TEMPO_STEPS: readonly number[] = [0.85, 0.9, 1];
+const LOOK_BACK_MS = 1750;
+// Track half-width is 3.6rem; needle travel is ±46% (±1.656rem) around center.
+const NEEDLE_MAX_OFFSET_REM = 1.656;
 
 @Component({
   selector: 'app-pitch-guide-ribbon',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [Tooltip, LucideRepeat, LucideRotateCcw, LucideX],
+  imports: [Tooltip, LucideMaximize2, LucideMinimize2, LucideRepeat, LucideRotateCcw, LucideX],
   templateUrl: './pitch-guide-ribbon.html',
   styleUrl: './pitch-guide-ribbon.scss',
 })
@@ -58,6 +70,12 @@ export class PitchGuideRibbon {
   readonly tempo = input(1);
   readonly effectiveSemitones = input(0);
   readonly accentColor = input('#71cfa9');
+  readonly showWords = input(true);
+  readonly ribbonScale = input(1);
+  readonly expanded = input(false);
+  readonly canExpand = input(false);
+
+  readonly toggleExpand = output<void>();
 
   readonly tempoSteps = PRACTICE_TEMPO_STEPS;
 
@@ -96,43 +114,90 @@ export class PitchGuideRibbon {
 
   private renderer: PitchRibbonRenderer | null = null;
   private resizeObserver: ResizeObserver | null = null;
-  private rafId: number | null = null;
-  private smoothSongMs = -1;
-  private smoothPerfMs = 0;
+  private reducedGlassObserver: MutationObserver | null = null;
+  private reducedMotionMql: MediaQueryList | null = null;
+  private reducedGlass = false;
+  private reducedMotion = false;
+  private lastSongKey = '';
+  private lastGuideRef: unknown = null;
+
+  private readonly playheadClock = new MonotonicPlayheadClock();
+  private readonly sampleScratch: MicPitchSample[] = [];
+  private readonly rafController = new RibbonRafController((nowMs) => {
+    if (!this.active() || !this.renderer) return false;
+    this.drawOnce(nowMs);
+    return this.playing() && this.active();
+  });
+
+  // Diffed Practice HUD caches so unchanged values skip DOM mutations.
+  private lastNoteText = '';
+  private lastCentsText = '';
+  private lastNeedleOffsetRem = NaN;
+  private lastPillLocked = false;
+  private lastPillDrift = false;
+
+  private readonly onReducedMotionChange = (event: MediaQueryListEvent): void => {
+    this.reducedMotion = event.matches;
+  };
 
   private readonly onTelemetry = (frame: PracticeTelemetryFrame): void => {
-    const noteEl = this.liveNoteElRef()?.nativeElement;
-    const centsEl = this.liveCentsElRef()?.nativeElement;
-    const needleEl = this.meterNeedleElRef()?.nativeElement;
-    const pillEl = this.meterPillElRef()?.nativeElement;
-
-    if (noteEl) {
-      noteEl.textContent = frame.noteLabel ?? '—';
-    }
-    if (centsEl) {
-      if (frame.cents === null) {
-        centsEl.textContent = '0¢';
-      } else {
-        const clamped = Math.max(-99, Math.min(99, frame.cents));
-        centsEl.textContent = `${clamped > 0 ? '+' : ''}${clamped}¢`;
+    const noteText = frame.noteLabel ?? '—';
+    if (noteText !== this.lastNoteText) {
+      const noteEl = this.liveNoteElRef()?.nativeElement;
+      if (noteEl) {
+        noteEl.textContent = noteText;
+        this.lastNoteText = noteText;
       }
     }
-    if (needleEl) {
-      const pct =
-        frame.cents === null ? 50 : Math.max(4, Math.min(96, 50 + (frame.cents / 100) * 46));
-      needleEl.style.left = `${pct.toFixed(1)}%`;
+
+    let centsText = '0¢';
+    let needleOffsetRem = 0;
+    if (frame.cents !== null) {
+      const clamped = Math.max(-99, Math.min(99, frame.cents));
+      centsText = `${clamped > 0 ? '+' : ''}${clamped}¢`;
+      needleOffsetRem = Math.max(-1, Math.min(1, frame.cents / 100)) * NEEDLE_MAX_OFFSET_REM;
     }
-    if (pillEl) {
-      pillEl.classList.toggle('is-locked', Boolean(frame.locked && frame.noteLabel));
-      pillEl.classList.toggle(
-        'is-drift',
-        Boolean(frame.noteLabel && !frame.locked && frame.cents !== null),
-      );
+
+    if (centsText !== this.lastCentsText) {
+      const centsEl = this.liveCentsElRef()?.nativeElement;
+      if (centsEl) {
+        centsEl.textContent = centsText;
+        this.lastCentsText = centsText;
+      }
+    }
+
+    const roundedOffset = Math.round(needleOffsetRem * 100) / 100;
+    if (roundedOffset !== this.lastNeedleOffsetRem) {
+      const needleEl = this.meterNeedleElRef()?.nativeElement;
+      if (needleEl) {
+        needleEl.style.transform = `translate3d(calc(-50% + ${roundedOffset.toFixed(2)}rem), -50%, 0)`;
+        this.lastNeedleOffsetRem = roundedOffset;
+      }
+    }
+
+    const isLocked = Boolean(frame.locked && frame.noteLabel);
+    const isDrift = Boolean(frame.noteLabel && !frame.locked && frame.cents !== null);
+    if (isLocked !== this.lastPillLocked || isDrift !== this.lastPillDrift) {
+      const pillEl = this.meterPillElRef()?.nativeElement;
+      if (pillEl) {
+        if (isLocked !== this.lastPillLocked) {
+          pillEl.classList.toggle('is-locked', isLocked);
+          this.lastPillLocked = isLocked;
+        }
+        if (isDrift !== this.lastPillDrift) {
+          pillEl.classList.toggle('is-drift', isDrift);
+          this.lastPillDrift = isDrift;
+        }
+      }
     }
   };
 
   constructor() {
-    this.destroyRef.onDestroy(() => this.teardown());
+    this.initEnvironmentObservers();
+    this.destroyRef.onDestroy(() => {
+      this.teardown();
+      this.destroyEnvironmentObservers();
+    });
 
     // Attach single canvas + ResizeObserver inside NgZone.runOutsideAngular.
     effect((onCleanup) => {
@@ -157,18 +222,36 @@ export class PitchGuideRibbon {
         this.resizeObserver = new ResizeObserver(syncSize);
         this.resizeObserver.observe(shell);
         syncSize();
+        if (untracked(() => this.playing())) {
+          this.startLoop();
+        }
       });
 
       onCleanup(() => this.teardown());
+    });
+
+    // Reset clock and renderer cleanly on track change.
+    effect(() => {
+      const key = this.songKey();
+      untracked(() => {
+        if (key !== this.lastSongKey) {
+          this.lastSongKey = key;
+          this.playheadClock.reset();
+          this.renderer?.reset();
+        }
+      });
     });
 
     // Drive single rAF loop strictly while active (and draw a single static frame when paused).
     effect(() => {
       const isActive = this.active();
       const isPlaying = this.playing();
-      this.pitchGuide.guide();
+      const currentGuide = this.pitchGuide.guide();
       this.mode();
       this.timedWords();
+      this.showWords();
+      this.ribbonScale();
+      this.expanded();
       this.effectiveSemitones();
       this.tempo();
       this.accentColor();
@@ -179,6 +262,10 @@ export class PitchGuideRibbon {
       this.songKey();
 
       untracked(() => {
+        if (currentGuide !== this.lastGuideRef) {
+          this.lastGuideRef = currentGuide;
+          this.playheadClock.reset();
+        }
         if (!isActive || !this.renderer) {
           this.stopLoop();
           return;
@@ -187,7 +274,7 @@ export class PitchGuideRibbon {
           this.startLoop();
         } else {
           this.stopLoop();
-          this.smoothSongMs = -1;
+          this.playheadClock.reset();
           this.ngZone.runOutsideAngular(() => this.drawOnce(performance.now()));
         }
       });
@@ -235,6 +322,37 @@ export class PitchGuideRibbon {
     return Math.abs(this.audioPlayer.tempo() - rate) < 0.01;
   }
 
+  private initEnvironmentObservers(): void {
+    if (typeof document !== 'undefined') {
+      const root = document.documentElement;
+      this.reducedGlass = root.getAttribute('data-reduced-glass') === 'true';
+      if (typeof MutationObserver !== 'undefined') {
+        this.ngZone.runOutsideAngular(() => {
+          this.reducedGlassObserver = new MutationObserver(() => {
+            this.reducedGlass = root.getAttribute('data-reduced-glass') === 'true';
+          });
+          this.reducedGlassObserver.observe(root, {
+            attributes: true,
+            attributeFilter: ['data-reduced-glass'],
+          });
+        });
+      }
+    }
+
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      this.reducedMotionMql = window.matchMedia('(prefers-reduced-motion: reduce)');
+      this.reducedMotion = Boolean(this.reducedMotionMql.matches);
+      this.reducedMotionMql.addEventListener?.('change', this.onReducedMotionChange);
+    }
+  }
+
+  private destroyEnvironmentObservers(): void {
+    this.reducedGlassObserver?.disconnect();
+    this.reducedGlassObserver = null;
+    this.reducedMotionMql?.removeEventListener?.('change', this.onReducedMotionChange);
+    this.reducedMotionMql = null;
+  }
+
   private formatShortTime(sec: number | null): string {
     if (sec === null || !Number.isFinite(sec)) return '—';
     const whole = Math.max(0, Math.floor(sec));
@@ -243,44 +361,30 @@ export class PitchGuideRibbon {
     return `${m}:${String(s).padStart(2, '0')}`;
   }
 
-  private sampleSmoothSongMs(nowPerfMs: number): number {
-    const rawMs = Math.max(0, this.audioPlayer.getLiveCurrentTime() * 1000);
-    if (!this.playing()) {
-      this.smoothSongMs = rawMs;
-      this.smoothPerfMs = nowPerfMs;
-      return rawMs;
+  private readRecentSamples(sincePerfMs: number): readonly MicPitchSample[] {
+    if (typeof this.micPitch.copyRecentPitchSamples === 'function') {
+      this.micPitch.copyRecentPitchSamples(sincePerfMs, this.sampleScratch);
+      return this.sampleScratch;
     }
-    const rate = Math.max(0.5, this.tempo() || 1);
-    if (this.smoothSongMs < 0) {
-      this.smoothSongMs = rawMs;
-      this.smoothPerfMs = nowPerfMs;
-      return rawMs;
-    }
-    const dtSec = Math.max(0, Math.min(0.06, (nowPerfMs - this.smoothPerfMs) / 1000));
-    let pred = this.smoothSongMs + dtSec * 1000 * rate;
-    const err = rawMs - pred;
-    if (Math.abs(err) >= 260) {
-      pred = rawMs;
-    } else {
-      pred += err * 0.2;
-    }
-    this.smoothSongMs = Math.max(0, pred);
-    this.smoothPerfMs = nowPerfMs;
-    return this.smoothSongMs;
+    return this.micPitch.getRecentPitchSamples(sincePerfMs);
   }
 
   private drawOnce(nowPerfMs: number): void {
     if (!this.renderer || !this.active()) return;
-    const nowSongMs = this.sampleSmoothSongMs(nowPerfMs);
-    const root = typeof document !== 'undefined' ? document.documentElement : null;
-    const reducedGlass = root?.getAttribute('data-reduced-glass') === 'true';
-    const reducedMotion =
-      typeof window !== 'undefined' &&
-      Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+    const rawSongMs = Math.max(0, this.audioPlayer.getLiveCurrentTime() * 1000);
+    const audioCtxSec =
+      typeof this.audioPlayer.getAudioContextTimeSeconds === 'function'
+        ? this.audioPlayer.getAudioContextTimeSeconds()
+        : null;
+    const nowSongMs = this.playheadClock.sample({
+      playing: this.playing(),
+      rawSongMs,
+      perfMs: nowPerfMs,
+      audioCtxSec,
+      tempo: this.tempo(),
+    });
 
-    const lookBackMs = 1750;
-    const samples = this.micPitch.getRecentPitchSamples(nowPerfMs - lookBackMs);
-
+    const samples = this.readRecentSamples(nowPerfMs - LOOK_BACK_MS);
     const startSec = this.practiceLoop.startSec();
     const endSec = this.practiceLoop.endSec();
 
@@ -296,39 +400,30 @@ export class PitchGuideRibbon {
         transposeSemitones: this.effectiveSemitones(),
         tempo: this.tempo(),
         accentColor: this.accentColor(),
-        reducedGlass,
-        reducedMotion,
+        reducedGlass: this.reducedGlass,
+        reducedMotion: this.reducedMotion,
+        showWords: this.showWords(),
+        expanded: this.expanded(),
         loopStartMs: startSec !== null ? startSec * 1000 : null,
         loopEndMs: endSec !== null ? endSec * 1000 : null,
         loopEnabled: this.practiceLoop.activeLoop(),
         countInSec: this.practiceLoop.countInSec(),
       },
       samples,
-      this.canvasShellRef()?.nativeElement ?? null,
+      this.canvasRef()?.nativeElement ?? null,
       this.mode() === 'practice' ? this.onTelemetry : undefined,
     );
   }
 
   private startLoop(): void {
-    if (this.rafId !== null) return;
+    if (this.rafController.isRunning) return;
     this.ngZone.runOutsideAngular(() => {
-      const tick = (nowMs: number): void => {
-        this.rafId = null;
-        if (!this.active() || !this.renderer) return;
-        this.drawOnce(nowMs);
-        if (this.playing() && this.active()) {
-          this.rafId = requestAnimationFrame(tick);
-        }
-      };
-      this.rafId = requestAnimationFrame(tick);
+      this.rafController.start();
     });
   }
 
   private stopLoop(): void {
-    if (this.rafId !== null) {
-      cancelAnimationFrame(this.rafId);
-      this.rafId = null;
-    }
+    this.rafController.stop();
   }
 
   private teardown(): void {
@@ -337,6 +432,12 @@ export class PitchGuideRibbon {
     this.resizeObserver = null;
     this.renderer?.reset();
     this.renderer = null;
-    this.smoothSongMs = -1;
+    this.playheadClock.reset();
+    this.sampleScratch.length = 0;
+    this.lastNoteText = '';
+    this.lastCentsText = '';
+    this.lastNeedleOffsetRem = NaN;
+    this.lastPillLocked = false;
+    this.lastPillDrift = false;
   }
 }

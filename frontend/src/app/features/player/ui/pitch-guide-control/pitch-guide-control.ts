@@ -5,6 +5,8 @@ import {
   LucideEyeOff,
   LucideMic,
   LucideMicOff,
+  LucideMinus,
+  LucidePlus,
   LucideRepeat,
   LucideTarget,
 } from '@lucide/angular';
@@ -75,6 +77,8 @@ const DIFFICULTY_OPTIONS: readonly {
     LucideEyeOff,
     LucideMic,
     LucideMicOff,
+    LucideMinus,
+    LucidePlus,
     LucideRepeat,
     LucideTarget,
   ],
@@ -139,8 +143,31 @@ export class PitchGuideControl {
     return `Aligned · ${ms} ms`;
   });
 
+  readonly ribbonScalePct = computed(() => Math.round(this.pitchGuide.ribbonScale() * 100));
+
   selectMode(mode: PitchGuideMode): void {
     this.pitchGuide.setMode(mode);
+  }
+
+  onRibbonScaleInput(event: Event): void {
+    const value = Number((event.target as HTMLInputElement).value);
+    this.pitchGuide.setRibbonScale(value);
+  }
+
+  nudgeRibbonScale(delta: number): void {
+    this.pitchGuide.setRibbonScale(this.pitchGuide.ribbonScale() + delta);
+  }
+
+  resetRibbonScale(): void {
+    this.pitchGuide.setRibbonScale(1);
+  }
+
+  setShowRibbonWords(show: boolean): void {
+    this.pitchGuide.setShowRibbonWords(show);
+  }
+
+  setFocusMode(focus: boolean): void {
+    this.pitchGuide.setFocusMode(focus);
   }
 
   toggleMic(): void {

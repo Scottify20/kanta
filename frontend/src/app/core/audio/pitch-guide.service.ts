@@ -5,7 +5,7 @@ import type { PitchGuideMode } from '../api/settings.models';
 import type { SongManifest } from '../api/songs.service';
 import { PartySessionService, hzToMidi, noteToMidi } from '../party/party-session.service';
 import { PlaybackSettingsService } from '../playback/playback-settings.service';
-import { AudioPlayerService } from './audio-player.service';
+import { AudioPlayerService, PlaybackSourceMode } from './audio-player.service';
 import { MelodyGuideSynthService } from './melody-guide-synth.service';
 import { MicPitchService } from './mic-pitch.service';
 import {
@@ -19,7 +19,7 @@ import {
 
 export type PitchGuideLoadStatus = 'idle' | 'loading' | 'ready' | 'deferred' | 'error';
 
-const MAX_CACHED_GUIDES = 8;
+const MAX_CACHED_GUIDES = 12;
 const DEFAULT_RETRY_AFTER_MS = 5000;
 const DISMISSED_STEM_HEALTH_KEY = 'kanta.pitchGuide.dismissedStemHealth.v1';
 const MAX_DISMISSED_STEM_HEALTH = 200;
@@ -55,6 +55,10 @@ function buildSongCacheKey(
   return `${song.artist}\u0000${song.album}\u0000${song.title}`;
 }
 
+function buildModeCacheKey(songKey: string, mode: PlaybackSourceMode): string {
+  return `${songKey}\u0000${mode}`;
+}
+
 @Injectable({ providedIn: 'root' })
 export class PitchGuideService {
   private readonly audioPlayer = inject(AudioPlayerService);
@@ -65,6 +69,15 @@ export class PitchGuideService {
   private readonly destroyRef = inject(DestroyRef);
 
   readonly mode = this.playbackSettings.pitchGuideMode;
+  private readonly fallbackRibbonScale = signal(1);
+  private readonly fallbackShowRibbonWords = signal(true);
+  private readonly fallbackFocusMode = signal(false);
+
+  readonly ribbonScale = this.playbackSettings.pitchGuideScale ?? this.fallbackRibbonScale;
+  readonly showRibbonWords =
+    this.playbackSettings.pitchGuideShowWords ?? this.fallbackShowRibbonWords;
+  readonly focusMode = this.playbackSettings.pitchGuideFocusMode ?? this.fallbackFocusMode;
+
   readonly guide = signal<DecodedPitchGuide | null>(null);
   readonly status = signal<PitchGuideLoadStatus>('idle');
   readonly deferredRetryMs = signal<number | null>(null);
@@ -94,7 +107,10 @@ export class PitchGuideService {
   );
 
   private readonly cache = new Map<string, DecodedPitchGuide>();
-  private pendingSong: Pick<SongManifest, 'artist' | 'album' | 'title'> | null = null;
+  private pendingSong: (Pick<SongManifest, 'artist' | 'album' | 'title'> & {
+    is_midi_only?: boolean;
+  }) | null = null;
+  private pendingMode: PlaybackSourceMode = 'audio';
   private loadedKey: string | null = null;
   private fetchSeq = 0;
   private abortController: AbortController | null = null;
@@ -144,8 +160,11 @@ export class PitchGuideService {
           }
           return;
         }
-        if (this.pendingSong && this.loadedKey !== buildSongCacheKey(this.pendingSong)) {
-          void this.loadForSong(this.pendingSong);
+        if (
+          this.pendingSong &&
+          this.loadedKey !== buildModeCacheKey(buildSongCacheKey(this.pendingSong), this.pendingMode)
+        ) {
+          void this.loadForSong(this.pendingSong, false, this.pendingMode);
         }
       });
     });
@@ -180,6 +199,35 @@ export class PitchGuideService {
     return this.playbackSettings.cyclePitchGuideMode();
   }
 
+  setRibbonScale(scale: number): void {
+    const clamped = Math.round(Math.max(0.8, Math.min(1.6, Number.isFinite(scale) ? scale : 1)) * 10) / 10;
+    if (typeof this.playbackSettings.setPitchGuideScale === 'function') {
+      this.playbackSettings.setPitchGuideScale(clamped);
+    } else {
+      this.fallbackRibbonScale.set(clamped);
+    }
+  }
+
+  setShowRibbonWords(show: boolean): void {
+    if (typeof this.playbackSettings.setPitchGuideShowWords === 'function') {
+      this.playbackSettings.setPitchGuideShowWords(show);
+    } else {
+      this.fallbackShowRibbonWords.set(Boolean(show));
+    }
+  }
+
+  setFocusMode(focus: boolean): void {
+    if (typeof this.playbackSettings.setPitchGuideFocusMode === 'function') {
+      this.playbackSettings.setPitchGuideFocusMode(focus);
+    } else {
+      this.fallbackFocusMode.set(Boolean(focus));
+    }
+  }
+
+  toggleFocusMode(): void {
+    this.setFocusMode(!this.focusMode());
+  }
+
   getCachedStemSplitHealth(
     song: Pick<SongManifest, 'artist' | 'album' | 'title'> | null | undefined,
   ): StemSplitHealth | null {
@@ -189,7 +237,7 @@ export class PitchGuideService {
     if (this.activeSongKey() === key) {
       return this.guide()?.payload.stem_split_health ?? null;
     }
-    return this.cache.get(key)?.payload.stem_split_health ?? null;
+    return this.cache.get(buildModeCacheKey(key, 'audio'))?.payload.stem_split_health ?? null;
   }
 
   isStemSplitHintVisibleForSong(
@@ -244,11 +292,16 @@ export class PitchGuideService {
     reloadIfActive = true,
   ): void {
     const key = buildSongCacheKey(song);
-    if (this.cache.delete(key)) {
+    const deletedAudio = this.cache.delete(buildModeCacheKey(key, 'audio'));
+    const deletedMidi = this.cache.delete(buildModeCacheKey(key, 'midi'));
+    if (deletedAudio || deletedMidi) {
       this.cacheRevision.update((v) => v + 1);
     }
     this.clearStemSplitHintDismissal(key);
-    const isActive = this.activeSongKey() === key || this.loadedKey === key;
+    const isActive =
+      this.activeSongKey() === key ||
+      this.loadedKey === buildModeCacheKey(key, 'audio') ||
+      this.loadedKey === buildModeCacheKey(key, 'midi');
     if (isActive) {
       this.cancelInFlight();
       this.loadedKey = null;
@@ -256,32 +309,46 @@ export class PitchGuideService {
       this.status.set('idle');
       this.deferredRetryMs.set(null);
       if (reloadIfActive && this.isGuideNeeded()) {
-        void this.loadForSong(song, true);
+        void this.loadForSong(song, true, this.pendingMode);
       }
     }
   }
 
   async loadForSong(
-    song: Pick<SongManifest, 'artist' | 'album' | 'title'> | null,
+    song:
+      | (Pick<SongManifest, 'artist' | 'album' | 'title'> & { is_midi_only?: boolean })
+      | null,
     refresh = false,
+    playbackMode: PlaybackSourceMode = 'audio',
   ): Promise<void> {
     if (!song || !song.artist || !song.album || !song.title) {
       this.pendingSong = null;
+      this.pendingMode = 'audio';
       this.clear();
       return;
     }
 
+    const effectiveMode: PlaybackSourceMode =
+      song.is_midi_only || playbackMode === 'midi' ? 'midi' : 'audio';
     const key = buildSongCacheKey(song);
+    const cacheKey = buildModeCacheKey(key, effectiveMode);
     const songChanged = this.activeSongKey() !== key;
-    this.pendingSong = { artist: song.artist, album: song.album, title: song.title };
+    const modeChanged = this.pendingMode !== effectiveMode;
+    this.pendingSong = {
+      artist: song.artist,
+      album: song.album,
+      title: song.title,
+      ...(song.is_midi_only !== undefined ? { is_midi_only: song.is_midi_only } : {}),
+    };
+    this.pendingMode = effectiveMode;
     this.activeSongKey.set(key);
-    if (songChanged) {
+    if (songChanged || modeChanged) {
       this.micPitch.resetPitchTrackingState?.();
     }
 
     if (!this.isGuideNeeded()) {
       // Zero network or mic overhead while disabled; remembered in `pendingSong` for instant wake-up.
-      if (this.loadedKey !== key) {
+      if (this.loadedKey !== cacheKey) {
         this.cancelInFlight();
         this.loadedKey = null;
         this.guide.set(null);
@@ -290,17 +357,22 @@ export class PitchGuideService {
       return;
     }
 
-    if (!refresh && this.loadedKey === key && this.guide() !== null && this.status() === 'ready') {
+    if (
+      !refresh &&
+      this.loadedKey === cacheKey &&
+      this.guide() !== null &&
+      this.status() === 'ready'
+    ) {
       return;
     }
 
     if (!refresh) {
-      const cached = this.cache.get(key);
+      const cached = this.cache.get(cacheKey);
       if (cached) {
         this.cancelInFlight();
-        this.cache.delete(key);
-        this.cache.set(key, cached);
-        this.loadedKey = key;
+        this.cache.delete(cacheKey);
+        this.cache.set(cacheKey, cached);
+        this.loadedKey = cacheKey;
         this.guide.set(cached);
         this.status.set('ready');
         this.deferredRetryMs.set(null);
@@ -315,7 +387,11 @@ export class PitchGuideService {
     this.status.set('loading');
     this.deferredRetryMs.set(null);
 
-    const query = refresh ? '?refresh=true' : '';
+    const params = new URLSearchParams();
+    if (effectiveMode === 'midi') params.set('mode', 'midi');
+    if (refresh) params.set('refresh', 'true');
+    const qs = params.toString();
+    const query = qs ? `?${qs}` : '';
     const url = `${API_URL}/api/songs/${encodeURIComponent(song.artist)}/${encodeURIComponent(song.album)}/${encodeURIComponent(song.title)}/pitch-guide${query}`;
 
     try {
@@ -344,7 +420,7 @@ export class PitchGuideService {
         this.guide.set(null);
         this.status.set('deferred');
         this.deferredRetryMs.set(retryMs);
-        this.scheduleDeferredRetry(song, retryMs, seq);
+        this.scheduleDeferredRetry(song, retryMs, seq, effectiveMode);
         return;
       }
 
@@ -363,9 +439,9 @@ export class PitchGuideService {
         const oldest = this.cache.keys().next().value;
         if (oldest) this.cache.delete(oldest);
       }
-      this.cache.set(key, decoded);
+      this.cache.set(cacheKey, decoded);
       this.cacheRevision.update((v) => v + 1);
-      this.loadedKey = key;
+      this.loadedKey = cacheKey;
       this.guide.set(decoded);
       this.status.set('ready');
       this.deferredRetryMs.set(null);
@@ -384,6 +460,7 @@ export class PitchGuideService {
   clear(): void {
     this.cancelInFlight();
     this.pendingSong = null;
+    this.pendingMode = 'audio';
     this.loadedKey = null;
     this.activeSongKey.set('');
     this.guide.set(null);
@@ -404,15 +481,16 @@ export class PitchGuideService {
   }
 
   private scheduleDeferredRetry(
-    song: Pick<SongManifest, 'artist' | 'album' | 'title'>,
+    song: Pick<SongManifest, 'artist' | 'album' | 'title'> & { is_midi_only?: boolean },
     retryMs: number,
     seq: number,
+    playbackMode: PlaybackSourceMode,
   ): void {
     this.clearRetryTimer();
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
       if (seq !== this.fetchSeq || !this.isGuideNeeded()) return;
-      void this.loadForSong(song, false);
+      void this.loadForSong(song, false, playbackMode);
     }, retryMs);
   }
 

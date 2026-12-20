@@ -613,6 +613,7 @@ export class PitchScoringSession {
     let evaluatedNotes = 0;
 
     for (const acc of this.notes) {
+      if (acc.coreFrameCount === 0 && acc.note.start_ms > this.latestSongMs) break;
       const passedOrSung = acc.coreFrameCount > 0 || acc.note.end_ms < this.latestSongMs - 120;
       if (!passedOrSung) continue;
       if (acc.coreFrameCount === 0) {
