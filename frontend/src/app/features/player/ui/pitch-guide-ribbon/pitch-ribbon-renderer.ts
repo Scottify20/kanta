@@ -3,6 +3,7 @@ import type { Lyric } from '@braccato/parsers';
 import type { MicPitchSample } from '../../../../core/audio/mic-pitch.util';
 import {
   DecodedPitchGuide,
+  PitchGuideNote,
   TimedRibbonWord,
   computePhraseWindowBounds,
   computePitchDeltaCents,
@@ -28,6 +29,8 @@ export interface RibbonRenderState {
   showWords: boolean;
   expanded: boolean;
   isPlaying?: boolean;
+  difficulty?: 'casual' | 'standard' | 'studio';
+  octaveFold?: boolean;
   loopStartMs: number | null;
   loopEndMs: number | null;
   loopEnabled: boolean;
@@ -59,6 +62,28 @@ const COLOR_MUTED_TRAIL = 'rgba(255, 255, 255, 0.34)';
 const COLOR_MUTED_TRAIL_SOFT = 'rgba(255, 255, 255, 0.14)';
 const COLOR_AMBER_SOFT = 'rgba(251, 191, 36, 0.22)';
 const COLOR_FALLBACK_ACCENT_SOFT = 'rgba(74, 222, 128, 0.22)';
+
+function signedPitchErrorCents(sungMidi: number, targetMidi: number, octaveFold: boolean): number {
+  const raw = computePitchDeltaCents(sungMidi, targetMidi);
+  if (!octaveFold) return raw;
+  return ((((raw + 600) % 1200) + 1200) % 1200) - 600;
+}
+
+function absPitchErrorCents(sungMidi: number, targetMidi: number, octaveFold: boolean): number {
+  return Math.abs(signedPitchErrorCents(sungMidi, targetMidi, octaveFold));
+}
+
+function resolveVisualLockCents(
+  difficulty: 'casual' | 'standard' | 'studio',
+  note: Pick<PitchGuideNote, 'start_ms' | 'end_ms' | 'vibrato' | 'glide'> | null,
+): number {
+  const base = difficulty === 'studio' ? 45 : difficulty === 'standard' ? 60 : 85;
+  const cap = difficulty === 'studio' ? 55 : difficulty === 'standard' ? 75 : 100;
+  if (!note) return base;
+  const isExpressiveOrShort =
+    Boolean(note.vibrato || note.glide) || note.end_ms - note.start_ms <= 240;
+  return Math.min(cap, isExpressiveOrShort ? base + 15 : base);
+}
 
 // Trail color slot indices (pre-allocated flat arrays, zero object allocations per frame)
 const COL_MUTED = 0;
@@ -208,8 +233,18 @@ export class PitchRibbonRenderer {
   // Reusable bucket arrays for batched Bezier segment indices (band * COL_COUNT + colorIdx)
   private readonly segBuckets: number[][] = Array.from({ length: BAND_COUNT * COL_COUNT }, () => []);
 
-  constructor(private readonly canvas: HTMLCanvasElement) {
-    this.ctx = canvas.getContext('2d', { alpha: true });
+  constructor(private readonly canvas: HTMLCanvasElement, softwareFallback = false) {
+    this.ctx = canvas.getContext(
+      '2d',
+      softwareFallback ? { alpha: true, willReadFrequently: true } : { alpha: true },
+    );
+  }
+
+  isContextLost(): boolean {
+    return (
+      !this.ctx ||
+      (typeof this.ctx.isContextLost === 'function' && this.ctx.isContextLost())
+    );
   }
 
   resize(cssWidth: number, cssHeight: number, rootFontPx = 16): void {
@@ -288,9 +323,10 @@ export class PitchRibbonRenderer {
     samples: readonly MicPitchSample[],
     alphaTargetEl: HTMLElement | null,
     onPracticeTelemetry?: (frame: PracticeTelemetryFrame) => void,
-  ): void {
-    const ctx = this.ctx;
-    if (!ctx || ctx.isContextLost?.() || this.width <= 1 || this.height <= 1) return;
+  ): boolean {
+    if (this.isContextLost()) return false;
+    const ctx = this.ctx!;
+    if (this.width <= 1 || this.height <= 1) return true;
 
     if (state.guide !== this.lastGuideRef) {
       this.lastGuideRef = state.guide;
@@ -605,14 +641,23 @@ export class PitchRibbonRenderer {
         ? activeContour?.midi ?? activeTarget.targetMidi
         : activeContour?.midi ?? null;
 
+    const difficulty = state.difficulty ?? 'standard';
+    const octaveFold = Boolean(state.octaveFold);
+
     let liveCents: number | null = null;
     let liveLocked = false;
     if (liveMidi !== null && activeRefMidi !== null) {
-      liveCents = computePitchDeltaCents(liveMidi, activeRefMidi);
-      const tol =
-        activeTarget?.note.vibrato || activeTarget?.note.glide
-          ? EXPRESSIVE_LOCK_CENTS
-          : LOCK_TOLERANCE_CENTS;
+      const noteRef =
+        activeTarget && !activeTarget.note.spoken ? activeTarget.targetMidi : null;
+      const contourRef = activeContour?.midi ?? null;
+      if (noteRef !== null && contourRef !== null) {
+        const noteErr = signedPitchErrorCents(liveMidi, noteRef, octaveFold);
+        const contourErr = signedPitchErrorCents(liveMidi, contourRef, octaveFold);
+        liveCents = Math.abs(noteErr) <= Math.abs(contourErr) ? noteErr : contourErr;
+      } else {
+        liveCents = signedPitchErrorCents(liveMidi, noteRef ?? contourRef ?? activeRefMidi, octaveFold);
+      }
+      const tol = resolveVisualLockCents(difficulty, activeTarget?.note ?? null);
       liveLocked = Math.abs(liveCents) <= tol;
     } else if (liveMidi !== null && isTier4 && scaleMask !== 0) {
       const pc = ((Math.round(liveMidi) % 12) + 12) % 12;
@@ -933,22 +978,82 @@ export class PitchRibbonRenderer {
             }
           }
         }
-        const targetNote = targetNoteIdx >= 0 && notes ? notes[targetNoteIdx] : null;
+        let targetNote = targetNoteIdx >= 0 && notes ? notes[targetNoteIdx] : null;
         const contourAtSample = guide
           ? findContourMidiAtMs(guide.contour, s.songTimeMs, state.transposeSemitones)
           : null;
-        const refMidi =
-          targetNote && !targetNote.spoken
-            ? contourAtSample?.midi ?? targetNote.midi_exact + state.transposeSemitones
-            : contourAtSample?.midi ?? null;
+        const snapScale = difficulty === 'studio' ? 0.5 : 1.0;
+
+        let lockTol = resolveVisualLockCents(difficulty, targetNote);
+        let bestErr = Infinity;
+        if (targetNote && !targetNote.spoken) {
+          const noteErr = absPitchErrorCents(
+            s.midi,
+            targetNote.midi_exact + state.transposeSemitones,
+            octaveFold,
+          );
+          const contourErr =
+            contourAtSample !== null
+              ? absPitchErrorCents(s.midi, contourAtSample.midi, octaveFold)
+              : Infinity;
+          bestErr = Math.min(noteErr, contourErr);
+        } else if (contourAtSample !== null) {
+          bestErr = absPitchErrorCents(s.midi, contourAtSample.midi, octaveFold);
+        }
+
+        // Boundary / gap neighbor snap so fast-changing and short bars fill cleanly under rubato or residual latency.
+        if (notes && noteLen > 0 && (targetNoteIdx < 0 || bestErr > lockTol + 35)) {
+          let snapIdx = -1;
+          let snapErr = Infinity;
+          let snapTol = lockTol;
+          const tryCandidate = (candIdx: number, edgeDistMs: number): void => {
+            if (candIdx < 0 || candIdx >= noteLen) return;
+            const cand = notes[candIdx];
+            if (cand.spoken) return;
+            const candDur = cand.end_ms - cand.start_ms;
+            const maxSnapMs = (candDur <= 240 ? 65 : 35) * snapScale;
+            if (edgeDistMs > maxSnapMs) return;
+            const candTol = resolveVisualLockCents(difficulty, cand);
+            const candErr = absPitchErrorCents(
+              s.midi!,
+              cand.midi_exact + state.transposeSemitones,
+              octaveFold,
+            );
+            if (candErr <= candTol && candErr < bestErr && candErr < snapErr) {
+              snapIdx = candIdx;
+              snapErr = candErr;
+              snapTol = candTol;
+            }
+          };
+
+          if (targetNoteIdx >= 0 && targetNote) {
+            tryCandidate(targetNoteIdx - 1, Math.max(0, s.songTimeMs - notes[Math.max(0, targetNoteIdx - 1)].end_ms));
+            tryCandidate(targetNoteIdx + 1, Math.max(0, notes[Math.min(noteLen - 1, targetNoteIdx + 1)].start_ms - s.songTimeMs));
+          } else {
+            // tc is the first note whose end_ms >= s.songTimeMs (or noteLen)
+            if (tc > 0) {
+              tryCandidate(tc - 1, Math.max(0, s.songTimeMs - notes[tc - 1].end_ms));
+            }
+            if (tc < noteLen) {
+              tryCandidate(tc, Math.max(0, notes[tc].start_ms - s.songTimeMs));
+            }
+          }
+
+          if (snapIdx >= 0) {
+            targetNoteIdx = snapIdx;
+            targetNote = notes[snapIdx];
+            bestErr = snapErr;
+            lockTol = snapTol;
+          }
+        }
+
+        const hasRef =
+          (targetNote !== null && !targetNote.spoken) || contourAtSample !== null;
 
         let colorIdx = COL_MUTED;
-        if (refMidi !== null) {
-          const absCents = Math.abs(computePitchDeltaCents(s.midi, refMidi));
-          const lockTol =
-            targetNote?.vibrato || targetNote?.glide ? EXPRESSIVE_LOCK_CENTS : LOCK_TOLERANCE_CENTS;
-          if (absCents <= lockTol) colorIdx = COL_ACCENT;
-          else if (absCents <= WARN_TOLERANCE_CENTS) colorIdx = COL_AMBER;
+        if (hasRef && Number.isFinite(bestErr)) {
+          if (bestErr <= lockTol) colorIdx = COL_ACCENT;
+          else if (bestErr <= Math.max(WARN_TOLERANCE_CENTS, lockTol + 40)) colorIdx = COL_AMBER;
           else colorIdx = COL_MUTED;
         } else if (isTier4 && scaleMask !== 0) {
           const pc = ((Math.round(s.midi) % 12) + 12) % 12;
@@ -968,11 +1073,13 @@ export class PitchRibbonRenderer {
         ) {
           const dur = Math.max(1, targetNote.end_ms - targetNote.start_ms);
           const rawProg = Math.max(0, Math.min(1, (s.songTimeMs - targetNote.start_ms) / dur));
+          const prevFill = this.noteHitFill.get(targetNoteIdx) ?? 0;
           const prog =
             dur <= 240
-              ? Math.min(1, Math.max(rawProg + 0.35, 0.55))
+              ? prevFill >= 0.6 || rawProg >= 0.35
+                ? 1
+                : Math.min(1, Math.max(rawProg + 0.45, 0.65))
               : Math.min(1, rawProg + 0.08);
-          const prevFill = this.noteHitFill.get(targetNoteIdx) ?? 0;
           if (prog > prevFill) {
             this.noteHitFill.set(targetNoteIdx, prog);
           }
@@ -1014,7 +1121,8 @@ export class PitchRibbonRenderer {
         if (this.smoothedOrbMidi === null || state.reducedMotion || jumped) {
           this.smoothedOrbMidi = liveMidi;
         } else {
-          const tau = Math.abs(liveMidi - this.smoothedOrbMidi) > 4.5 ? 0.016 : 0.032;
+          const orbJump = Math.abs(liveMidi - this.smoothedOrbMidi);
+          const tau = orbJump > 3.0 ? 0.010 : orbJump > 1.2 ? 0.016 : 0.022;
           const alpha = 1 - Math.exp(-dt / tau);
           this.smoothedOrbMidi += (liveMidi - this.smoothedOrbMidi) * alpha;
         }
@@ -1084,6 +1192,7 @@ export class PitchRibbonRenderer {
       this.telemetryOut.locked = liveLocked;
       onPracticeTelemetry(this.telemetryOut);
     }
+    return true;
   }
 
   private strokeBatchedBezierTrail(ctx: CanvasRenderingContext2D): void {

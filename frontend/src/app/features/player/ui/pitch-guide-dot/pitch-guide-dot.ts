@@ -20,13 +20,29 @@ import {
   findTargetNoteAtMs,
 } from '../../../../core/audio/pitch-guide.util';
 import { isNonLyricLineElement, resolveAnchorElement } from '../lyrics-stage/lyrics-cue.util';
+import { PlaybackSettingsService } from '../../../../core/playback/playback-settings.service';
 
-const LOCK_CENTS = 48;
-const EXPRESSIVE_LOCK_CENTS = 65;
 const WARN_CENTS = 120;
-const MAX_OFFSET_REM = 0.78;
 const COLOR_EMERALD = '#4ade80';
 const COLOR_AMBER = '#fbbf24';
+
+function signedPitchErrorCents(sungMidi: number, targetMidi: number, octaveFold: boolean): number {
+  const raw = computePitchDeltaCents(sungMidi, targetMidi);
+  if (!octaveFold) return raw;
+  return ((((raw + 600) % 1200) + 1200) % 1200) - 600;
+}
+
+function resolveDotLockCents(
+  difficulty: 'casual' | 'standard' | 'studio',
+  note: { start_ms: number; end_ms: number; vibrato?: boolean; glide?: boolean } | null,
+): number {
+  const base = difficulty === 'studio' ? 45 : difficulty === 'standard' ? 60 : 85;
+  const cap = difficulty === 'studio' ? 55 : difficulty === 'standard' ? 75 : 100;
+  if (!note) return base;
+  const expressiveOrShort =
+    Boolean(note.vibrato || note.glide) || note.end_ms - note.start_ms <= 240;
+  return Math.min(cap, expressiveOrShort ? base + 15 : base);
+}
 
 function measureAnchorInLine(
   lineEl: HTMLElement,
@@ -73,8 +89,8 @@ function measureAnchorInLine(
       z-index: 4;
       display: grid;
       place-items: center;
-      width: 0.56rem;
-      height: 2.3rem;
+      width: clamp(0.95rem, 0.28em, 1.85rem);
+      height: clamp(3.15rem, 0.96em, 6.2rem);
       border-radius: 99rem;
       background: rgba(255, 255, 255, 0.1);
       backdrop-filter: var(--glass-blur-override, blur(14px) saturate(150%));
@@ -96,23 +112,24 @@ function measureAnchorInLine(
 
     .pitch-dot-center-tick {
       position: absolute;
-      left: 0.12rem;
-      right: 0.12rem;
+      left: 16%;
+      right: 16%;
       top: 50%;
-      height: 1px;
-      background: rgba(255, 255, 255, 0.34);
-      transform: translateY(-0.5px);
+      height: 2px;
+      border-radius: 99rem;
+      background: rgba(255, 255, 255, 0.42);
+      transform: translateY(-50%);
     }
 
     .pitch-dot-orb {
       position: absolute;
       top: 50%;
       left: 50%;
-      width: 0.42rem;
-      height: 0.42rem;
+      width: clamp(0.72rem, 0.21em, 1.38rem);
+      height: clamp(0.72rem, 0.21em, 1.38rem);
       border-radius: 50%;
       background: var(--dot-color);
-      box-shadow: 0 0 10px var(--dot-color);
+      box-shadow: 0 0 12px var(--dot-color);
       transform: translate(-50%, -50%);
       will-change: transform, opacity;
       opacity: 0.32;
@@ -128,6 +145,7 @@ function measureAnchorInLine(
 export class PitchGuideDot {
   private readonly hostRef = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly audioPlayer = inject(AudioPlayerService);
+  private readonly playbackSettings = inject(PlaybackSettingsService);
   private readonly micPitch = inject(MicPitchService);
   private readonly pitchGuide = inject(PitchGuideService);
   private readonly ngZone = inject(NgZone);
@@ -147,7 +165,10 @@ export class PitchGuideDot {
   private rafId: number | null = null;
   private attachedLineEl: HTMLElement | null = null;
   private anchorOffset = { left: 0, centerY: 0 };
-  private smoothOffsetRem = 0;
+  private smoothNormOffset = 0;
+  private cachedTrackW = 16;
+  private cachedTrackH = 54;
+  private cachedOrbPx = 12;
   private lastPerfMs = 0;
   private lastDotColor = '';
   private cachedRootPx = 16;
@@ -160,6 +181,11 @@ export class PitchGuideDot {
 
   private readonly onWindowResize = (): void => {
     this.refreshRootPx();
+    const shell = this.dotShellRef()?.nativeElement;
+    const orb = this.dotOrbRef()?.nativeElement;
+    if (shell && orb && this.attachedLineEl) {
+      this.measureTrackMetrics(shell, orb);
+    }
   };
 
   constructor() {
@@ -188,7 +214,7 @@ export class PitchGuideDot {
     effect(() => {
       this.songKey();
       untracked(() => {
-        this.smoothOffsetRem = 0;
+        this.smoothNormOffset = 0;
         this.detachFromLine();
       });
     });
@@ -252,13 +278,23 @@ export class PitchGuideDot {
     this.cachedRootPx = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
   }
 
-  private attachToLine(lineEl: HTMLElement, shell: HTMLElement): void {
+  private measureTrackMetrics(shell: HTMLElement, orb: HTMLElement): void {
+    const w = shell.offsetWidth;
+    const h = shell.offsetHeight;
+    const o = orb.offsetHeight || orb.offsetWidth;
+    if (w > 0) this.cachedTrackW = w;
+    if (h > 0) this.cachedTrackH = h;
+    if (o > 0) this.cachedOrbPx = o;
+  }
+
+  private attachToLine(lineEl: HTMLElement, shell: HTMLElement, orb: HTMLElement): void {
     if (this.attachedLineEl === lineEl && shell.parentElement === lineEl) return;
     this.detachFromLine();
     lineEl.classList.add('kanta-cue-host');
     lineEl.appendChild(shell);
     this.attachedLineEl = lineEl;
     this.refreshRootPx();
+    this.measureTrackMetrics(shell, orb);
     const anchor = resolveAnchorElement(lineEl);
     this.anchorOffset = measureAnchorInLine(lineEl, anchor);
   }
@@ -296,14 +332,15 @@ export class PitchGuideDot {
       return;
     }
 
-    this.attachToLine(activeLine, shell);
+    this.attachToLine(activeLine, shell, orb);
 
     const dt =
       this.lastPerfMs > 0 ? Math.max(0.001, Math.min(0.05, (nowPerfMs - this.lastPerfMs) / 1000)) : 1 / 60;
     this.lastPerfMs = nowPerfMs;
 
     const rootPx = this.cachedRootPx;
-    const gapPx = Math.round(rootPx * 1.15);
+    const maxOffsetPx = Math.max(12, (this.cachedTrackH - this.cachedOrbPx) * 0.42);
+    const gapPx = Math.round(this.cachedTrackW * 0.9 + rootPx * 0.85);
     const x = this.anchorOffset.left - gapPx;
     shell.style.transform = `translate3d(${x.toFixed(1)}px, ${this.anchorOffset.centerY.toFixed(1)}px, 0) translate(-50%, -50%)`;
     shell.style.opacity = '1';
@@ -312,34 +349,40 @@ export class PitchGuideDot {
     const isFresh =
       sample !== null && sample.midi !== null && nowPerfMs - sample.capturedPerfMs <= 260;
 
-    let targetOffsetRem = 0;
+    let targetNormOffset = 0;
     let orbOpacity = 0.28;
     let dotColor = this.accentColor() || COLOR_EMERALD;
 
     if (isFresh && sample?.midi !== null) {
       const guide = this.pitchGuide.guide();
       const transpose = this.effectiveSemitones();
+      const difficulty = this.playbackSettings.scoringDifficulty();
+      const octaveFold =
+        difficulty === 'casual' ||
+        (difficulty === 'standard' && !this.playbackSettings.scoringStrictUnison());
       const songMs = Math.max(0, sample.songTimeMs || this.audioPlayer.getLiveCurrentTime() * 1000);
       const targetNote = guide ? findTargetNoteAtMs(guide.notes, songMs, transpose) : null;
       const targetContour = guide ? findContourMidiAtMs(guide.contour, songMs, transpose) : null;
-      const refMidi =
-        targetNote && !targetNote.note.spoken
-          ? targetContour?.midi ?? targetNote.targetMidi
-          : targetContour?.midi ?? null;
+      const noteRef = targetNote && !targetNote.note.spoken ? targetNote.targetMidi : null;
+      const contourRef = targetContour?.midi ?? null;
 
-      if (refMidi !== null) {
-        const cents = computePitchDeltaCents(sample.midi, refMidi);
-        const tol =
-          targetNote?.note.vibrato || targetNote?.note.glide
-            ? EXPRESSIVE_LOCK_CENTS
-            : LOCK_CENTS;
+      let cents: number | null = null;
+      if (noteRef !== null && contourRef !== null) {
+        const noteErr = signedPitchErrorCents(sample.midi, noteRef, octaveFold);
+        const contourErr = signedPitchErrorCents(sample.midi, contourRef, octaveFold);
+        cents = Math.abs(noteErr) <= Math.abs(contourErr) ? noteErr : contourErr;
+      } else if (noteRef !== null || contourRef !== null) {
+        cents = signedPitchErrorCents(sample.midi, noteRef ?? contourRef!, octaveFold);
+      }
+
+      if (cents !== null) {
+        const tol = resolveDotLockCents(difficulty, targetNote?.note ?? null);
         // Sharp nudges UP (negative Y); flat nudges DOWN (positive Y)
-        const clampedNorm = Math.max(-1, Math.min(1, cents / 100));
-        targetOffsetRem = -clampedNorm * MAX_OFFSET_REM;
+        targetNormOffset = -Math.max(-1, Math.min(1, cents / 100));
         if (Math.abs(cents) <= tol) {
           orbOpacity = 0.98;
           dotColor = this.accentColor() || COLOR_EMERALD;
-        } else if (Math.abs(cents) <= WARN_CENTS) {
+        } else if (Math.abs(cents) <= Math.max(WARN_CENTS, tol + 40)) {
           orbOpacity = 0.92;
           dotColor = COLOR_AMBER;
         } else {
@@ -353,9 +396,9 @@ export class PitchGuideDot {
     }
 
     if (this.reducedMotion) {
-      this.smoothOffsetRem = targetOffsetRem;
+      this.smoothNormOffset = targetNormOffset;
     } else {
-      this.smoothOffsetRem += (targetOffsetRem - this.smoothOffsetRem) * Math.min(1, dt * 14);
+      this.smoothNormOffset += (targetNormOffset - this.smoothNormOffset) * Math.min(1, dt * 16);
     }
 
     if (dotColor !== this.lastDotColor) {
@@ -363,7 +406,7 @@ export class PitchGuideDot {
       shell.style.setProperty('--dot-color', dotColor);
     }
 
-    const offsetPx = this.smoothOffsetRem * rootPx;
+    const offsetPx = this.smoothNormOffset * maxOffsetPx;
     orb.style.transform = `translate(-50%, calc(-50% + ${offsetPx.toFixed(1)}px))`;
     orb.style.opacity = orbOpacity.toFixed(2);
   }

@@ -9,6 +9,7 @@ import {
   inject,
   input,
   output,
+  signal,
   untracked,
   viewChild,
 } from '@angular/core';
@@ -29,6 +30,7 @@ import {
   extractTimedWordsFromLyrics,
   shiftedKeyLabel,
 } from '../../../../core/audio/pitch-guide.util';
+import { PlaybackSettingsService } from '../../../../core/playback/playback-settings.service';
 import { PracticeLoopService } from '../../../../core/playback/practice-loop.service';
 import { Tooltip } from '../../../../shared/directives/tooltip.directive';
 import { MonotonicPlayheadClock, RibbonRafController } from './pitch-ribbon-clock';
@@ -50,6 +52,7 @@ export class PitchGuideRibbon {
   readonly pitchGuide = inject(PitchGuideService);
   readonly practiceLoop = inject(PracticeLoopService);
   readonly audioPlayer = inject(AudioPlayerService);
+  private readonly playbackSettings = inject(PlaybackSettingsService);
   private readonly micPitch = inject(MicPitchService);
   private readonly ngZone = inject(NgZone);
   private readonly destroyRef = inject(DestroyRef);
@@ -112,6 +115,8 @@ export class PitchGuideRibbon {
     return c <= 0 ? 'No count-in' : `${c}s count-in`;
   });
 
+  readonly canvasRevision = signal(0);
+
   private renderer: PitchRibbonRenderer | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private reducedGlassObserver: MutationObserver | null = null;
@@ -119,6 +124,9 @@ export class PitchGuideRibbon {
   private reducedGlass = false;
   private reducedMotion = false;
   private contextLost = false;
+  private useSoftwareCanvas = false;
+  private recoveryTimer: ReturnType<typeof setTimeout> | null = null;
+  private unlistenGpuExit: (() => void) | null = null;
   private lastSongKey = '';
   private lastGuideRef: unknown = null;
 
@@ -195,13 +203,21 @@ export class PitchGuideRibbon {
 
   constructor() {
     this.initEnvironmentObservers();
+    this.initGpuExitListener();
     this.destroyRef.onDestroy(() => {
+      if (this.recoveryTimer !== null) {
+        clearTimeout(this.recoveryTimer);
+        this.recoveryTimer = null;
+      }
+      this.unlistenGpuExit?.();
+      this.unlistenGpuExit = null;
       this.teardown();
       this.destroyEnvironmentObservers();
     });
 
     // Attach single canvas + ResizeObserver inside NgZone.runOutsideAngular.
     effect((onCleanup) => {
+      this.canvasRevision();
       const canvas = this.canvasRef()?.nativeElement;
       const shell = this.canvasShellRef()?.nativeElement;
       const isActive = this.active();
@@ -211,7 +227,7 @@ export class PitchGuideRibbon {
       }
 
       this.contextLost = false;
-      this.renderer = new PitchRibbonRenderer(canvas);
+      this.renderer = new PitchRibbonRenderer(canvas, this.useSoftwareCanvas);
       const syncSize = (): void => {
         if (this.contextLost || !this.renderer || !shell.isConnected) return;
         const rect = shell.getBoundingClientRect();
@@ -221,13 +237,12 @@ export class PitchGuideRibbon {
       };
       const onContextLost = (ev: Event): void => {
         ev.preventDefault();
-        this.contextLost = true;
-        this.stopLoop();
+        this.scheduleCanvasRecovery();
       };
       const onContextRestored = (): void => {
         this.contextLost = false;
         this.renderer?.dispose();
-        this.renderer = new PitchRibbonRenderer(canvas);
+        this.renderer = new PitchRibbonRenderer(canvas, this.useSoftwareCanvas);
         syncSize();
         if (untracked(() => this.playing())) {
           this.startLoop();
@@ -344,6 +359,42 @@ export class PitchGuideRibbon {
     return Math.abs(this.audioPlayer.tempo() - rate) < 0.01;
   }
 
+  private initGpuExitListener(): void {
+    if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return;
+    let disposed = false;
+    this.destroyRef.onDestroy(() => {
+      disposed = true;
+    });
+    this.ngZone.runOutsideAngular(() => {
+      void import('@tauri-apps/api/event')
+        .then(({ listen }) =>
+          listen('kanta:gpu-process-exited', () => {
+            this.scheduleCanvasRecovery();
+          }),
+        )
+        .then((unlisten) => {
+          if (disposed) {
+            unlisten();
+          } else {
+            this.unlistenGpuExit = unlisten;
+          }
+        })
+        .catch(() => undefined);
+    });
+  }
+
+  private scheduleCanvasRecovery(): void {
+    this.contextLost = true;
+    this.useSoftwareCanvas = true;
+    this.stopLoop();
+    if (this.recoveryTimer !== null) return;
+    this.recoveryTimer = setTimeout(() => {
+      this.recoveryTimer = null;
+      if (!untracked(() => this.active())) return;
+      this.ngZone.run(() => this.canvasRevision.update((v) => v + 1));
+    }, 120);
+  }
+
   private initEnvironmentObservers(): void {
     if (typeof document !== 'undefined') {
       const root = document.documentElement;
@@ -409,8 +460,12 @@ export class PitchGuideRibbon {
     const samples = this.readRecentSamples(nowPerfMs - LOOK_BACK_MS);
     const startSec = this.practiceLoop.startSec();
     const endSec = this.practiceLoop.endSec();
+    const difficulty = this.playbackSettings.scoringDifficulty();
+    const octaveFold =
+      difficulty === 'casual' ||
+      (difficulty === 'standard' && !this.playbackSettings.scoringStrictUnison());
 
-    this.renderer.render(
+    const rendered = this.renderer.render(
       nowPerfMs,
       nowSongMs,
       {
@@ -427,6 +482,8 @@ export class PitchGuideRibbon {
         showWords: this.showWords(),
         expanded: this.expanded(),
         isPlaying: this.playing(),
+        difficulty,
+        octaveFold,
         loopStartMs: startSec !== null ? startSec * 1000 : null,
         loopEndMs: endSec !== null ? endSec * 1000 : null,
         loopEnabled: this.practiceLoop.activeLoop(),
@@ -436,6 +493,9 @@ export class PitchGuideRibbon {
       this.canvasShellRef()?.nativeElement ?? null,
       this.mode() === 'practice' ? this.onTelemetry : undefined,
     );
+    if (!rendered) {
+      this.scheduleCanvasRecovery();
+    }
   }
 
   private startLoop(): void {

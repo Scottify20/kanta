@@ -235,16 +235,16 @@ const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 
 
 export const SENSITIVITY_PRESETS: Record<MicSensitivity, SensitivityPreset> = {
   sensitive: {
-    rmsDbThreshold: -44,
-    noiseMarginDb: 6,
-    clarityThreshold: 0.55,
+    rmsDbThreshold: -47,
+    noiseMarginDb: 5.5,
+    clarityThreshold: 0.50,
     attackMs: 70,
     releaseMs: 360,
   },
   balanced: {
-    rmsDbThreshold: -38,
-    noiseMarginDb: 7.5,
-    clarityThreshold: 0.63,
+    rmsDbThreshold: -41,
+    noiseMarginDb: 7.0,
+    clarityThreshold: 0.58,
     attackMs: 85,
     releaseMs: 320,
   },
@@ -529,6 +529,9 @@ export class LivePitchTracker {
   private readonly history: number[] = [];
   private lastAcceptedMidi: number | null = null;
   private pendingJumpMidi: number | null = null;
+  private pendingJumpSinceMs = 0;
+  private prevAltMidi: number | null = null;
+  private prevAltAtMs = -Infinity;
 
   get historyLength(): number {
     return this.history.length;
@@ -538,6 +541,9 @@ export class LivePitchTracker {
     this.history.length = 0;
     this.lastAcceptedMidi = null;
     this.pendingJumpMidi = null;
+    this.pendingJumpSinceMs = 0;
+    this.prevAltMidi = null;
+    this.prevAltAtMs = -Infinity;
   }
 
   update(
@@ -550,39 +556,76 @@ export class LivePitchTracker {
     if (frameVoiced && hz > 0) {
       const rawMidi = hzToFractionalMidi(hz);
       let emitFramePitch = true;
+      const isReturnAlt =
+        this.prevAltMidi !== null &&
+        nowMs - this.prevAltAtMs <= 350 &&
+        Math.abs(rawMidi - this.prevAltMidi) <= 1.2 &&
+        clarity >= 0.72;
 
-      if (this.lastAcceptedMidi === null && clarity < 0.74) {
-        // Phrase-onset consonant spike guard (confirms on 2nd consecutive frame).
+      if (this.lastAcceptedMidi === null && clarity < 0.72) {
+        // Phrase-onset consonant spike guard (time-based >= 16 ms confirmation).
         if (this.pendingJumpMidi !== null && Math.abs(rawMidi - this.pendingJumpMidi) <= 2.0) {
-          this.pendingJumpMidi = null;
-          this.history.length = 0;
+          if (nowMs - this.pendingJumpSinceMs >= 16) {
+            this.pendingJumpMidi = null;
+            this.pendingJumpSinceMs = 0;
+            this.history.length = 0;
+          } else {
+            this.pendingJumpMidi = 0.5 * (this.pendingJumpMidi + rawMidi);
+            emitFramePitch = false;
+          }
         } else {
           this.pendingJumpMidi = rawMidi;
+          this.pendingJumpSinceMs = nowMs;
           emitFramePitch = false;
         }
       } else if (this.lastAcceptedMidi !== null) {
         const jump = Math.abs(rawMidi - this.lastAcceptedMidi);
-        const needsConfirm = (jump > 5.0 && clarity < 0.95) || (jump > 2.5 && clarity < 0.85);
-        if (needsConfirm) {
-          if (this.pendingJumpMidi !== null && Math.abs(rawMidi - this.pendingJumpMidi) <= 2.0) {
-            this.pendingJumpMidi = null;
-            this.history.length = 0;
-          } else {
-            this.pendingJumpMidi = rawMidi;
-            emitFramePitch = false;
-          }
-        } else {
+        if (isReturnAlt && jump >= 1.2) {
+          // Returning to a recently sung pitch during rapid A<->B alternation: lock immediately.
           this.pendingJumpMidi = null;
-          if (jump > 2.5 && clarity >= 0.90) {
-            // Clean high-clarity melodic leap — reset median history for crisp transition.
-            this.history.length = 0;
+          this.pendingJumpSinceMs = 0;
+          this.history.length = 0;
+        } else {
+          let reqMs = 0;
+          if (jump > 5.0 && clarity < 0.93) {
+            reqMs = 20;
+          } else if (jump > 2.5 && clarity < 0.82) {
+            reqMs = 11;
+          }
+          if (reqMs > 0) {
+            if (this.pendingJumpMidi !== null && Math.abs(rawMidi - this.pendingJumpMidi) <= 2.0) {
+              if (nowMs - this.pendingJumpSinceMs >= reqMs) {
+                this.pendingJumpMidi = null;
+                this.pendingJumpSinceMs = 0;
+                this.history.length = 0;
+              } else {
+                this.pendingJumpMidi = 0.5 * (this.pendingJumpMidi + rawMidi);
+                emitFramePitch = false;
+              }
+            } else {
+              this.pendingJumpMidi = rawMidi;
+              this.pendingJumpSinceMs = nowMs;
+              emitFramePitch = false;
+            }
+          } else {
+            this.pendingJumpMidi = null;
+            this.pendingJumpSinceMs = 0;
+            if (jump >= 1.3 && clarity >= 0.76) {
+              // Crisp fast-run melodic step — reset median history to prevent smear or peak clipping.
+              this.history.length = 0;
+            }
           }
         }
       } else {
         this.pendingJumpMidi = null;
+        this.pendingJumpSinceMs = 0;
       }
 
       if (emitFramePitch) {
+        if (this.lastAcceptedMidi !== null && Math.abs(rawMidi - this.lastAcceptedMidi) >= 1.2) {
+          this.prevAltMidi = this.lastAcceptedMidi;
+          this.prevAltAtMs = nowMs;
+        }
         this.lastAcceptedMidi = rawMidi;
         this.history.push(rawMidi);
         if (this.history.length > 3) {
@@ -607,8 +650,11 @@ export class LivePitchTracker {
     if (nowMs - lastVoicedPerfMs > 140) {
       this.history.length = 0;
       this.pendingJumpMidi = null;
+      this.pendingJumpSinceMs = 0;
       if (nowMs - lastVoicedPerfMs > 240) {
         this.lastAcceptedMidi = null;
+        this.prevAltMidi = null;
+        this.prevAltAtMs = -Infinity;
       }
     }
     return { midi: null, hz: null, note: null };

@@ -458,6 +458,84 @@ describe('PitchRibbonRenderer latency-aligned short note hit fill & orb smoothin
     expect(renderer.smoothedOrbMidi).toBeLessThan(67);
   });
 
+  it('fills short 100 ms capsules via boundary neighbor snap when samples land 35 ms past the bar edge', () => {
+    const noop = () => {};
+    const fakeGrad = { addColorStop: noop };
+    const ctx = {
+      setTransform: noop,
+      clearRect: noop,
+      fillRect: noop,
+      beginPath: noop,
+      closePath: noop,
+      moveTo: noop,
+      lineTo: noop,
+      arc: noop,
+      arcTo: noop,
+      bezierCurveTo: noop,
+      fill: noop,
+      stroke: noop,
+      setLineDash: noop,
+      fillText: noop,
+      measureText: () => ({ width: 20 }),
+      createLinearGradient: () => fakeGrad,
+      globalCompositeOperation: 'source-over',
+      globalAlpha: 1,
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+      lineCap: 'butt',
+      lineJoin: 'miter',
+      font: '',
+      textAlign: 'left',
+      textBaseline: 'alphabetic',
+    };
+    const fakeCanvas = { width: 0, height: 0, getContext: () => ctx };
+    const renderer = new PitchRibbonRenderer(fakeCanvas);
+    renderer.resize(800, 180, 16);
+
+    const guide = decodePitchGuide({
+      schema: 'kanta.pitch_guide',
+      version: 2,
+      tier: 1,
+      source: 'midi',
+      status: 'ready',
+      duration_ms: 5000,
+      key_tonic: 'C',
+      key_mode: 'major',
+      scale_pitch_classes: [0, 2, 4, 5, 7, 9, 11],
+      notes: [makeNote(1000, 1100, 64), makeNote(1120, 1220, 69)],
+      contour: null,
+    });
+
+    const state = {
+      guide,
+      timedWords: [],
+      lyrics: null,
+      lyricsOffsetMs: 0,
+      mode: 'ribbon',
+      transposeSemitones: 0,
+      tempo: 1,
+      accentColor: '#4ade80',
+      reducedGlass: false,
+      reducedMotion: false,
+      showWords: false,
+      expanded: false,
+      isPlaying: true,
+      difficulty: 'casual',
+      octaveFold: true,
+      loopStartMs: null,
+      loopEndMs: null,
+      loopEnabled: false,
+      countInSec: 0,
+    };
+
+    // Sample arrives at 1135 ms (35 ms past the 1000..1100 short bar, inside next bar 69) singing MIDI 64.
+    const samples = [makeSample(1160, 64, 1135)];
+    renderer.render(1180, 1180, state, samples, null);
+
+    expect(renderer.noteHitFill.get(0)).toBeGreaterThanOrEqual(0.65);
+  });
+
   it('guards context loss, collapses zero-dx trail points, clamps offscreen capsules, and zeroes canvas on dispose', () => {
     const noop = () => {};
     let lost = false;
@@ -810,6 +888,52 @@ describe('LivePitchTracker stability and leap tracking', () => {
     expect(tracker.update(false, 0, 0, 520, 260).midi).toBeNull();
     expect(tracker.update(true, midiToHz(72), 0.80, 540, 540).midi).toBeCloseTo(72, 2);
   });
+
+  it('tracks a rapid 95 ms melodic run without median clipping while rejecting 10 ms single-frame spikes', () => {
+    const tracker = new LivePitchTracker();
+    const run = [60, 62, 64, 67, 69, 67, 64, 60, 72, 60];
+    let t = 0;
+
+    for (const target of run) {
+      let locked = false;
+      for (let f = 0; f < 9; f++) {
+        t += 10;
+        const res = tracker.update(true, midiToHz(target), 0.94, t, t);
+        if (res.midi !== null && Math.abs(res.midi - target) <= 0.15) {
+          locked = true;
+        }
+      }
+      expect(locked).toBe(true);
+    }
+
+    // 10 ms isolated +7 st low-clarity crack must be rejected cleanly.
+    const crack = tracker.update(true, midiToHz(67), 0.78, t + 10, t + 10);
+    expect(crack.midi).toBeNull();
+    const back = tracker.update(true, midiToHz(60), 0.94, t + 20, t + 20);
+    expect(back.midi).toBeCloseTo(60, 1);
+  });
+
+  it('locks instantly on rapid 80 ms A<->B alternations at moderate clarity while rejecting 8 ms spikes', () => {
+    const tracker = new LivePitchTracker();
+    const pattern = [60, 64, 60, 64, 67, 62, 67, 62];
+    let t = 0;
+
+    for (const target of pattern) {
+      let locked = false;
+      for (let f = 0; f < 10; f++) {
+        t += 8;
+        const res = tracker.update(true, midiToHz(target), 0.76, t, t);
+        if (res.midi !== null && Math.abs(res.midi - target) <= 0.15) {
+          locked = true;
+        }
+      }
+      expect(locked).toBe(true);
+    }
+
+    // Isolated 8 ms +7 st spike at moderate clarity (0.76) must still be rejected.
+    const spike = tracker.update(true, midiToHz(69), 0.76, t + 8, t + 8);
+    expect(spike.midi).toBeNull();
+  });
 });
 
 describe('shouldAcceptNativeSeq & NativeFrameClock', () => {
@@ -893,7 +1017,8 @@ describe('mic-pitch-processor.js MPM_v3 worklet', () => {
         sig[i] = 0.45 * Math.sin((2 * Math.PI * freq * i) / sr);
       }
       feed(sig);
-      const settled = messages.slice(3);
+      // Skip until the 2048-sample (42.7 ms) fallback window is completely filled (6 * 384 = 2304 >= 2048).
+      const settled = messages.slice(6);
       expect(settled.length).toBeGreaterThan(3);
       for (const m of settled) {
         expect(m.voiced).toBe(true);
@@ -922,8 +1047,8 @@ describe('mic-pitch-processor.js MPM_v3 worklet', () => {
     }
 
     feed(sig);
-    // Hop size = 1024 samples -> ~21.33 ms/frame. Check settled interior frames of each 350 ms segment.
-    const hopMs = (1024 / sr) * 1000;
+    // Hop size = 384 samples -> 8.0 ms/frame. Check settled interior frames of each 350 ms segment.
+    const hopMs = (384 / sr) * 1000;
     for (let s = 0; s < segMidis.length; s++) {
       const target = segMidis[s];
       const t0 = s * 350 + 90;
@@ -939,5 +1064,174 @@ describe('mic-pitch-processor.js MPM_v3 worklet', () => {
         expect(errCents).toBeLessThan(15);
       }
     }
+  });
+
+  it('tracks all 10 rapid 95 ms harmonic short bars within 25 cents', () => {
+    const sr = 48000;
+    const { messages, feed } = loadWorkletProcessor(sr);
+    const segMidis = [60, 62, 64, 67, 69, 67, 64, 60, 72, 60];
+    const segMs = 95;
+    const segSamples = Math.round((sr * segMs) / 1000);
+    const sig = new Float32Array(segSamples * segMidis.length);
+    const midiOf = (hz) => 69 + 12 * Math.log2(hz / 440);
+
+    let phase = 0;
+    let outIdx = 0;
+    for (const m of segMidis) {
+      const hz = 440 * 2 ** ((m - 69) / 12);
+      for (let i = 0; i < segSamples; i++) {
+        const env = Math.min(1, i / 180, (segSamples - 1 - i) / 180);
+        phase += (2 * Math.PI * hz) / sr;
+        sig[outIdx++] =
+          env * 0.28 * (0.7 * Math.sin(phase) + 0.5 * Math.sin(2 * phase) + 0.25 * Math.sin(3 * phase));
+      }
+    }
+
+    feed(sig);
+    const hopMs = (384 / sr) * 1000;
+    const halfWinMs = (0.5 * 576 * 2 * 1000) / sr;
+    for (let s = 0; s < segMidis.length; s++) {
+      const target = segMidis[s];
+      const t0 = s * segMs;
+      const t1 = (s + 1) * segMs;
+      const hit = messages.some((m, idx) => {
+        const frameCenterMs = (idx + 1) * hopMs - halfWinMs;
+        return (
+          m.voiced &&
+          frameCenterMs >= t0 &&
+          frameCenterMs <= t1 &&
+          Math.abs(midiOf(m.hz) - target) * 100 < 25
+        );
+      });
+      expect(hit).toBe(true);
+    }
+  });
+
+  it('tracks 80 ms rapid alternations via 24 ms sub-window and preserves E2 low bass via 42.7 ms fallback', () => {
+    const sr = 48000;
+    const midiOf = (hz) => 69 + 12 * Math.log2(hz / 440);
+
+    // 1. 80 ms rapid alternation trill
+    const { messages: trillMsgs, feed: feedTrill } = loadWorkletProcessor(sr);
+    const segMidis = [60, 64, 60, 64, 67, 62, 67, 62, 72, 60];
+    const segMs = 80;
+    const segSamples = Math.round((sr * segMs) / 1000);
+    const sig = new Float32Array(segSamples * segMidis.length);
+    let phase = 0;
+    let outIdx = 0;
+    for (const m of segMidis) {
+      const hz = 440 * 2 ** ((m - 69) / 12);
+      for (let i = 0; i < segSamples; i++) {
+        const env = Math.min(1, i / 140, (segSamples - 1 - i) / 140);
+        phase += (2 * Math.PI * hz) / sr;
+        sig[outIdx++] =
+          env * 0.28 * (0.7 * Math.sin(phase) + 0.5 * Math.sin(2 * phase) + 0.25 * Math.sin(3 * phase));
+      }
+    }
+    feedTrill(sig);
+    const hopMs = (384 / sr) * 1000;
+    const fastHalfWinMs = (0.5 * 576 * 2 * 1000) / sr;
+    for (let s = 0; s < segMidis.length; s++) {
+      const target = segMidis[s];
+      const t0 = s * segMs;
+      const t1 = (s + 1) * segMs;
+      const hit = trillMsgs.some((m, idx) => {
+        const centerMs = (idx + 1) * hopMs - fastHalfWinMs;
+        return (
+          m.voiced &&
+          centerMs >= t0 - 12 &&
+          centerMs <= t1 + 12 &&
+          Math.abs(midiOf(m.hz) - target) * 100 < 25
+        );
+      });
+      expect(hit).toBe(true);
+    }
+
+    // 2. Low bass E2 (82.41 Hz) still tracks accurately via 42.7 ms fallback
+    const { messages: bassMsgs, feed: feedBass } = loadWorkletProcessor(sr);
+    const bassSig = new Float32Array(Math.round(sr * 0.25));
+    for (let i = 0; i < bassSig.length; i++) {
+      bassSig[i] = 0.45 * Math.sin((2 * Math.PI * 82.41 * i) / sr);
+    }
+    feedBass(bassSig);
+    const settledBass = bassMsgs.slice(5);
+    expect(settledBass.length).toBeGreaterThan(5);
+    for (const m of settledBass) {
+      expect(m.voiced).toBe(true);
+      expect(Math.abs(midiOf(m.hz) - midiOf(82.41)) * 100).toBeLessThan(15);
+    }
+  });
+});
+
+describe('PitchRibbonRenderer GPU recovery contract', () => {
+  it('supports softwareFallback (willReadFrequently) and returns false when context is lost', () => {
+    const requestedOptions = [];
+    let lost = false;
+    const noop = () => {};
+    const ctx = {
+      isContextLost: () => lost,
+      setTransform: noop,
+      clearRect: noop,
+      fillRect: noop,
+      beginPath: noop,
+      closePath: noop,
+      moveTo: noop,
+      lineTo: noop,
+      arc: noop,
+      arcTo: noop,
+      bezierCurveTo: noop,
+      fill: noop,
+      stroke: noop,
+      setLineDash: noop,
+      fillText: noop,
+      measureText: () => ({ width: 20 }),
+      createLinearGradient: () => ({ addColorStop: noop }),
+      globalCompositeOperation: 'source-over',
+      globalAlpha: 1,
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+      lineCap: 'butt',
+      lineJoin: 'miter',
+      font: '',
+      textAlign: 'left',
+      textBaseline: 'alphabetic',
+    };
+    const fakeCanvas = {
+      width: 0,
+      height: 0,
+      getContext: (_type, opts) => {
+        requestedOptions.push(opts);
+        return ctx;
+      },
+    };
+    const renderer = new PitchRibbonRenderer(fakeCanvas, true);
+    expect(requestedOptions[0]).toEqual({ alpha: true, willReadFrequently: true });
+    renderer.resize(640, 160, 16);
+
+    const state = {
+      guide: null,
+      timedWords: [],
+      lyrics: null,
+      lyricsOffsetMs: 0,
+      mode: 'ribbon',
+      transposeSemitones: 0,
+      tempo: 1,
+      accentColor: '#4ade80',
+      reducedGlass: false,
+      reducedMotion: false,
+      showWords: false,
+      expanded: false,
+      isPlaying: true,
+      loopStartMs: null,
+      loopEndMs: null,
+      loopEnabled: false,
+      countInSec: 0,
+    };
+
+    expect(renderer.render(100, 1000, state, [], null)).toBe(true);
+    lost = true;
+    expect(renderer.isContextLost()).toBe(true);
+    expect(renderer.render(116, 1016, state, [], null)).toBe(false);
   });
 });

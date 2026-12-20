@@ -306,7 +306,7 @@ export class Backdrop {
       canvas = document.createElement('canvas');
       canvas.width = 320;
       canvas.height = 180;
-      const ctx = canvas.getContext('2d');
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
       if (!ctx) return null;
 
       const w = canvas.width;
@@ -340,7 +340,7 @@ export class Backdrop {
         tiny = document.createElement('canvas');
         tiny.width = 24;
         tiny.height = 14;
-        const tctx = tiny.getContext('2d');
+        const tctx = tiny.getContext('2d', { willReadFrequently: true });
         if (tctx) {
           tctx.imageSmoothingEnabled = true;
           tctx.imageSmoothingQuality = 'high';

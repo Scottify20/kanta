@@ -10,7 +10,7 @@ use tauri::ipc::Channel;
 
 use super::params::{MonitorParams, MonitorStatus, NativePitchTelemetryFrame, PitchTelemetryConfig};
 
-const PITCH_QUEUE_CAP: usize = 64;
+const PITCH_QUEUE_CAP: usize = 96;
 
 /// Lock-free telemetry written by the real-time audio render thread and read on status queries.
 struct MonitorTelemetry {
@@ -1199,7 +1199,7 @@ mod win_impl {
                     let cap_status = Arc::clone(&status_ref);
                     let cap_pitch_enabled = Arc::clone(&pitch_enabled_ref);
                     let cap_pitch_wake = Arc::clone(&pitch_wake_ref);
-                    let cap_pitch_hop = ((post_sr as f32 * 0.020).round() as usize).max(64);
+                    let cap_pitch_hop = ((post_sr as f32 * 0.008).round() as usize).max(64);
                     let cap_thread = thread::Builder::new()
                         .name("kanta-wasapi-capture".into())
                         .spawn(move || {

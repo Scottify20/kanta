@@ -107,7 +107,9 @@
   }
 
   <div #canvasShell class="ribbon-canvas-shell">
-    <canvas #ribbonCanvas class="ribbon-canvas"></canvas>
+    @for (rev of [canvasRevision()]; track rev) {
+      <canvas #ribbonCanvas class="ribbon-canvas"></canvas>
+    }
 
     @if (canExpand()) {
       <button

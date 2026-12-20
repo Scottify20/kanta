@@ -914,6 +914,63 @@ class StemSplitHealthTests(unittest.TestCase):
             self.assertEqual(len(payload["notes"]), 10)
             self.assertTrue(all(n["start_ms"] >= 10000 for n in payload["notes"]))
 
+    def test_tier1_fuses_real_vocal_contour_and_demotes_phantom_midi_notes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            song_dir = Path(tmp).resolve() / "Artist" / "Album" / "Song"
+            stems = song_dir / "stems"
+            stems.mkdir(parents=True)
+            (song_dir / "Song.flac").write_bytes(b"audio")
+            (stems / "Song (Lead Vocals).flac").write_bytes(b"lead-vocals")
+
+            # 8 vocal-backed notes (1000..9000 ms, note 0 is 1000 ms long with vibrato)
+            # + 2 phantom instrumental MIDI notes far in silence (14000..16000 ms).
+            midi_notes = [
+                {"start_ms": 1000, "end_ms": 2000, "midi": 64, "velocity": 0.8},
+            ] + [
+                {"start_ms": 2200 + i * 700, "end_ms": 2700 + i * 700, "midi": 64, "velocity": 0.8}
+                for i in range(7)
+            ] + [
+                {"start_ms": 14000, "end_ms": 14500, "midi": 67, "velocity": 0.8},
+                {"start_ms": 15000, "end_ms": 15500, "midi": 69, "velocity": 0.8},
+            ]
+            fake_midi = {
+                "source": "midi_aligned",
+                "alignment_confidence": 0.96,
+                "octave_shift": 0,
+                "musical_key": "C major",
+                "duration_ms": 18000,
+                "notes": midi_notes,
+            }
+
+            n_frames = 900  # 18 s at 20 ms hop
+            midi_vals = np.full(n_frames, np.nan, dtype=np.float32)
+            voiced = np.zeros(n_frames, dtype=bool)
+            # Note 0 (50..100): vibrato at 5.5 Hz, ±45 cents around MIDI 64
+            t_v = np.arange(50, dtype=np.float64) * 0.02
+            midi_vals[50:100] = (64.0 + 0.45 * np.sin(2.0 * math.pi * 5.5 * t_v)).astype(np.float32)
+            voiced[50:100] = True
+            for i in range(7):
+                f0 = (2200 + i * 700) // 20
+                f1 = (2700 + i * 700) // 20
+                midi_vals[f0:f1] = 64.0
+                voiced[f0:f1] = True
+
+            fake_track = _make_synthetic_track(midi_vals, voiced, hop_ms=GUIDE_HOP_MS)
+            with (
+                patch.object(pitch_guide, "build_midi_pitch_reference", return_value=fake_midi),
+                patch.object(pitch_guide, "_track_vocal_f0", return_value=fake_track),
+                patch.object(pitch_guide, "batch_gpu_use", return_value=nullcontext()),
+            ):
+                payload = pitch_guide.build_and_save_pitch_guide(song_dir, force=True, mode="audio")
+
+            self.assertEqual(payload["version"], pitch_guide.PITCH_GUIDE_VERSION)
+            self.assertEqual(payload["tier"], 1)
+            self.assertTrue(payload["flags"]["artist_contour_fused"])
+            self.assertTrue(payload["notes"][0]["vibrato"])
+            self.assertEqual(payload["notes"][8]["confidence"], 0.25)
+            self.assertEqual(payload["notes"][9]["confidence"], 0.25)
+            self.assertGreater(payload["notes"][0]["confidence"], 0.8)
+
 
 if __name__ == "__main__":
     unittest.main()

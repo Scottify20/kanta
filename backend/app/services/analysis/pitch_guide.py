@@ -25,7 +25,9 @@ from app.services.analysis.vocal_pitch import (
     classify_stem_split_health,
     compute_lead_dominance,
     compute_stereo_center_dominance,
+    detect_glide,
     detect_spoken_frames,
+    detect_vibrato,
     estimate_harmonic_periodicity,
     frame_loudness_db,
     fuse_stereo_stems,
@@ -51,7 +53,7 @@ from app.services.separation.runtime import batch_gpu_use, is_separation_active
 logger = logging.getLogger(__name__)
 
 PITCH_GUIDE_SCHEMA = "kanta.pitch_guide"
-PITCH_GUIDE_VERSION = 3
+PITCH_GUIDE_VERSION = 4
 PITCH_GUIDE_FILE = "pitch_guide.json.gz"
 PITCH_GUIDE_MIDI_FILE = "pitch_guide_midi.json.gz"
 CONTOUR_ENCODING = "zigzag-varint-b64"
@@ -631,6 +633,7 @@ def _build_payload(
     stem_split_health: Optional[str] = None,
     lead_coverage_ratio: Optional[float] = None,
     backing_dominance_ratio: Optional[float] = None,
+    artist_contour_fused: bool = False,
     time_base: str = "original",
 ) -> dict[str, Any]:
     payload: dict[str, Any] = {
@@ -660,6 +663,7 @@ def _build_payload(
             ),
             "lead_yield_fallback": bool(lead_yield_fallback),
             "dual_stem_recovered_frames": int(dual_stem_recovered_frames),
+            "artist_contour_fused": bool(artist_contour_fused),
         },
         "notes": notes,
         "contour": contour,
@@ -783,7 +787,74 @@ def _extract_pitch_guide(
                 "recovered": False,
             })
         dur_ms = max(sc_dur_ms, int(midi_ref.get("duration_ms") or 0), notes_out[-1]["end_ms"])
-        contour = _synthesize_midi_contour(notes_out, dur_ms)
+        contour: Optional[dict[str, Any]] = None
+        artist_contour_fused = False
+
+        if mode != "midi":
+            primary, full, _backing = _find_vocal_stems_lazy(song_dir)
+            vocal_stem = (
+                primary
+                if (primary is not None and primary.is_file())
+                else (full if (full is not None and full.is_file()) else None)
+            )
+            if vocal_stem is not None and not (preemptible and is_separation_active()):
+                try:
+                    combined_stem = "(lead vocals)" not in vocal_stem.stem.casefold()
+                    with batch_gpu_use():
+                        track = _track_vocal_f0(vocal_stem, combined=combined_stem, check=None)
+                    grid = resample_pitch_track(
+                        track["times_s"],
+                        track["hz"],
+                        track["voiced"],
+                        track["conf"],
+                        track["db"],
+                        hop_ms=GUIDE_HOP_MS,
+                    )
+                    t_ms = grid["t_ms"]
+                    midi_arr = grid["midi"]
+                    voiced_arr = grid["voiced"]
+                    conf_arr = grid["conf"]
+                    if t_ms.size > 0 and int(np.sum(voiced_arr)) >= 20:
+                        midi_arr, voiced_arr, scrub_soft = scrub_harmony_jumps(
+                            midi_arr, voiced_arr, hop_ms=GUIDE_HOP_MS
+                        )
+                        soft_mask = scrub_soft | (voiced_arr & (conf_arr < SOFT_CONF_THRESHOLD))
+                        states = np.zeros(t_ms.size, dtype=np.uint8)
+                        states[voiced_arr] = STATE_VOICED
+                        states[voiced_arr & soft_mask] = STATE_SOFT
+                        artist_contour = encode_contour(t_ms, midi_arr, states, hop_ms=GUIDE_HOP_MS)
+                        if artist_contour is not None:
+                            contour = artist_contour
+                            artist_contour_fused = True
+                            backed_flags: list[bool] = []
+                            for note in notes_out:
+                                i0 = int(np.searchsorted(t_ms, note["start_ms"] - 350, side="left"))
+                                i1 = int(np.searchsorted(t_ms, note["end_ms"] + 350, side="right"))
+                                has_v = bool(np.any(voiced_arr[i0:i1]))
+                                backed_flags.append(has_v)
+                                if has_v:
+                                    n0 = int(np.searchsorted(t_ms, note["start_ms"], side="left"))
+                                    n1 = int(np.searchsorted(t_ms, note["end_ms"], side="right"))
+                                    seg_v = voiced_arr[n0:n1] & np.isfinite(midi_arr[n0:n1])
+                                    seg_m = midi_arr[n0:n1][seg_v]
+                                    if seg_m.size >= 10:
+                                        if detect_vibrato(seg_m, hop_ms=GUIDE_HOP_MS) is not None:
+                                            note["vibrato"] = True
+                                        else:
+                                            is_glide, _ = detect_glide(seg_m, hop_ms=GUIDE_HOP_MS)
+                                            if is_glide:
+                                                note["glide"] = True
+                            backed_count = sum(1 for ok in backed_flags if ok)
+                            if backed_count >= max(8, int(math.ceil(0.5 * len(notes_out)))):
+                                for note, ok in zip(notes_out, backed_flags):
+                                    if not ok:
+                                        note["confidence"] = 0.25
+                except Exception as exc:
+                    logger.debug("Tier-1 artist contour fusion skipped: %s", exc)
+
+        if contour is None:
+            contour = _synthesize_midi_contour(notes_out, dur_ms)
+
         return _build_payload(
             tier=1,
             source=str(midi_ref["source"]),
@@ -800,6 +871,7 @@ def _extract_pitch_guide(
             alignment_confidence=align_conf,
             notes=notes_out,
             contour=contour,
+            artist_contour_fused=artist_contour_fused,
             time_base=time_base,
         )
 

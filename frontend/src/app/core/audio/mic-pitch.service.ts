@@ -108,9 +108,9 @@ export type {
 export { hzToFractionalMidi, midiToNoteName };
 
 const UI_TELEMETRY_INTERVAL_MS = 90;
-const PITCH_SAMPLE_BUFFER_CAPACITY = 160;
+const PITCH_SAMPLE_BUFFER_CAPACITY = 384;
 const PITCH_SAMPLE_MAX_AGE_MS = 2500;
-const WORKLET_WINDOW_LATENCY_MS = 32;
+const WORKLET_WINDOW_LATENCY_MS = 17;
 const LN10_OVER_20 = Math.LN10 / 20;
 
 function makeZeroLatencySoftClipperCurve(): Float32Array<ArrayBuffer> {
@@ -2216,6 +2216,7 @@ export class MicPitchService {
           playbackGainScale,
           echoCancellation: this.echoCancellation(),
           monitoringHeadphones: this.monitorEnabled(),
+          currentlyVoiced: this.lastVoicedPerfMs > 0 && now - this.lastVoicedPerfMs <= 140,
           sensitivity: this.sensitivity(),
           baseRmsThresholdDb: preset.rmsDbThreshold,
           baseNoiseMarginDb: preset.noiseMarginDb,
@@ -2268,7 +2269,7 @@ export class MicPitchService {
       typeof this.audioPlayer.getOutputLatencySeconds === 'function'
         ? this.audioPlayer.getOutputLatencySeconds() * 1000
         : this.audioPlayer.getStemOutputLatencySeconds() * 1000;
-    const filterLagMs = this.pitchTracker.historyLength >= 3 ? (input.fromNative ? 20 : 21) : 0;
+    const filterLagMs = this.pitchTracker.historyLength >= 3 ? 8 : 0;
     const manualOffsetMs = this.pitchSyncOffsetMs();
     const totalCompMs = inputLatencyMs + playbackOutMs + filterLagMs + manualOffsetMs;
     const capturedPerfMs = now - Math.max(0, inputLatencyMs + filterLagMs + manualOffsetMs);

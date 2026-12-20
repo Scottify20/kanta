@@ -11,6 +11,7 @@ export interface PitchGuideFlags {
   alignment_confidence?: number | null;
   lead_yield_fallback?: boolean;
   dual_stem_recovered_frames?: number;
+  artist_contour_fused?: boolean;
 }
 
 export interface PitchGuideNote {
@@ -106,6 +107,8 @@ export interface BleedGateInput {
   echoCancellation: boolean;
   /** True when live headphone monitoring is active (reduces false speaker-bleed rejections). */
   monitoringHeadphones?: boolean;
+  /** True while the singer is actively voiced (applies Schmitt-trigger sustain hysteresis). */
+  currentlyVoiced?: boolean;
   sensitivity: 'sensitive' | 'balanced' | 'strict';
   baseRmsThresholdDb: number;
   baseNoiseMarginDb: number;
@@ -728,17 +731,33 @@ export function computeSpectralBleedMetrics(
 export function evaluateBleedGate(input: BleedGateInput): BleedGateResult {
   const playbackActive = !input.echoCancellation && input.playbackGainScale > 0.05;
   const onHeadphones = Boolean(input.monitoringHeadphones);
-  const bleedLiftDb = playbackActive
+  const sustaining = Boolean(input.currentlyVoiced);
+  let bleedLiftDb = playbackActive
     ? onHeadphones
       ? Math.min(7, 1.5 + input.playbackGainScale * 3.5)
       : Math.min(13, 3.0 + input.playbackGainScale * 7.5)
     : 0;
-  const effectiveFloorDb = Math.max(
-    input.baseRmsThresholdDb,
-    Math.min(-14, input.calibratedFloorDb + input.baseNoiseMarginDb + bleedLiftDb),
+  // Harmonic-aware quiet-voice rescue: reduce speaker-bleed lift when the frame is clearly periodic and vocal-band dominant.
+  if (
+    playbackActive &&
+    input.clarity >= 0.72 &&
+    input.hnrDb >= 4.5 &&
+    input.vocalBandRatio >= 0.45
+  ) {
+    bleedLiftDb = Math.max(0, bleedLiftDb - 4.5);
+  }
+  const sustainDbOffset = sustaining ? 3.5 : 0;
+  const effectiveFloorDb =
+    Math.max(
+      input.baseRmsThresholdDb,
+      Math.min(-14, input.calibratedFloorDb + input.baseNoiseMarginDb + bleedLiftDb),
+    ) - sustainDbOffset;
+  const effectiveClarityThreshold = Math.max(
+    0.42,
+    input.baseClarityThreshold - (sustaining ? 0.06 : 0),
   );
 
-  if (input.workletDb < effectiveFloorDb || input.clarity < input.baseClarityThreshold) {
+  if (input.workletDb < effectiveFloorDb || input.clarity < effectiveClarityThreshold) {
     return {
       accepted: false,
       bleedRejected: playbackActive && input.workletDb >= input.baseRmsThresholdDb,
@@ -747,13 +766,14 @@ export function evaluateBleedGate(input: BleedGateInput): BleedGateResult {
   }
 
   if (playbackActive) {
-    const minHnrDb = onHeadphones
+    const baseMinHnrDb = onHeadphones
       ? 1.9
       : input.sensitivity === 'strict'
         ? 4.0
         : input.sensitivity === 'sensitive'
           ? 2.4
           : 2.8;
+    const minHnrDb = Math.max(1.2, baseMinHnrDb - (sustaining ? 0.6 : 0));
     const minVocalRatio = onHeadphones
       ? 0.40
       : input.sensitivity === 'strict'

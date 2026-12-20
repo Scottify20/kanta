@@ -9,7 +9,7 @@ use audio_monitor::{
   mic_monitor_subscribe_pitch_telemetry, AudioMonitorState,
 };
 use serde::{Deserialize, Serialize};
-use tauri::{window::Color, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
+use tauri::{window::Color, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_shell::{
   process::{CommandChild, CommandEvent},
   ShellExt,
@@ -507,11 +507,13 @@ fn configure_webview_permissions(window: &tauri::WebviewWindow) {
     COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY,
     COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
     COREWEBVIEW2_PERMISSION_STATE_ALLOW, COREWEBVIEW2_PROCESS_FAILED_KIND,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED,
     COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
   };
   use webview2_com::{PermissionRequestedEventHandler, ProcessFailedEventHandler};
 
-  let _ = window.with_webview(|platform_webview| unsafe {
+  let win_for_fail = window.clone();
+  let _ = window.with_webview(move |platform_webview| unsafe {
     if let Ok(webview) = platform_webview.controller().CoreWebView2() {
       let handler = PermissionRequestedEventHandler::create(Box::new(|_sender, args| {
         if let Some(args) = args {
@@ -532,7 +534,7 @@ fn configure_webview_permissions(window: &tauri::WebviewWindow) {
       let mut token = Default::default();
       let _ = webview.add_PermissionRequested(&handler, &mut token);
 
-      let fail_handler = ProcessFailedEventHandler::create(Box::new(|sender, args| {
+      let fail_handler = ProcessFailedEventHandler::create(Box::new(move |sender, args| {
         if let Some(args) = args {
           let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
           if args.ProcessFailedKind(&mut kind).is_ok() {
@@ -541,6 +543,8 @@ fn configure_webview_permissions(window: &tauri::WebviewWindow) {
               if let Some(wv) = sender {
                 let _ = wv.Reload();
               }
+            } else if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED {
+              let _ = win_for_fail.emit("kanta:gpu-process-exited", ());
             }
           }
         }

@@ -280,6 +280,55 @@ describe('octave continuity prior & speaker bleed rejection', () => {
     });
     expect(headphoneVocal.accepted).toBe(true);
     expect(headphoneVocal.bleedRejected).toBe(false);
+
+    // Quiet harmonic voice (-35 dB, high clarity & HNR) is rescued during playback
+    // while broadband bleed at low HNR/vocalBandRatio stays rejected.
+    const quietHarmonic = evaluateBleedGate({
+      workletDb: -35,
+      calibratedFloorDb: -54,
+      clarity: 0.78,
+      hnrDb: 8.0,
+      vocalBandRatio: 0.72,
+      playbackGainScale: 0.9,
+      echoCancellation: false,
+      sensitivity: 'balanced',
+      baseRmsThresholdDb: -41,
+      baseNoiseMarginDb: 7.0,
+      baseClarityThreshold: 0.58,
+    });
+    expect(quietHarmonic.accepted).toBe(true);
+
+    // Sustain hysteresis holds soft breathy note tails cleanly when currentlyVoiced=true.
+    const coldTail = evaluateBleedGate({
+      workletDb: -34,
+      calibratedFloorDb: -48,
+      clarity: 0.54,
+      hnrDb: 3.1,
+      vocalBandRatio: 0.55,
+      playbackGainScale: 0.7,
+      echoCancellation: false,
+      currentlyVoiced: false,
+      sensitivity: 'balanced',
+      baseRmsThresholdDb: -41,
+      baseNoiseMarginDb: 7.0,
+      baseClarityThreshold: 0.58,
+    });
+    const sustainedTail = evaluateBleedGate({
+      workletDb: -34,
+      calibratedFloorDb: -48,
+      clarity: 0.54,
+      hnrDb: 3.1,
+      vocalBandRatio: 0.55,
+      playbackGainScale: 0.7,
+      echoCancellation: false,
+      currentlyVoiced: true,
+      sensitivity: 'balanced',
+      baseRmsThresholdDb: -41,
+      baseNoiseMarginDb: 7.0,
+      baseClarityThreshold: 0.58,
+    });
+    expect(coldTail.accepted).toBe(false);
+    expect(sustainedTail.accepted).toBe(true);
   });
 });
 
