@@ -22,6 +22,7 @@ import {
   LucideMusic,
   LucidePanelLeft,
   LucideQrCode,
+  LucideSettings,
   LucideUsers,
   LucideX,
 } from '@lucide/angular';
@@ -64,6 +65,7 @@ const EXIT_MORPH_MS = 460;
     LucideQrCode,
     LucideUsers,
     LucideX,
+    LucideSettings,
   ],
   templateUrl: './player.html',
   styleUrl: './player.scss',
@@ -72,7 +74,9 @@ export class Player implements OnDestroy {
   readonly active = input(true);
 
   private readonly searchBar = viewChild(SearchBar);
-  readonly searchActive = computed(() => !!(this.searchBar()?.focused() || this.searchBar()?.open()));
+  readonly searchActive = computed(
+    () => !!(this.searchBar()?.focused() || this.searchBar()?.open()),
+  );
 
   readonly controller = inject(PlayerControllerService);
   readonly layout = inject(LayoutService);
@@ -94,10 +98,15 @@ export class Player implements OnDestroy {
   private readonly announcementArtEl = viewChild<ElementRef<HTMLElement>>('announcementArt');
   private readonly announcementTitleEl = viewChild<ElementRef<HTMLElement>>('announcementTitle');
   private readonly announcementArtistEl = viewChild<ElementRef<HTMLElement>>('announcementArtist');
-  private readonly announcementEyebrowEl = viewChild<ElementRef<HTMLElement>>('announcementEyebrow');
-  private readonly announcementSingersEl = viewChild<ElementRef<HTMLElement>>('announcementSingers');
-  private readonly announcementProgressEl = viewChild<ElementRef<HTMLElement>>('announcementProgress');
-  private readonly announcementProgressFillEl = viewChild<ElementRef<HTMLElement>>('announcementProgressFill');
+  private readonly announcementEyebrowEl =
+    viewChild<ElementRef<HTMLElement>>('announcementEyebrow');
+  private readonly announcementSingersEl =
+    viewChild<ElementRef<HTMLElement>>('announcementSingers');
+  private readonly announcementProgressEl =
+    viewChild<ElementRef<HTMLElement>>('announcementProgress');
+  private readonly announcementProgressFillEl = viewChild<ElementRef<HTMLElement>>(
+    'announcementProgressFill',
+  );
 
   readonly trackAreaCollapsed = signal(false);
   readonly isSeeking = signal(false);
@@ -334,14 +343,11 @@ export class Player implements OnDestroy {
 
     const fillEl = this.announcementProgressFillEl()?.nativeElement;
     if (fillEl && fillEl.isConnected && durationMs > 0) {
-      this.progressAnim = fillEl.animate(
-        [{ transform: 'scaleX(0)' }, { transform: 'scaleX(1)' }],
-        {
-          duration: durationMs,
-          easing: 'linear',
-          fill: 'forwards',
-        },
-      );
+      this.progressAnim = fillEl.animate([{ transform: 'scaleX(0)' }, { transform: 'scaleX(1)' }], {
+        duration: durationMs,
+        easing: 'linear',
+        fill: 'forwards',
+      });
       if (this.controller.leadInPaused()) {
         this.progressAnim.pause();
       }
@@ -430,8 +436,16 @@ export class Player implements OnDestroy {
           this.trackAnimation(
             artEl.animate(
               [
-                { transform: 'translate3d(0, 0, 0) scale(1)', borderRadius: `${srcRadius}px`, opacity: 1 },
-                { transform: `translate3d(${dx}px, ${dy}px, 0) scale(${scale})`, borderRadius: endRadius, opacity: 1 },
+                {
+                  transform: 'translate3d(0, 0, 0) scale(1)',
+                  borderRadius: `${srcRadius}px`,
+                  opacity: 1,
+                },
+                {
+                  transform: `translate3d(${dx}px, ${dy}px, 0) scale(${scale})`,
+                  borderRadius: endRadius,
+                  opacity: 1,
+                },
               ],
               { duration: EXIT_MORPH_MS, easing: MORPH_EASING, fill: 'forwards' },
             ),
@@ -469,7 +483,11 @@ export class Player implements OnDestroy {
               wrapped
                 ? [
                     { transform: 'translate3d(0, 0, 0) scale(1)', opacity: 1 },
-                    { transform: `translate3d(${dx}px, ${dy}px, 0) scale(${scale})`, opacity: 0.9, offset: 0.8 },
+                    {
+                      transform: `translate3d(${dx}px, ${dy}px, 0) scale(${scale})`,
+                      opacity: 0.9,
+                      offset: 0.8,
+                    },
                     { transform: `translate3d(${dx}px, ${dy}px, 0) scale(${scale})`, opacity: 0 },
                   ]
                 : [

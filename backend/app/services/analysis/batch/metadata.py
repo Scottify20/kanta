@@ -506,6 +506,7 @@ async def start_batch_lyrics(
     scope: Literal["missing", "upgrade", "all"] = "upgrade",
     include_locked: bool = False,
     songs: Optional[list[dict[str, str]]] = None,
+    source_scope: Literal["all", "studio", "midi"] = "all",
 ) -> dict[str, Any]:
     task_id = str(uuid.uuid4())
     target_label = f"{len(songs)} selected songs" if songs else "library"
@@ -527,7 +528,7 @@ async def start_batch_lyrics(
     if not claim_batch_task("lyrics", task_id, initial):
         raise ValueError("A batch lyrics task is already running.")
 
-    spawn_thread_task(task_id, _run_batch_lyrics, scope, include_locked, songs)
+    spawn_thread_task(task_id, _run_batch_lyrics, scope, include_locked, songs, source_scope)
     return {"task_id": task_id, "status": "pending"}
 
 
@@ -536,14 +537,25 @@ def _run_batch_lyrics(
     scope: str,
     include_locked: bool,
     songs: Optional[list[dict[str, str]]] = None,
+    source_scope: str = "all",
 ) -> None:
     task = tasks_db[task_id]
     updated = upgraded = skipped = failed = processed = 0
     changed_any = False
     try:
-        records = _filter_records_by_targets(library.list_index_rows(), songs)
+        records = _filter_records_by_targets(
+            library.list_analysis_records(source_scope=source_scope),
+            songs,
+        )
         candidates: list[dict[str, Any]] = []
-        for rec in records:
+        total_records = len(records)
+        for idx, rec in enumerate(records, start=1):
+            if idx == 1 or idx % 250 == 0:
+                check_cancellation_and_update(
+                    task_id,
+                    f"Scanning lyrics ({idx}/{total_records})...",
+                    int((idx / total_records) * 5) if total_records else 0,
+                )
             lvl = rec.get("lyrics_level") or "none"
             song_dir = Path(rec["path"])
             is_midi_only = bool(rec.get("is_midi_only"))
@@ -884,6 +896,7 @@ async def start_batch_metadata(
     conflict_policy: Literal["missing_only", "overwrite"] = "missing_only",
     dry_run: bool = True,
     songs: Optional[list[dict[str, str]]] = None,
+    source_scope: Literal["all", "studio", "midi"] = "all",
 ) -> dict[str, Any]:
     valid_fields = [f for f in fields if f in METADATA_FIELDS] or ["genre", "year", "cover"]
     cover_only = valid_fields == ["cover"]
@@ -913,7 +926,7 @@ async def start_batch_metadata(
     if not claim_batch_task("metadata", task_id, initial):
         raise ValueError("A batch metadata or cover fetch task is already running.")
 
-    spawn_thread_task(task_id, _run_batch_metadata, valid_fields, conflict_policy, dry_run, songs)
+    spawn_thread_task(task_id, _run_batch_metadata, valid_fields, conflict_policy, dry_run, songs, source_scope)
     return {"task_id": task_id, "status": "pending"}
 
 
@@ -923,6 +936,7 @@ def _run_batch_metadata(
     conflict_policy: str,
     dry_run: bool,
     songs: Optional[list[dict[str, str]]] = None,
+    source_scope: str = "all",
 ) -> None:
     task = tasks_db[task_id]
     cover_only = fields == ["cover"]
@@ -933,7 +947,10 @@ def _run_batch_metadata(
     made_network_call = False
 
     try:
-        records = _filter_records_by_targets(library.list_songs(""), songs)
+        records = _filter_records_by_targets(
+            library.list_analysis_records(source_scope=source_scope),
+            songs,
+        )
         total = len(records)
         task["total"] = total
         if total == 0:

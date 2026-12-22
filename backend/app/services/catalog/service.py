@@ -492,6 +492,12 @@ def list_index_rows() -> list[dict[str, Any]]:
     return library_db.list_index_rows(roots)
 
 
+def list_analysis_records(source_scope: str = "all") -> list[dict[str, Any]]:
+    """Fast column-only projection (no JSON parsing) for batch analysis, lyrics & metadata scans."""
+    roots = _ensure_roots_initialized(wait=False)
+    return library_db.list_analysis_rows(roots, source_scope=source_scope)
+
+
 def list_languages() -> list[dict[str, Any]]:
     """Return distinct non-empty catalog languages ordered by song count DESC."""
     roots = _ensure_roots_initialized(wait=False)

@@ -30,9 +30,14 @@ import {
   LucideTrash2,
 } from '@lucide/angular';
 
+import { firstValueFrom } from 'rxjs';
 import { Tooltip } from '../../../../shared/directives/tooltip.directive';
 import { DragKind, LayoutService } from '../../../../core/shell/layout.service';
+import { SongsService } from '../../../../core/api/songs.service';
+import { PitchGuideService } from '../../../../core/audio/pitch-guide.service';
+import { VoiceFxEngineService } from '../../../../core/audio/voice-fx-engine.service';
 import { CatalogService } from '../../../../core/catalog/catalog.service';
+import { CatalogToolsService } from '../../../../core/catalog/catalog-tools.service';
 import { OverlayScrollbarService } from '../../../../core/shell/overlay-scrollbar.service';
 import { PartySessionService } from '../../../../core/party/party-session.service';
 import { PlaybackActions } from '../../../../core/playback/playback-actions.service';
@@ -97,6 +102,10 @@ export class QueueSheet implements OnInit, AfterViewInit {
   private readonly queueService = inject(QueueService);
   private readonly importer = inject(QueueImportService);
   private readonly library = inject(CatalogService);
+  private readonly libraryTools = inject(CatalogToolsService);
+  private readonly songsService = inject(SongsService);
+  private readonly pitchGuide = inject(PitchGuideService);
+  private readonly voiceFx = inject(VoiceFxEngineService);
   private readonly toast = inject(ToastService);
   private readonly scrollbar = inject(OverlayScrollbarService);
   private readonly ngZone = inject(NgZone);
@@ -170,10 +179,17 @@ export class QueueSheet implements OnInit, AfterViewInit {
     return [...base, ...this.importer.uploads().filter((item) => !known.has(item.task_id))];
   });
 
+  readonly processingQueuedCount = computed(() => this.processingView().length);
   readonly processingActiveCount = computed(
     () =>
       this.processingView().filter((item) => item.status === 'processing' || item.status === 'pending')
         .length,
+  );
+  readonly hasProcessingActivity = computed(
+    () => this.processingActiveCount() > 0 || (this.processingPaused() && this.processingView().length > 0),
+  );
+  readonly processingActivityPaused = computed(
+    () => this.processingPaused() && this.processingActiveCount() === 0 && this.processingView().length > 0,
   );
 
   readonly trackSelected = output<QueueItem>();
@@ -251,6 +267,11 @@ export class QueueSheet implements OnInit, AfterViewInit {
   }
 
   ngOnInit(): void {
+    this.layout.queueTabRequest$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe((tab) => {
+      if (this.hideProcessingQueue() && tab === 'processing') return;
+      this.activeTab.set(tab);
+    });
+
     this.queueService.queue$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe((snapshot) => {
       const ext = snapshot as typeof snapshot & {
         completed_seq?: number;
@@ -271,9 +292,24 @@ export class QueueSheet implements OnInit, AfterViewInit {
 
       if (completedChanged) {
         if (!announcedInList && ext.last_completed?.title) {
-          this.toast.success(`Finished processing “${ext.last_completed.title}”`);
+          this.toast.notify({
+            slotKey: 'queue-complete',
+            kind: 'success',
+            eyebrow: 'Processing complete',
+            message: ext.last_completed.title,
+            icon: 'sparkles',
+            durationMs: 4400,
+          });
         }
         void this.library.load(true);
+        this.libraryTools.refreshStats(true);
+        const lastDone = ext.last_completed as
+          | { task_id: string; title: string; artist: string; album?: string }
+          | null
+          | undefined;
+        if (lastDone) {
+          void this.refreshActiveSongIfMatched(lastDone.artist, lastDone.album, lastDone.title);
+        }
       }
 
       this.processingItems.set(snapshot.processing_queue);
@@ -584,14 +620,57 @@ export class QueueSheet implements OnInit, AfterViewInit {
     for (const item of items) {
       const previous = this.lastStatus.get(item.task_id);
       if (previous && ACTIVE_STATUSES.has(previous) && item.status === 'completed') {
-        this.toast.success(`Finished processing “${item.title || item.raw_title}”`);
+        this.toast.notify({
+          slotKey: 'queue-complete',
+          kind: 'success',
+          eyebrow: 'Processing complete',
+          message: item.title || item.raw_title,
+          icon: 'sparkles',
+          durationMs: 4400,
+        });
+        void this.refreshActiveSongIfMatched(item.artist, item.album, item.title);
         anyCompleted = true;
       }
       this.lastStatus.set(item.task_id, item.status);
     }
     if (anyCompleted) {
       void this.library.load(true);
+      this.libraryTools.refreshStats(true);
     }
     return anyCompleted;
+  }
+
+  private async refreshActiveSongIfMatched(
+    artist?: string | null,
+    album?: string | null,
+    title?: string | null,
+  ): Promise<void> {
+    const active = this.songsService.currentSong();
+    if (!active || !artist || !title) return;
+    if (
+      active.artist.toLowerCase() !== artist.toLowerCase() ||
+      active.title.toLowerCase() !== title.toLowerCase() ||
+      (album && active.album.toLowerCase() !== album.toLowerCase())
+    ) {
+      return;
+    }
+    try {
+      const fresh = await firstValueFrom(
+        this.songsService.getManifest(active.artist, active.album, active.title),
+      );
+      const stillActive = this.songsService.currentSong();
+      if (
+        stillActive &&
+        stillActive.artist === active.artist &&
+        stillActive.album === active.album &&
+        stillActive.title === active.title
+      ) {
+        this.songsService.setNowPlaying(fresh, this.songsService.currentQueueTaskId());
+        this.pitchGuide.invalidateSong(fresh, true);
+        this.voiceFx.invalidateSongProfile(fresh, true);
+      }
+    } catch {
+      // Best-effort live playback refresh.
+    }
   }
 }

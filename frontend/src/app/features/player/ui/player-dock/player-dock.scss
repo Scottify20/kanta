@@ -38,9 +38,9 @@
       pointer-events: none;
       background: linear-gradient(
         to top,
-        rgba(10, 13, 18, 0.78) 0%,
-        rgba(10, 13, 18, 0.5) 56%,
-        rgba(10, 13, 18, 0.18) 82%,
+        rgba(14, 14, 14, 0.65) 0%,
+        rgba(14, 14, 14, 0.35) 56%,
+        rgba(14, 14, 14, 0.12) 82%,
         transparent 100%
       );
       backdrop-filter: var(--glass-blur-override, blur(18px) saturate(150%));
@@ -73,7 +73,7 @@
       bottom: 0;
       z-index: -2;
       pointer-events: none;
-      background: linear-gradient(to top, rgba(10, 13, 18, 0.38) 0%, transparent 100%);
+      background: linear-gradient(to top, rgba(14, 14, 14, 0.38) 0%, transparent 100%);
       opacity: 0;
       transition: opacity 260ms ease;
     }
@@ -221,7 +221,9 @@
   background: rgba(255, 255, 255, 0.16);
   overflow: hidden;
   pointer-events: none;
-  transition: height 180ms cubic-bezier(0.22, 1, 0.36, 1), background-color 180ms ease;
+  transition:
+    height 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 180ms ease;
 }
 
 .progress-lead-in-zone {
@@ -244,7 +246,9 @@
   transform-origin: left center;
   transform: scaleX(var(--progress, 0));
   will-change: transform;
-  transition: background-color 350ms ease, opacity 220ms ease;
+  transition:
+    background-color 350ms ease,
+    opacity 220ms ease;
 }
 
 .progress-lead-in-tick {
@@ -299,12 +303,16 @@
     inset 0 1px 0 rgba(255, 255, 255, 0.4),
     0 2px 10px rgba(0, 0, 0, 0.45);
   color: rgba(255, 255, 255, 0.92);
-  font: 700 0.58rem Inter, sans-serif;
+  font:
+    700 0.58rem Inter,
+    sans-serif;
   line-height: 1;
   transform: translate(-50%, -50%);
   cursor: ew-resize;
   touch-action: none;
-  transition: transform 140ms var(--ease-out), background-color 140ms ease;
+  transition:
+    transform 140ms var(--ease-out),
+    background-color 140ms ease;
 
   &:hover,
   &:focus-visible {
@@ -344,7 +352,11 @@
 }
 
 .seek-preview-pill {
-  @include glass.liquid-glass-pill(rgba(18, 22, 29, 0.86), blur(16px), 0 6px 18px rgba(0, 0, 0, 0.38));
+  @include glass.liquid-glass-pill(
+    rgba(18, 22, 29, 0.86),
+    blur(16px),
+    0 6px 18px rgba(0, 0, 0, 0.38)
+  );
   position: absolute;
   bottom: calc(100% + 0.25rem);
   transform: translateX(-50%);
@@ -579,7 +591,11 @@
     rgba(255, 255, 255, 0.2) var(--progress)
   );
   mask: radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 1.5px));
-  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 1.5px));
+  -webkit-mask: radial-gradient(
+    farthest-side,
+    transparent calc(100% - 2.5px),
+    #000 calc(100% - 1.5px)
+  );
   pointer-events: none;
 }
 
@@ -607,7 +623,10 @@
   text-transform: uppercase;
   white-space: nowrap;
   cursor: pointer;
-  transition: background-color 160ms ease, color 160ms ease, transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition:
+    background-color 160ms ease,
+    color 160ms ease,
+    transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
 
   &:hover:not(.is-static):not(:disabled) {
     background: rgba(255, 255, 255, 0.2);
@@ -712,7 +731,9 @@
   background: rgba(255, 255, 255, 0.08);
   color: rgba(255, 255, 255, 0.65);
   cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease;
 
   &:hover {
     background: rgba(255, 255, 255, 0.18);
@@ -731,9 +752,9 @@
 :host-context([data-reduced-glass='true']) .player-dock.fullscreen::before {
   background: linear-gradient(
     to top,
-    rgba(14, 18, 26, 0.88) 0%,
-    rgba(14, 18, 26, 0.62) 56%,
-    rgba(14, 18, 26, 0.22) 82%,
+    rgba(30, 30, 30, 0.88) 0%,
+    rgba(30, 30, 30, 0.8) 56%,
+    rgba(30, 30, 30, 0.22) 82%,
     transparent 100%
   );
   mask-image: none;

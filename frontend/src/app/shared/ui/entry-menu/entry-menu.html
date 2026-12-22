@@ -1,21 +1,48 @@
-<app-popup-panel [popupId]="popupId()" [group]="group()" placement="below" [closeOnContentClick]="true" label="Options">
+<app-popup-panel
+  [popupId]="popupId()"
+  [group]="group()"
+  placement="below"
+  [closeOnContentClick]="true"
+  label="Options"
+>
   @if (!headless()) {
-    <button popup-trigger class="entry-menu-trigger" type="button" aria-label="More options" (click)="menu.reset()">
+    <button
+      popup-trigger
+      class="entry-menu-trigger"
+      type="button"
+      aria-label="More options"
+      (click)="menu.reset()"
+    >
       <svg lucideMoreHorizontal [size]="19"></svg>
     </button>
   }
 
   <app-context-menu #menu="contextMenu" popup-content minWidth="15.5rem" ariaLabel="Item options">
     @if (selectedCount() > 1) {
-      <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('play', $event)">
+      <button
+        type="button"
+        role="menuitem"
+        (pointerenter)="onSiblingItemEnter()"
+        (click)="triggerAction('play', $event)"
+      >
         <svg lucidePlay [size]="17"></svg>
         <span>Play {{ selectedCount() }} songs</span>
       </button>
-      <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('play-next', $event)">
+      <button
+        type="button"
+        role="menuitem"
+        (pointerenter)="onSiblingItemEnter()"
+        (click)="triggerAction('play-next', $event)"
+      >
         <svg lucideSkipForward [size]="17"></svg>
         <span>Play next</span>
       </button>
-      <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('queue', $event)">
+      <button
+        type="button"
+        role="menuitem"
+        (pointerenter)="onSiblingItemEnter()"
+        (click)="triggerAction('queue', $event)"
+      >
         <svg lucideListPlus [size]="17"></svg>
         <span>Add {{ selectedCount() }} to queue</span>
       </button>
@@ -42,57 +69,117 @@
       </button>
 
       <hr />
-      <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('edit', $event)">
+      <button
+        type="button"
+        role="menuitem"
+        (pointerenter)="onSiblingItemEnter()"
+        (click)="triggerAction('edit', $event)"
+      >
         <svg lucidePencil [size]="17"></svg>
         <span>Edit {{ selectedCount() }} songs</span>
       </button>
-      <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('fetch-lyrics', $event)">
+      <button
+        type="button"
+        role="menuitem"
+        (pointerenter)="onSiblingItemEnter()"
+        (click)="triggerAction('fetch-lyrics', $event)"
+      >
         <svg lucideFileText [size]="17"></svg>
         <span>Fetch lyrics ({{ selectedCount() }})</span>
       </button>
-      <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('fetch-metadata', $event)">
+      <button
+        type="button"
+        role="menuitem"
+        (pointerenter)="onSiblingItemEnter()"
+        (click)="triggerAction('fetch-metadata', $event)"
+      >
         <svg lucideTag [size]="17"></svg>
         <span>Fetch metadata &amp; covers</span>
       </button>
-      <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('fetch-covers', $event)">
+      <button
+        type="button"
+        role="menuitem"
+        (pointerenter)="onSiblingItemEnter()"
+        (click)="triggerAction('fetch-covers', $event)"
+      >
         <svg lucideImage [size]="17"></svg>
         <span>Fetch missing covers</span>
       </button>
 
       <hr />
-      <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('analyze', $event)">
+      <button
+        type="button"
+        role="menuitem"
+        (pointerenter)="onSiblingItemEnter()"
+        (click)="triggerAction('analyze', $event)"
+      >
         <svg lucideSparkles [size]="17"></svg>
         <span>Analyze {{ selectedCount() }} songs</span>
       </button>
-      <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('upgrade-stems', $event)">
+      <button
+        type="button"
+        role="menuitem"
+        (pointerenter)="onSiblingItemEnter()"
+        (click)="triggerAction('upgrade-stems', $event)"
+      >
         <svg lucideLayers [size]="17"></svg>
         <span>Split Lead &amp; Backing ({{ selectedCount() }})</span>
       </button>
 
       <hr />
-      <button type="button" role="menuitem" class="danger" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('delete', $event)">
+      <button
+        type="button"
+        role="menuitem"
+        class="danger"
+        (pointerenter)="onSiblingItemEnter()"
+        (click)="triggerAction('delete', $event)"
+      >
         <svg lucideTrash2 [size]="17"></svg>
         <span>Delete {{ selectedCount() }} items</span>
       </button>
     } @else {
-      <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('play', $event)">
+      <button
+        type="button"
+        role="menuitem"
+        [disabled]="!playable()"
+        (pointerenter)="onSiblingItemEnter()"
+        (click)="triggerAction('play', $event)"
+      >
         <svg lucidePlay [size]="17"></svg>
         <span>Play now</span>
       </button>
 
       @if (kind() !== 'song') {
-        <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('shuffle', $event)">
+        <button
+          type="button"
+          role="menuitem"
+          [disabled]="!playable()"
+          (pointerenter)="onSiblingItemEnter()"
+          (click)="triggerAction('shuffle', $event)"
+        >
           <svg lucideShuffle [size]="17"></svg>
           <span>Shuffle play</span>
         </button>
       }
 
-      <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('play-next', $event)">
+      <button
+        type="button"
+        role="menuitem"
+        [disabled]="!playable()"
+        (pointerenter)="onSiblingItemEnter()"
+        (click)="triggerAction('play-next', $event)"
+      >
         <svg lucideSkipForward [size]="17"></svg>
         <span>Play next</span>
       </button>
 
-      <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('queue', $event)">
+      <button
+        type="button"
+        role="menuitem"
+        [disabled]="!playable()"
+        (pointerenter)="onSiblingItemEnter()"
+        (click)="triggerAction('queue', $event)"
+      >
         <svg lucideListPlus [size]="17"></svg>
         <span>Add to queue</span>
       </button>
@@ -125,188 +212,414 @@
       @switch (kind()) {
         @case ('song') {
           <hr />
-          <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('fetch-lyrics', $event)">
+          <button
+            type="button"
+            role="menuitem"
+            (pointerenter)="onSiblingItemEnter()"
+            (click)="triggerAction('fetch-lyrics', $event)"
+          >
             <svg lucideFileText [size]="17"></svg>
             <span>Fetch lyrics</span>
           </button>
-          <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('fetch-metadata', $event)">
+          <button
+            type="button"
+            role="menuitem"
+            (pointerenter)="onSiblingItemEnter()"
+            (click)="triggerAction('fetch-metadata', $event)"
+          >
             <svg lucideTag [size]="17"></svg>
             <span>Fetch metadata &amp; cover</span>
           </button>
-          <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('analyze', $event)">
+          <button
+            type="button"
+            role="menuitem"
+            [disabled]="!playable()"
+            (pointerenter)="onSiblingItemEnter()"
+            (click)="triggerAction('analyze', $event)"
+          >
             <svg lucideSparkles [size]="17"></svg>
             <span>Analyze vocals &amp; melody</span>
           </button>
-          <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('upgrade-stems', $event)">
+          <button
+            type="button"
+            role="menuitem"
+            [disabled]="!playable()"
+            (pointerenter)="onSiblingItemEnter()"
+            (click)="triggerAction('upgrade-stems', $event)"
+          >
             <svg lucideLayers [size]="17"></svg>
             <span>Split Lead &amp; Backing</span>
           </button>
           <hr />
-          <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('go-album', $event)">
+          <button
+            type="button"
+            role="menuitem"
+            (pointerenter)="onSiblingItemEnter()"
+            (click)="triggerAction('go-album', $event)"
+          >
             <svg lucideDisc [size]="17"></svg>
             <span>Go to album</span>
           </button>
-          <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('go-artist', $event)">
+          <button
+            type="button"
+            role="menuitem"
+            (pointerenter)="onSiblingItemEnter()"
+            (click)="triggerAction('go-artist', $event)"
+          >
             <svg lucideUser [size]="17"></svg>
             <span>Go to artist</span>
           </button>
-          <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('edit', $event)">
+          <button
+            type="button"
+            role="menuitem"
+            (pointerenter)="onSiblingItemEnter()"
+            (click)="triggerAction('edit', $event)"
+          >
             <svg lucidePencil [size]="17"></svg>
-            <span>Edit song info</span>
+            <span>Edit song</span>
           </button>
           @if (inPlaylist()) {
-            <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('remove-from-playlist', $event)">
+            <button
+              type="button"
+              role="menuitem"
+              (pointerenter)="onSiblingItemEnter()"
+              (click)="triggerAction('remove-from-playlist', $event)"
+            >
               <svg lucideX [size]="17"></svg>
               <span>Remove from playlist</span>
             </button>
           }
           <hr />
-          <button type="button" role="menuitem" class="danger" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('delete', $event)">
+          <button
+            type="button"
+            role="menuitem"
+            class="danger"
+            (pointerenter)="onSiblingItemEnter()"
+            (click)="triggerAction('delete', $event)"
+          >
             <svg lucideTrash2 [size]="17"></svg>
             <span>Delete song</span>
           </button>
         }
         @case ('album') {
           <hr />
-          <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('edit', $event)">
+          <button
+            type="button"
+            role="menuitem"
+            (pointerenter)="onSiblingItemEnter()"
+            (click)="triggerAction('edit', $event)"
+          >
             <svg lucidePencil [size]="17"></svg>
             <span>Edit album songs</span>
           </button>
-          <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('fetch-lyrics', $event)">
+          <button
+            type="button"
+            role="menuitem"
+            [disabled]="!playable()"
+            (pointerenter)="onSiblingItemEnter()"
+            (click)="triggerAction('fetch-lyrics', $event)"
+          >
             <svg lucideFileText [size]="17"></svg>
             <span>Fetch album lyrics</span>
           </button>
-          <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('fetch-metadata', $event)">
+          <button
+            type="button"
+            role="menuitem"
+            [disabled]="!playable()"
+            (pointerenter)="onSiblingItemEnter()"
+            (click)="triggerAction('fetch-metadata', $event)"
+          >
             <svg lucideTag [size]="17"></svg>
             <span>Fetch metadata &amp; covers</span>
           </button>
-          <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('fetch-covers', $event)">
+          <button
+            type="button"
+            role="menuitem"
+            [disabled]="!playable()"
+            (pointerenter)="onSiblingItemEnter()"
+            (click)="triggerAction('fetch-covers', $event)"
+          >
             <svg lucideImage [size]="17"></svg>
             <span>Fetch missing covers</span>
           </button>
-          <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('analyze', $event)">
+          <button
+            type="button"
+            role="menuitem"
+            [disabled]="!playable()"
+            (pointerenter)="onSiblingItemEnter()"
+            (click)="triggerAction('analyze', $event)"
+          >
             <svg lucideSparkles [size]="17"></svg>
             <span>Analyze album</span>
           </button>
-          <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('upgrade-stems', $event)">
+          <button
+            type="button"
+            role="menuitem"
+            [disabled]="!playable()"
+            (pointerenter)="onSiblingItemEnter()"
+            (click)="triggerAction('upgrade-stems', $event)"
+          >
             <svg lucideLayers [size]="17"></svg>
             <span>Split Lead &amp; Backing</span>
           </button>
           <hr />
-          <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('open', $event)">
+          <button
+            type="button"
+            role="menuitem"
+            (pointerenter)="onSiblingItemEnter()"
+            (click)="triggerAction('open', $event)"
+          >
             <svg lucideFolderOpen [size]="17"></svg>
             <span>View album</span>
           </button>
-          <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('go-artist', $event)">
+          <button
+            type="button"
+            role="menuitem"
+            (pointerenter)="onSiblingItemEnter()"
+            (click)="triggerAction('go-artist', $event)"
+          >
             <svg lucideUser [size]="17"></svg>
             <span>Go to artist</span>
           </button>
           <hr />
-          <button type="button" role="menuitem" class="danger" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('delete', $event)">
+          <button
+            type="button"
+            role="menuitem"
+            class="danger"
+            (pointerenter)="onSiblingItemEnter()"
+            (click)="triggerAction('delete', $event)"
+          >
             <svg lucideTrash2 [size]="17"></svg>
             <span>Delete album</span>
           </button>
         }
         @case ('artist') {
           <hr />
-          <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('edit', $event)">
+          <button
+            type="button"
+            role="menuitem"
+            (pointerenter)="onSiblingItemEnter()"
+            (click)="triggerAction('edit', $event)"
+          >
             <svg lucidePencil [size]="17"></svg>
             <span>Edit artist’s songs</span>
           </button>
-          <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('fetch-lyrics', $event)">
+          <button
+            type="button"
+            role="menuitem"
+            [disabled]="!playable()"
+            (pointerenter)="onSiblingItemEnter()"
+            (click)="triggerAction('fetch-lyrics', $event)"
+          >
             <svg lucideFileText [size]="17"></svg>
             <span>Fetch artist’s lyrics</span>
           </button>
-          <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('fetch-metadata', $event)">
+          <button
+            type="button"
+            role="menuitem"
+            [disabled]="!playable()"
+            (pointerenter)="onSiblingItemEnter()"
+            (click)="triggerAction('fetch-metadata', $event)"
+          >
             <svg lucideTag [size]="17"></svg>
             <span>Fetch metadata &amp; covers</span>
           </button>
-          <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('fetch-covers', $event)">
+          <button
+            type="button"
+            role="menuitem"
+            [disabled]="!playable()"
+            (pointerenter)="onSiblingItemEnter()"
+            (click)="triggerAction('fetch-covers', $event)"
+          >
             <svg lucideImage [size]="17"></svg>
             <span>Fetch missing covers</span>
           </button>
-          <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('analyze', $event)">
+          <button
+            type="button"
+            role="menuitem"
+            [disabled]="!playable()"
+            (pointerenter)="onSiblingItemEnter()"
+            (click)="triggerAction('analyze', $event)"
+          >
             <svg lucideSparkles [size]="17"></svg>
             <span>Analyze artist’s songs</span>
           </button>
-          <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('upgrade-stems', $event)">
+          <button
+            type="button"
+            role="menuitem"
+            [disabled]="!playable()"
+            (pointerenter)="onSiblingItemEnter()"
+            (click)="triggerAction('upgrade-stems', $event)"
+          >
             <svg lucideLayers [size]="17"></svg>
             <span>Split Lead &amp; Backing</span>
           </button>
           <hr />
-          <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('open', $event)">
+          <button
+            type="button"
+            role="menuitem"
+            (pointerenter)="onSiblingItemEnter()"
+            (click)="triggerAction('open', $event)"
+          >
             <svg lucideFolderOpen [size]="17"></svg>
             <span>View artist</span>
           </button>
           <hr />
-          <button type="button" role="menuitem" class="danger" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('delete', $event)">
+          <button
+            type="button"
+            role="menuitem"
+            class="danger"
+            (pointerenter)="onSiblingItemEnter()"
+            (click)="triggerAction('delete', $event)"
+          >
             <svg lucideTrash2 [size]="17"></svg>
             <span>Delete artist’s songs</span>
           </button>
         }
         @case ('genre') {
           <hr />
-          <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('fetch-lyrics', $event)">
+          <button
+            type="button"
+            role="menuitem"
+            [disabled]="!playable()"
+            (pointerenter)="onSiblingItemEnter()"
+            (click)="triggerAction('fetch-lyrics', $event)"
+          >
             <svg lucideFileText [size]="17"></svg>
             <span>Fetch genre lyrics</span>
           </button>
-          <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('fetch-metadata', $event)">
+          <button
+            type="button"
+            role="menuitem"
+            [disabled]="!playable()"
+            (pointerenter)="onSiblingItemEnter()"
+            (click)="triggerAction('fetch-metadata', $event)"
+          >
             <svg lucideTag [size]="17"></svg>
             <span>Fetch metadata &amp; covers</span>
           </button>
-          <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('fetch-covers', $event)">
+          <button
+            type="button"
+            role="menuitem"
+            [disabled]="!playable()"
+            (pointerenter)="onSiblingItemEnter()"
+            (click)="triggerAction('fetch-covers', $event)"
+          >
             <svg lucideImage [size]="17"></svg>
             <span>Fetch missing covers</span>
           </button>
-          <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('analyze', $event)">
+          <button
+            type="button"
+            role="menuitem"
+            [disabled]="!playable()"
+            (pointerenter)="onSiblingItemEnter()"
+            (click)="triggerAction('analyze', $event)"
+          >
             <svg lucideSparkles [size]="17"></svg>
             <span>Analyze genre</span>
           </button>
-          <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('upgrade-stems', $event)">
+          <button
+            type="button"
+            role="menuitem"
+            [disabled]="!playable()"
+            (pointerenter)="onSiblingItemEnter()"
+            (click)="triggerAction('upgrade-stems', $event)"
+          >
             <svg lucideLayers [size]="17"></svg>
             <span>Split Lead &amp; Backing</span>
           </button>
           <hr />
-          <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('open', $event)">
+          <button
+            type="button"
+            role="menuitem"
+            (pointerenter)="onSiblingItemEnter()"
+            (click)="triggerAction('open', $event)"
+          >
             <svg lucideFolderOpen [size]="17"></svg>
             <span>View genre</span>
           </button>
         }
         @case ('playlist') {
           <hr />
-          <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('fetch-lyrics', $event)">
+          <button
+            type="button"
+            role="menuitem"
+            [disabled]="!playable()"
+            (pointerenter)="onSiblingItemEnter()"
+            (click)="triggerAction('fetch-lyrics', $event)"
+          >
             <svg lucideFileText [size]="17"></svg>
             <span>Fetch playlist lyrics</span>
           </button>
-          <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('fetch-metadata', $event)">
+          <button
+            type="button"
+            role="menuitem"
+            [disabled]="!playable()"
+            (pointerenter)="onSiblingItemEnter()"
+            (click)="triggerAction('fetch-metadata', $event)"
+          >
             <svg lucideTag [size]="17"></svg>
             <span>Fetch metadata &amp; covers</span>
           </button>
-          <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('fetch-covers', $event)">
+          <button
+            type="button"
+            role="menuitem"
+            [disabled]="!playable()"
+            (pointerenter)="onSiblingItemEnter()"
+            (click)="triggerAction('fetch-covers', $event)"
+          >
             <svg lucideImage [size]="17"></svg>
             <span>Fetch missing covers</span>
           </button>
-          <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('analyze', $event)">
+          <button
+            type="button"
+            role="menuitem"
+            [disabled]="!playable()"
+            (pointerenter)="onSiblingItemEnter()"
+            (click)="triggerAction('analyze', $event)"
+          >
             <svg lucideSparkles [size]="17"></svg>
             <span>Analyze playlist</span>
           </button>
-          <button type="button" role="menuitem" [disabled]="!playable()" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('upgrade-stems', $event)">
+          <button
+            type="button"
+            role="menuitem"
+            [disabled]="!playable()"
+            (pointerenter)="onSiblingItemEnter()"
+            (click)="triggerAction('upgrade-stems', $event)"
+          >
             <svg lucideLayers [size]="17"></svg>
             <span>Split Lead &amp; Backing</span>
           </button>
           <hr />
-          <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('open', $event)">
+          <button
+            type="button"
+            role="menuitem"
+            (pointerenter)="onSiblingItemEnter()"
+            (click)="triggerAction('open', $event)"
+          >
             <svg lucideFolderOpen [size]="17"></svg>
             <span>View playlist</span>
           </button>
           @if (canRename()) {
-            <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('rename-playlist', $event)">
+            <button
+              type="button"
+              role="menuitem"
+              (pointerenter)="onSiblingItemEnter()"
+              (click)="triggerAction('rename-playlist', $event)"
+            >
               <svg lucidePencil [size]="17"></svg>
               <span>Rename playlist</span>
             </button>
           }
           <hr />
-          <button type="button" role="menuitem" class="danger" (pointerenter)="onSiblingItemEnter()" (click)="triggerAction('delete-playlist', $event)">
+          <button
+            type="button"
+            role="menuitem"
+            class="danger"
+            (pointerenter)="onSiblingItemEnter()"
+            (click)="triggerAction('delete-playlist', $event)"
+          >
             <svg lucideTrash2 [size]="17"></svg>
             <span>Delete playlist</span>
           </button>

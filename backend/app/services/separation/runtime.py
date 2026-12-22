@@ -29,6 +29,7 @@ from app.services.core.paths import (
     subprocess_kwargs,
 )
 from app.services.core.power_guard import configure_worker_cpu_threads
+from app.services.config.model_registry import KARAOKE_MDX_MODEL
 from app.services.config.settings import (
     get_inference_device,
     get_model_dir,
@@ -715,18 +716,19 @@ def create_analysis_karaoke_separator(
     model_name: Optional[str] = None,
     separation_quality: Optional[str] = None,
 ) -> "Separator":
+    """Create a separator for transient analysis-only lead/backing splits (defaults to fast ONNX MDX-Net)."""
     quality = separation_quality or get_separation_quality()
-    resolved_model = model_name or resolve_karaoke_split_model(separation_quality=quality)
+    resolved_model = model_name or KARAOKE_MDX_MODEL
     is_onnx = resolved_model.casefold().endswith(".onnx")
     sep = create_separator(
         temp_dir,
-        quality,
+        "fast" if is_onnx else quality,
         force_fp32=is_onnx,
         mdx_overlap_override=(0.5 if is_onnx else None),
     )
     sep.load_model(resolved_model)
     setattr(sep, "_kanta_model_name", resolved_model)
-    log_loaded_model(sep, resolved_model, f"karaoke-{quality}")
+    log_loaded_model(sep, resolved_model, f"karaoke-{'fast' if is_onnx else quality}")
     return sep
 
 
@@ -750,7 +752,9 @@ def separate_lead_backing_temp(
         split_input = separator_input_path(vocal_audio_path, temp_dir)
         if sep is None:
             sep = create_analysis_karaoke_separator(temp_dir)
-        active_model = str(getattr(sep, "_kanta_model_name", None) or resolve_karaoke_split_model())
+            if cancel_check is not None:
+                cancel_check()
+        active_model = str(getattr(sep, "_kanta_model_name", None) or KARAOKE_MDX_MODEL)
         if task_id:
             set_pipeline_telemetry(task_id, stage="analyzing_lead_split", active_model=active_model)
             TaskProgressTqdm.set_task_context(task_id, start_pct, end_pct, "Splitting lead & backing vocals")

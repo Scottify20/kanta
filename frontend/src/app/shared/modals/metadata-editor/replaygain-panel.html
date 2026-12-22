@@ -6,7 +6,7 @@
     <button
       type="button"
       class="head-action-btn"
-      [disabled]="analyzing()"
+      [disabled]="analyzing() || disabled()"
       (click)="analyze()"
     >
       <svg lucideWandSparkles [size]="13" aria-hidden="true"></svg>

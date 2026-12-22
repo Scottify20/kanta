@@ -450,9 +450,12 @@ export interface SongAnalysisOptions {
   save_karaoke_stems?: boolean;
 }
 
+export type BatchSourceScope = 'all' | 'studio' | 'midi';
+
 export interface BatchSongAnalysisOptions extends SongAnalysisOptions {
   missing_only: boolean;
   songs?: SongTarget[];
+  source_scope?: BatchSourceScope;
 }
 
 export interface BatchMidiArchiveOptions {
@@ -510,6 +513,7 @@ export interface AnalysisTaskStatus {
   total?: number;
   processed?: number;
   analyzed?: number;
+  queued_upgrades?: number;
   updated?: number;
   upgraded?: number;
   matched?: number;
@@ -533,18 +537,24 @@ export interface CatalogStats {
   total_duration_seconds: number;
   total_bytes: number;
   lyrics: { word: number; line: number; none: number };
+  studio_lyrics?: { word: number; line: number; none: number };
   analysis: {
     vocal_range: number;
+    studio_vocal_range?: number;
     vocal_profile?: number;
+    studio_vocal_profile?: number;
     melody_guide?: number;
     midi_karaoke?: number;
     standalone_midi?: number;
     musical_key: number;
+    studio_musical_key?: number;
     bpm: number;
+    studio_bpm?: number;
     replaygain: number;
+    studio_karaoke_3stem?: number;
   };
   formats: Record<string, number>;
-  health: { missing_stems: number; missing_covers: number };
+  health: { missing_stems: number; missing_covers: number; studio_missing_covers?: number };
   roots: { path: string; available: boolean; song_count: number; used_bytes: number }[];
   midi_root?: { path: string; available: boolean; song_count: number; used_bytes: number };
 }
@@ -1224,14 +1234,36 @@ export class SongsService {
   }
 
   analyzeSongAudio(song: SongManifest, options: SongAnalysisOptions): Promise<SongManifest> {
+    return this.analyzeSongAudioDetailed(song, options).then((res) => res.song);
+  }
+
+  analyzeSongAudioDetailed(
+    song: SongManifest,
+    options: SongAnalysisOptions,
+  ): Promise<{
+    song: SongManifest;
+    upgrade_queued?: boolean;
+    upgrade_already_queued?: boolean;
+    upgrade_task_id?: string | null;
+  }> {
     return firstValueFrom(
-      this.http.post<{ song: SongManifest }>(`${this.songUrl(song)}/vocal-range/analyze`, options),
-    ).then(({ song: updated }) => {
-      const clean = sanitizeManifest(updated);
+      this.http.post<{
+        song: SongManifest;
+        upgrade_queued?: boolean;
+        upgrade_already_queued?: boolean;
+        upgrade_task_id?: string | null;
+      }>(`${this.songUrl(song)}/vocal-range/analyze`, options),
+    ).then((res) => {
+      const clean = sanitizeManifest(res.song);
       this.currentSong.update((current) =>
         current && songIdentity(current) === songIdentity(song) ? clean : current,
       );
-      return clean;
+      return {
+        song: clean,
+        upgrade_queued: res.upgrade_queued,
+        upgrade_already_queued: res.upgrade_already_queued,
+        upgrade_task_id: res.upgrade_task_id,
+      };
     });
   }
 
@@ -1284,6 +1316,7 @@ export class SongsService {
     scope: BatchLyricsScope;
     include_locked?: boolean;
     songs?: SongTarget[];
+    source_scope?: BatchSourceScope;
   }): Observable<{ task_id: string; status: string }> {
     return this.http.post<{ task_id: string; status: string }>(
       `${API_URL}/api/batch/lyrics`,
@@ -1296,6 +1329,7 @@ export class SongsService {
     conflict_policy: BatchMetadataConflictPolicy;
     dry_run: boolean;
     songs?: SongTarget[];
+    source_scope?: BatchSourceScope;
   }): Observable<{ task_id: string; status: string }> {
     return this.http.post<{ task_id: string; status: string }>(
       `${API_URL}/api/batch/metadata`,
@@ -1307,6 +1341,7 @@ export class SongsService {
     overwrite: boolean;
     dry_run: boolean;
     songs?: SongTarget[];
+    source_scope?: BatchSourceScope;
   }): Observable<{ task_id: string; status: string }> {
     return this.http.post<{ task_id: string; status: string }>(
       `${API_URL}/api/batch/covers`,

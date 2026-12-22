@@ -447,6 +447,24 @@ export class PlayerControllerService {
         const prevLyricsSig = lyricsSignature(current);
         const nextLyricsSig = lyricsSignature(updated);
         const nextCover = sizedImageUrl(songCover(updated), 768);
+        const sameSong = songKey(current) === songKey(updated);
+
+        const rgChanged =
+          sameSong &&
+          (current.replaygain_track_gain !== updated.replaygain_track_gain ||
+            current.replaygain_track_peak !== updated.replaygain_track_peak ||
+            current.replaygain_album_gain !== updated.replaygain_album_gain ||
+            current.replaygain_album_peak !== updated.replaygain_album_peak);
+
+        const prevStems = sameSong ? findPlaybackStems(current.stems) : null;
+        const nextStems = sameSong ? findPlaybackStems(updated.stems) : null;
+        const stemsChanged =
+          sameSong &&
+          this.playbackMode() === 'audio' &&
+          !!nextStems &&
+          (prevStems?.vocals.url !== nextStems.vocals.url ||
+            (prevStems?.backing?.url ?? null) !== (nextStems.backing?.url ?? null) ||
+            prevStems?.instrumental.url !== nextStems.instrumental.url);
 
         this.selectedManifest.set(updated);
         this.setCoverUrlIfChanged(nextCover, false);
@@ -457,6 +475,63 @@ export class PlayerControllerService {
           album: songAlbum(updated),
           artworkUrl: nextCover,
         });
+
+        if (rgChanged) {
+          this.audioPlayer.updateReplayGainInfo({
+            trackGain: updated.replaygain_track_gain,
+            trackPeak: updated.replaygain_track_peak,
+            albumGain: updated.replaygain_album_gain,
+            albumPeak: updated.replaygain_album_peak,
+          });
+        }
+
+        if (stemsChanged && nextStems) {
+          const stemSources = this.loader.buildStemSources(updated);
+          const midiSource = this.loader.buildMidiSource(updated);
+          if (stemSources) {
+            this.audioPlayer.registerHybridSources(stemSources, midiSource);
+            this.loader.resetLoadedKey();
+            const preserveMidi = !!midiSource && this.audioPlayer.hasLoadedMidi(midiSource.midiUrl);
+            const hasNewBacking = !!stemSources.backing && !prevStems?.backing;
+            if (!this.audioPlayer.isPlaying()) {
+              const seekPos = this.audioPlayer.currentTime();
+              void this.audioPlayer
+                .loadStems(stemSources, preserveMidi, seekPos)
+                .then(() => this.loader.markModeLoaded(updated, 'audio'))
+                .catch(() => undefined);
+            } else {
+              this.toast.notify({
+                slotKey: 'stem-reload',
+                kind: 'info',
+                eyebrow: hasNewBacking ? '3-stem ready' : 'Stems updated',
+                message: songTitle(updated),
+                detail: hasNewBacking
+                  ? 'Lead & Backing vocals are ready to load.'
+                  : 'Updated audio stems are ready.',
+                icon: 'sparkles',
+                durationMs: 7500,
+                actions: [
+                  {
+                    label: 'Reload audio',
+                    variant: 'primary',
+                    dismissOnClick: true,
+                    onClick: () => {
+                      const wasPlaying = this.audioPlayer.isPlaying();
+                      const seekPos = this.audioPlayer.currentTime();
+                      void this.audioPlayer
+                        .loadStems(stemSources, preserveMidi, seekPos)
+                        .then(() => {
+                          this.loader.markModeLoaded(updated, 'audio');
+                          if (wasPlaying) void this.audioPlayer.play();
+                        })
+                        .catch(() => undefined);
+                    },
+                  },
+                ],
+              });
+            }
+          }
+        }
 
         this.selectedTrack.update((track) =>
           track

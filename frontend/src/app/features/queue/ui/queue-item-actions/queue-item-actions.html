@@ -157,7 +157,11 @@
           <button type="button" role="menuitem" class="danger" (click)="batchRemove.emit()">
             <svg lucideX [size]="16"></svg>
             <span>
-              {{ allSelectedUploads() ? 'Cancel ' + selectedCount() + ' uploads' : 'Cancel ' + selectedCount() + ' tasks' }}
+              {{
+                allSelectedUploads()
+                  ? 'Cancel ' + selectedCount() + ' uploads'
+                  : 'Cancel ' + selectedCount() + ' tasks'
+              }}
             </span>
           </button>
         }
@@ -168,8 +172,17 @@
             <span>Cancel upload</span>
           </button>
         } @else if (queue() === 'karaoke_queue') {
-          @if (item().status !== 'failed' && item().status !== 'cancelled' && item().status !== 'cancelling') {
-            <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="select.emit()">
+          @if (
+            item().status !== 'failed' &&
+            item().status !== 'cancelled' &&
+            item().status !== 'cancelling'
+          ) {
+            <button
+              type="button"
+              role="menuitem"
+              (pointerenter)="onSiblingItemEnter()"
+              (click)="select.emit()"
+            >
               <svg lucidePlay [size]="16"></svg>
               <span>Play now</span>
             </button>
@@ -197,34 +210,67 @@
               <svg class="submenu-chevron" lucideChevronRight [size]="15"></svg>
             </button>
 
-            <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="editMetadata()">
+            <button
+              type="button"
+              role="menuitem"
+              (pointerenter)="onSiblingItemEnter()"
+              (click)="editMetadata()"
+            >
               <svg lucidePencil [size]="16"></svg>
-              <span>Edit song info</span>
+              <span>Edit song</span>
             </button>
 
             <hr />
 
-            <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="navigateTo('go-artist')">
+            <button
+              type="button"
+              role="menuitem"
+              (pointerenter)="onSiblingItemEnter()"
+              (click)="navigateTo('go-artist')"
+            >
               <svg lucideUser [size]="16"></svg>
               <span>Go to artist</span>
             </button>
 
-            <button type="button" role="menuitem" (pointerenter)="onSiblingItemEnter()" (click)="navigateTo('go-album')">
+            <button
+              type="button"
+              role="menuitem"
+              (pointerenter)="onSiblingItemEnter()"
+              (click)="navigateTo('go-album')"
+            >
               <svg lucideDisc3 [size]="16"></svg>
               <span>Go to album</span>
             </button>
           }
           <hr />
-          <button type="button" role="menuitem" [disabled]="isFirst()" (pointerenter)="onSiblingItemEnter()" (click)="moveUp.emit()">
+          <button
+            type="button"
+            role="menuitem"
+            [disabled]="isFirst()"
+            (pointerenter)="onSiblingItemEnter()"
+            (click)="moveUp.emit()"
+          >
             <svg lucideArrowUp [size]="16"></svg>
             <span>Move up</span>
           </button>
-          <button type="button" role="menuitem" [disabled]="isLast()" (pointerenter)="onSiblingItemEnter()" (click)="moveDown.emit()">
+          <button
+            type="button"
+            role="menuitem"
+            [disabled]="isLast()"
+            (pointerenter)="onSiblingItemEnter()"
+            (click)="moveDown.emit()"
+          >
             <svg lucideArrowDown [size]="16"></svg>
             <span>Move down</span>
           </button>
           <hr />
-          <button type="button" role="menuitem" class="danger" (pointerenter)="onSiblingItemEnter()" (click)="remove.emit()">
+          <button
+            type="button"
+            role="menuitem"
+            class="danger"
+            (pointerenter)="onSiblingItemEnter()"
+            (click)="remove.emit()"
+          >
             <svg lucideTrash2 [size]="16"></svg>
             <span>Remove from queue</span>
           </button>

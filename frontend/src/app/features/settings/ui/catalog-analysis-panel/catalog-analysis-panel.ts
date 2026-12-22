@@ -12,7 +12,6 @@ import { FormsModule } from '@angular/forms';
 import {
   LucideCheck,
   LucideChevronDown,
-  LucideCircleAlert,
   LucideDisc3,
   LucideFileAudio,
   LucideFilePlus,
@@ -33,6 +32,7 @@ import { InfoTip } from '../../../../shared/ui/info-tip/info-tip';
 import { Tooltip } from '../../../../shared/directives/tooltip.directive';
 import {
   BatchSongAnalysisOptions,
+  BatchSourceScope,
   MetadataProposal,
   MidiArchiveProposal,
 } from '../../../../core/api/songs.service';
@@ -41,6 +41,7 @@ import {
   CatalogToolsService,
   proposalKey,
 } from '../../../../core/catalog/catalog-tools.service';
+import { LayoutService } from '../../../../core/shell/layout.service';
 
 interface AnalysisFieldChoice {
   key: 'vocal_range' | 'musical_key' | 'bpm' | 'replaygain';
@@ -72,22 +73,22 @@ const ANALYSIS_FIELD_CHOICES: readonly AnalysisFieldChoice[] = [
   {
     key: 'vocal_range',
     label: 'Vocal range & FX',
-    tip: 'Extracts vocal range, duet part ranges, lyrics auto-sync, and 11-effect v2 vocal FX curves from the vocal stem.',
+    tip: 'Extracts vocal range, duet part ranges, lyrics auto-sync, and v3 vocal FX curves from the vocal stem.',
   },
   {
     key: 'musical_key',
     label: 'Musical key',
-    tip: 'Harmonic-filtered musical key and Camelot estimate from instrumental or master audio.',
+    tip: 'Harmonic-filtered musical key and Camelot estimate from studio instrumental or master audio.',
   },
   {
     key: 'bpm',
     label: 'BPM / Tempo',
-    tip: 'Estimates song tempo from percussive onset strength with octave correction and aligns delay FX detection.',
+    tip: 'Estimates song tempo from percussive onset strength with octave correction on studio tracks and aligns delay FX detection.',
   },
   {
     key: 'replaygain',
     label: 'ReplayGain',
-    tip: 'Measures integrated LUFS loudness and writes ReplayGain tags across stems.',
+    tip: 'Measures integrated LUFS loudness and writes ReplayGain tags across studio stems.',
   },
 ];
 
@@ -140,16 +141,22 @@ const STANDALONE_LIMIT_OPTIONS: readonly { value: number; label: string }[] = [
 })
 export class CatalogAnalysisPanel implements OnInit {
   readonly tools = inject(CatalogToolsService);
+  readonly layout = inject(LayoutService);
   readonly browseMidiArchive = output<void>();
   readonly browseMidiArchiveFile = output<void>();
 
   readonly activeTab = this.tools.activeTab;
   readonly analysisOptions = this.tools.analysisOptions;
+  readonly analysisSourceScope = computed<BatchSourceScope>(
+    () => this.tools.analysisOptions().source_scope ?? 'studio',
+  );
   readonly lyricsScope = this.tools.lyricsScope;
   readonly lyricsIncludeLocked = this.tools.lyricsIncludeLocked;
+  readonly lyricsSourceScope = this.tools.lyricsSourceScope;
   readonly metadataFields = this.tools.metadataFields;
   readonly metadataConflictPolicy = this.tools.metadataConflictPolicy;
   readonly metadataDryRun = this.tools.metadataDryRun;
+  readonly metadataSourceScope = this.tools.metadataSourceScope;
 
   readonly midiArchivePath = this.tools.midiArchivePath;
   readonly midiArchiveMode = this.tools.midiArchiveMode;
@@ -185,6 +192,10 @@ export class CatalogAnalysisPanel implements OnInit {
     if (!stats) return 0;
     return Math.max(0, stats.total_songs - this.standaloneMidiCount());
   });
+
+  readonly hasHybridLibrary = computed(
+    () => this.studioSongCount() > 0 && this.standaloneMidiCount() > 0,
+  );
 
   readonly songBreakdownSub = computed(() => {
     const stats = this.tools.stats();
@@ -238,7 +249,6 @@ export class CatalogAnalysisPanel implements OnInit {
     const stats = this.tools.stats();
     if (!stats || stats.total_songs === 0) return [];
     const total = stats.total_songs;
-    const studioTotal = Math.max(1, this.studioSongCount());
     const a = stats.analysis;
 
     const make = (
@@ -269,47 +279,66 @@ export class CatalogAnalysisPanel implements OnInit {
       };
     };
 
+    const studioTotal = this.studioSongCount();
+    const audioDenom = studioTotal > 0 ? studioTotal : total;
+    const studioCoversDone =
+      studioTotal > 0 && stats.health.studio_missing_covers !== undefined
+        ? studioTotal - stats.health.studio_missing_covers
+        : total - stats.health.missing_covers;
+    const coversDenom =
+      studioTotal > 0 && stats.health.studio_missing_covers !== undefined ? studioTotal : total;
+    const vocalRangeDone =
+      studioTotal > 0 && a.studio_vocal_profile !== undefined
+        ? a.studio_vocal_profile
+        : a.vocal_range;
+    const keyDone = a.studio_musical_key !== undefined && studioTotal > 0 ? a.studio_musical_key : a.musical_key;
+    const bpmDone = a.studio_bpm !== undefined && studioTotal > 0 ? a.studio_bpm : a.bpm;
+
     const items: ReadinessMetric[] = [
       make(
         'covers',
-        'Album covers',
-        total - stats.health.missing_covers,
-        total,
+        studioTotal > 0 && stats.health.studio_missing_covers !== undefined
+          ? 'Studio covers'
+          : 'Album covers',
+        studioCoversDone,
+        coversDenom,
         'metadata',
-        'Songs with embedded or cached album artwork',
+        studioTotal > 0
+          ? 'Studio tracks with embedded or cached album artwork'
+          : 'Songs with embedded or cached album artwork',
       ),
       make(
         'vocal_range',
         'Vocal range & FX',
-        a.vocal_range,
-        total,
+        vocalRangeDone,
+        audioDenom,
         'analysis',
-        'Songs analyzed for Voice Fit key matching & vocal FX curves',
+        'Studio tracks analyzed with v3 vocal range & FX curves',
         { analysisKey: 'vocal_range' },
       ),
       make(
         'musical_key',
         'Musical key',
-        a.musical_key,
-        total,
+        keyDone,
+        audioDenom,
         'analysis',
-        'Songs with detected musical key & Camelot code',
+        'Studio tracks with detected musical key & Camelot code',
         { analysisKey: 'musical_key' },
       ),
       make(
         'bpm',
         'BPM / Tempo',
-        a.bpm,
-        total,
+        bpmDone,
+        audioDenom,
         'analysis',
-        'Songs with detected BPM for tempo-synced delay & display',
+        'Studio tracks with detected BPM for tempo-synced delay & display',
         { analysisKey: 'bpm' },
       ),
       make(
         'replaygain',
         'ReplayGain',
         a.replaygain,
-        this.studioSongCount() > 0 ? studioTotal : total,
+        audioDenom,
         'analysis',
         'Studio tracks measured for consistent -18 LUFS loudness',
         { analysisKey: 'replaygain' },
@@ -324,6 +353,19 @@ export class CatalogAnalysisPanel implements OnInit {
         { accent: 'midi' },
       ),
     ];
+
+    if (studioTotal > 0 && a.studio_karaoke_3stem !== undefined) {
+      items.push(
+        make(
+          'karaoke_3stem',
+          '3-Stem vocals',
+          a.studio_karaoke_3stem,
+          studioTotal,
+          'analysis',
+          'Studio tracks separated into dedicated Lead & Backing vocal stems',
+        ),
+      );
+    }
 
     return items;
   });
@@ -349,14 +391,39 @@ export class CatalogAnalysisPanel implements OnInit {
     const stats = this.tools.stats();
     if (!stats) return null;
     const scope = this.lyricsScope();
+    const srcScope = this.hasHybridLibrary() ? this.lyricsSourceScope() : 'all';
+    const studioTotal = this.studioSongCount();
+    const midiTotal = this.standaloneMidiCount();
+    const sLyr = stats.studio_lyrics;
+    if (srcScope === 'studio' && sLyr) {
+      if (scope === 'missing') return sLyr.none;
+      if (scope === 'upgrade') return sLyr.none + sLyr.line;
+      return studioTotal;
+    }
+    if (srcScope === 'midi' && sLyr) {
+      if (scope === 'missing') return Math.max(0, stats.lyrics.none - sLyr.none);
+      if (scope === 'upgrade') {
+        return Math.max(0, stats.lyrics.none + stats.lyrics.line - (sLyr.none + sLyr.line));
+      }
+      return midiTotal;
+    }
     if (scope === 'missing') return stats.lyrics.none;
     if (scope === 'upgrade') return stats.lyrics.none + stats.lyrics.line;
     return stats.total_songs;
   });
 
-  readonly missingCoversCount = computed(
-    () => this.tools.stats()?.health.missing_covers ?? 0,
-  );
+  readonly missingCoversCount = computed(() => {
+    const stats = this.tools.stats();
+    if (!stats) return 0;
+    const srcScope = this.hasHybridLibrary() ? this.metadataSourceScope() : 'all';
+    if (srcScope === 'studio' && stats.health.studio_missing_covers !== undefined) {
+      return stats.health.studio_missing_covers;
+    }
+    if (srcScope === 'midi' && stats.health.studio_missing_covers !== undefined) {
+      return Math.max(0, stats.health.missing_covers - stats.health.studio_missing_covers);
+    }
+    return stats.health.missing_covers;
+  });
 
   readonly activeAnalysisPreset = computed<'vocal' | 'full' | 'stems' | null>(() => {
     const o = this.analysisOptions();
@@ -418,11 +485,46 @@ export class CatalogAnalysisPanel implements OnInit {
   missingForAnalysisField(field: 'vocal_range' | 'musical_key' | 'bpm' | 'replaygain'): number {
     const stats = this.tools.stats();
     if (!stats || stats.total_songs === 0) return 0;
-    if (field === 'replaygain') {
-      const denom = this.studioSongCount() > 0 ? this.studioSongCount() : stats.total_songs;
-      return Math.max(0, denom - stats.analysis.replaygain);
+    const studioTotal = this.studioSongCount();
+    const audioDenom = studioTotal > 0 ? studioTotal : stats.total_songs;
+    const a = stats.analysis;
+    const srcScope = this.hasHybridLibrary() ? this.analysisSourceScope() : 'all';
+    if (field === 'vocal_range') {
+      if (srcScope === 'studio') {
+        const done = a.studio_vocal_profile ?? a.studio_vocal_range ?? a.vocal_range;
+        return Math.max(0, audioDenom - done);
+      }
+      if (srcScope === 'midi') {
+        const midiTotal = this.standaloneMidiCount();
+        const studioRanges = a.studio_vocal_range ?? 0;
+        const midiRanges = Math.max(0, a.vocal_range - studioRanges);
+        return Math.max(0, midiTotal - midiRanges);
+      }
+      const midiTotal = this.standaloneMidiCount();
+      const studioMissing = Math.max(0, audioDenom - (a.studio_vocal_profile ?? a.vocal_range));
+      const midiRanges = Math.max(0, a.vocal_range - (a.studio_vocal_range ?? 0));
+      const midiMissing = Math.max(0, midiTotal - midiRanges);
+      return studioMissing + midiMissing;
     }
-    return Math.max(0, stats.total_songs - stats.analysis[field]);
+    if (srcScope === 'midi') return 0;
+    if (field === 'replaygain') {
+      return Math.max(0, audioDenom - a.replaygain);
+    }
+    if (field === 'musical_key') {
+      const done = studioTotal > 0 && a.studio_musical_key !== undefined ? a.studio_musical_key : a.musical_key;
+      return Math.max(0, audioDenom - done);
+    }
+    const done = studioTotal > 0 && a.studio_bpm !== undefined ? a.studio_bpm : a.bpm;
+    return Math.max(0, audioDenom - done);
+  }
+
+  setAnalysisSourceScope(scope: BatchSourceScope): void {
+    if (this.tools.analysisRunning()) return;
+    this.tools.setAnalysisOption('source_scope', scope);
+  }
+
+  openProcessingQueue(): void {
+    this.layout.openQueue(true, 'processing');
   }
 
   applyAnalysisPreset(preset: 'vocal' | 'full' | 'stems'): void {
@@ -450,6 +552,12 @@ export class CatalogAnalysisPanel implements OnInit {
 
   jumpToReadinessMetric(metric: ReadinessMetric): void {
     this.activeTab.set(metric.actionTab);
+    if (metric.id === 'karaoke_3stem' && !this.tools.analysisRunning()) {
+      this.applyAnalysisPreset('stems');
+      this.tools.setAnalysisOption('missing_only', true);
+      this.tools.setAnalysisOption('source_scope', 'studio');
+      return;
+    }
     if (metric.analysisKey && !this.tools.analysisRunning()) {
       this.tools.setAnalysisOption('vocal_range', metric.analysisKey === 'vocal_range');
       this.tools.setAnalysisOption('musical_key', metric.analysisKey === 'musical_key');
@@ -495,11 +603,17 @@ export class CatalogAnalysisPanel implements OnInit {
 
   startAnalysis(): void {
     if (!this.canStartAnalysis()) return;
-    this.tools.startAnalysis(this.analysisOptions());
+    const opts = this.analysisOptions();
+    this.tools.startAnalysis({
+      ...opts,
+      source_scope: this.hasHybridLibrary() ? (opts.source_scope ?? 'studio') : 'all',
+    });
   }
 
   startLyrics(): void {
-    this.tools.startBatchLyrics(this.lyricsScope(), this.lyricsIncludeLocked());
+    this.tools.startBatchLyrics(this.lyricsScope(), this.lyricsIncludeLocked(), {
+      source_scope: this.hasHybridLibrary() ? this.lyricsSourceScope() : 'all',
+    });
   }
 
   startMetadata(): void {
@@ -507,11 +621,14 @@ export class CatalogAnalysisPanel implements OnInit {
       fields: this.metadataFields(),
       conflict_policy: this.metadataConflictPolicy(),
       dry_run: this.metadataDryRun(),
+      source_scope: this.hasHybridLibrary() ? this.metadataSourceScope() : 'all',
     });
   }
 
   startQuickCovers(): void {
-    this.tools.startBatchCovers(false, this.metadataDryRun());
+    this.tools.startBatchCovers(false, this.metadataDryRun(), {
+      source_scope: this.hasHybridLibrary() ? this.metadataSourceScope() : 'all',
+    });
   }
 
   startMidiArchive(forceApply = false): void {

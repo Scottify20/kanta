@@ -753,7 +753,9 @@ export class Settings {
             switchMap((saved) => {
               if (refreshFacets) {
                 this.libraryService.clearPagedCaches();
-                this.libraryTools.refreshStats();
+                void this.libraryService
+                  .load(true)
+                  .finally(() => this.libraryTools.refreshStats(true));
               }
               return [saved];
             }),

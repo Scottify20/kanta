@@ -28,6 +28,7 @@ import { SongEditorTasksService } from '../../../core/catalog/song-editor-tasks.
 export class ReplaygainPanel {
   readonly song = input.required<SongManifest>();
   readonly values = input.required<MetadataDraft>();
+  readonly disabled = input<boolean>(false);
   readonly valueChange = output<{ field: keyof MetadataDraft; value: string }>();
   readonly changed = output<void>();
   readonly busyChange = output<boolean>();

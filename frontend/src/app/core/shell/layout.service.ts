@@ -71,6 +71,7 @@ export class LayoutService {
   readonly clearQueueSelection$ = new Subject<void>();
   readonly clearLibrarySelection$ = new Subject<void>();
   readonly clearProcessingSelection$ = new Subject<void>();
+  readonly queueTabRequest$ = new Subject<'karaoke' | 'processing'>();
 
   private readonly scaleSync$ = new Subject<number>();
 
@@ -157,10 +158,11 @@ export class LayoutService {
     this.queueHovered.set(hovered);
   }
 
-  openQueue(pin = false): void {
+  openQueue(pin = false, tab?: 'karaoke' | 'processing'): void {
     this.sidebarOpen.set(false);
     if (pin) this.queuePinned.set(true);
     else this.queueHovered.set(true);
+    if (tab) this.queueTabRequest$.next(tab);
   }
 
   closeQueue(): void {

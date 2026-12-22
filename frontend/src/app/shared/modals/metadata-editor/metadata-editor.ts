@@ -60,6 +60,7 @@ import {
   songCover,
   songKey,
 } from '../../../core/catalog/catalog.service';
+import { CatalogToolsService } from '../../../core/catalog/catalog-tools.service';
 import { MelodyGuideSynthService } from '../../../core/audio/melody-guide-synth.service';
 import { MidiKaraokePlayerService } from '../../../core/audio/midi-karaoke-player.service';
 import {
@@ -69,6 +70,7 @@ import {
   MidiTrackCandidate,
   SongManifest,
   SongMetadataUpdate,
+  SongTarget,
   SongsService,
   StudioMatchHint,
   hasKaraokeStems,
@@ -501,6 +503,7 @@ export class MetadataEditor {
   private readonly layout = inject(LayoutService);
   private readonly toast = inject(ToastService);
   private readonly tasks = inject(SongEditorTasksService);
+  readonly batchTools = inject(CatalogToolsService);
   private readonly ngZone = inject(NgZone);
   private readonly destroyRef = inject(DestroyRef);
 
@@ -630,6 +633,9 @@ export class MetadataEditor {
   readonly analyzingVocalRange = computed(() =>
     this.tasks.isTaskRunning(this.manifest(), 'vocal-range'),
   );
+  readonly analyzingAll = computed(() =>
+    this.tasks.isTaskRunning(this.manifest(), 'analyze-all'),
+  );
   readonly splittingKaraokeStems = computed(() =>
     this.tasks.isTaskRunning(this.manifest(), 'karaoke-split'),
   );
@@ -725,6 +731,17 @@ export class MetadataEditor {
         this.savedMidiTrackKeys().length === 0),
   );
 
+  readonly batchHasStudioSongs = computed(() =>
+    this.targetSongs().some((s) => !s.is_midi_only),
+  );
+  readonly batchAnalysisMissingOnly = signal(true);
+  readonly batchAnyToolRunning = computed(
+    () =>
+      this.batchTools.analysisRunning() ||
+      this.batchTools.lyricsRunning() ||
+      this.batchTools.metadataRunning(),
+  );
+
   readonly batchDirty = computed(() => {
     const fields = this.batchFields();
     return BATCH_KEYS.some((k) => fields[k].touched || fields[k].clear);
@@ -737,6 +754,7 @@ export class MetadataEditor {
   readonly anyAnalyzing = computed(
     () =>
       this.analyzingVocalRange() ||
+      this.analyzingAll() ||
       this.splittingKaraokeStems() ||
       this.swappingVocals() ||
       this.analyzingMusicalKey() ||
@@ -985,6 +1003,7 @@ export class MetadataEditor {
           this.lookupOpen.set(false);
           this.saveStatus.set('');
           this.error.set('');
+          this.tasks.clearBatchProgress();
         });
         return;
       }
@@ -1282,9 +1301,27 @@ export class MetadataEditor {
         return false;
       }
       if (key === 'year') {
-        changes.year = f.clear ? null : parseOptionalInt(trimmed);
+        if (f.clear || !trimmed) {
+          changes.year = null;
+        } else {
+          const parsedYear = parseOptionalInt(trimmed);
+          if (parsedYear === null || parsedYear < 1900 || parsedYear > 2100) {
+            this.error.set('Year must be a valid number between 1900 and 2100.');
+            return false;
+          }
+          changes.year = parsedYear;
+        }
       } else if (key === 'bpm') {
-        changes.bpm = f.clear ? null : parseOptionalFloat(trimmed);
+        if (f.clear || !trimmed) {
+          changes.bpm = null;
+        } else {
+          const parsedBpm = parseOptionalFloat(trimmed);
+          if (parsedBpm === null || parsedBpm <= 0) {
+            this.error.set('BPM must be a positive number.');
+            return false;
+          }
+          changes.bpm = parsedBpm;
+        }
       } else {
         (changes as Record<string, unknown>)[key] = f.clear ? null : trimmed || null;
       }
@@ -1302,7 +1339,7 @@ export class MetadataEditor {
       'musical_key',
       'bpm',
     ] as const) {
-      applyStr(k, false);
+      if (!applyStr(k, false)) return;
     }
 
     this.error.set('');
@@ -1311,7 +1348,9 @@ export class MetadataEditor {
     try {
       const { res, pairs } = await this.tasks.runBatchMetadataSave(targets, changes);
       if (pairs.length) {
-        this.batchFields.set(buildBatchFields(pairs.map((p) => p.updated)));
+        const updatedByKey = new Map(pairs.map((p) => [songKey(p.previous), p.updated]));
+        const merged = targets.map((s) => updatedByKey.get(songKey(s)) ?? s);
+        this.batchFields.set(buildBatchFields(merged));
       }
       this.saveStatus.set(
         res.failed > 0 ? `Saved ${res.updated} · ${res.failed} failed` : `Updated ${res.updated} songs`,
@@ -1320,6 +1359,69 @@ export class MetadataEditor {
       this.saveStatus.set('');
       this.error.set(this.extractError(err, 'Could not save batch metadata.'));
     }
+  }
+
+  private batchSongTargets(): SongTarget[] {
+    return this.targetSongs().map(({ artist, album, title }) => ({ artist, album, title }));
+  }
+
+  private batchCovers(): string[] {
+    const covers: string[] = [];
+    for (const s of this.targetSongs()) {
+      const raw = songCover(s);
+      const url = raw ? sizedImageUrl(raw, 128) : null;
+      if (url && !covers.includes(url)) {
+        covers.push(url);
+        if (covers.length >= 3) break;
+      }
+    }
+    return covers;
+  }
+
+  runBatchAudioAnalysis(saveKaraokeStems = false): void {
+    const targets = this.batchSongTargets();
+    if (targets.length < 2) return;
+    const label = `${targets.length} selected songs`;
+    this.batchTools.startAnalysis(
+      {
+        vocal_range: !saveKaraokeStems,
+        musical_key: !saveKaraokeStems && this.batchHasStudioSongs(),
+        bpm: !saveKaraokeStems && this.batchHasStudioSongs(),
+        replaygain: !saveKaraokeStems && this.batchHasStudioSongs(),
+        missing_only: this.batchAnalysisMissingOnly(),
+        save_karaoke_stems: saveKaraokeStems,
+        songs: targets,
+      },
+      { toast: true, label, covers: this.batchCovers(), coverCount: targets.length },
+    );
+  }
+
+  runBatchLyricsFetch(scope: 'missing' | 'upgrade'): void {
+    const targets = this.batchSongTargets();
+    if (targets.length < 2) return;
+    this.batchTools.startBatchLyrics(scope, false, {
+      songs: targets,
+      feedback: {
+        toast: true,
+        label: `${targets.length} selected songs`,
+        covers: this.batchCovers(),
+        coverCount: targets.length,
+      },
+    });
+  }
+
+  runBatchCoverFetch(): void {
+    const targets = this.batchSongTargets();
+    if (targets.length < 2) return;
+    this.batchTools.startBatchCovers(false, false, {
+      songs: targets,
+      feedback: {
+        toast: true,
+        label: `${targets.length} selected songs`,
+        covers: this.batchCovers(),
+        coverCount: targets.length,
+      },
+    });
   }
 
   toggleLookupPanel(): void {
@@ -1818,6 +1920,19 @@ export class MetadataEditor {
     }
     if (!this.error() && !this.dirty()) {
       this.close();
+    }
+  }
+
+  async analyzeAllAudio(): Promise<void> {
+    const current = this.manifest();
+    if (!current || this.anyAnalyzing() || !this.analysisAudioAvailable()) return;
+    this.vocalRangeError.set('');
+    this.musicalKeyError.set('');
+    this.bpmError.set('');
+    try {
+      await this.tasks.analyzeAllAudio(current);
+    } catch (err) {
+      this.vocalRangeError.set(this.extractError(err, 'Audio analysis failed.'));
     }
   }
 

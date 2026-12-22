@@ -398,6 +398,78 @@
                   />
                 </div>
 
+                <div class="field">
+                  <div class="field-head">
+                    <span>Musical key</span>
+                    <div class="field-head-actions">
+                      @if (batchFields().musical_key.touched || batchFields().musical_key.clear) {
+                        <button type="button" class="inline-action-btn" [disabled]="saving()" (click)="resetBatchField('musical_key')">
+                          Undo
+                        </button>
+                      }
+                      <button
+                        type="button"
+                        class="inline-action-btn"
+                        [disabled]="saving()"
+                        [class.is-active]="batchFields().musical_key.clear"
+                        (click)="toggleBatchFieldClear('musical_key')"
+                      >
+                        {{ batchFields().musical_key.clear ? 'Clearing' : 'Clear' }}
+                      </button>
+                    </div>
+                  </div>
+                  <input
+                    name="batchMusicalKey"
+                    [disabled]="saving() || batchFields().musical_key.clear"
+                    [placeholder]="
+                      batchFields().musical_key.clear
+                        ? 'Will clear musical key'
+                        : batchFields().musical_key.mixed
+                          ? 'Mixed values'
+                          : 'e.g. Am'
+                    "
+                    [ngModel]="batchFields().musical_key.value"
+                    (ngModelChange)="setBatchField('musical_key', $event)"
+                  />
+                </div>
+
+                <div class="field">
+                  <div class="field-head">
+                    <span>BPM / Tempo</span>
+                    <div class="field-head-actions">
+                      @if (batchFields().bpm.touched || batchFields().bpm.clear) {
+                        <button type="button" class="inline-action-btn" [disabled]="saving()" (click)="resetBatchField('bpm')">
+                          Undo
+                        </button>
+                      }
+                      <button
+                        type="button"
+                        class="inline-action-btn"
+                        [disabled]="saving()"
+                        [class.is-active]="batchFields().bpm.clear"
+                        (click)="toggleBatchFieldClear('bpm')"
+                      >
+                        {{ batchFields().bpm.clear ? 'Clearing' : 'Clear' }}
+                      </button>
+                    </div>
+                  </div>
+                  <input
+                    name="batchBpm"
+                    type="text"
+                    inputmode="decimal"
+                    [disabled]="saving() || batchFields().bpm.clear"
+                    [placeholder]="
+                      batchFields().bpm.clear
+                        ? 'Will clear BPM'
+                        : batchFields().bpm.mixed
+                          ? 'Mixed values'
+                          : 'e.g. 120'
+                    "
+                    [ngModel]="batchFields().bpm.value"
+                    (ngModelChange)="setBatchField('bpm', $event)"
+                  />
+                </div>
+
                 <div class="field wide">
                   <div class="field-head">
                     <span>Comment</span>
@@ -434,6 +506,121 @@
                   ></textarea>
                 </div>
               </div>
+            </div>
+          </section>
+
+          <!-- Batch Quick Actions -->
+          <section class="group">
+            <header class="group-head">
+              <svg lucideSparkles [size]="15" aria-hidden="true"></svg>
+              <h3>Batch Actions</h3>
+              <app-info-tip
+                text="Run analysis, lyrics, or cover art lookup on just these selected songs. Jobs continue in the background if you close this modal."
+              />
+            </header>
+            <div class="group-card batch-actions-card">
+              <label class="batch-actions-toggle">
+                <input
+                  type="checkbox"
+                  [checked]="batchAnalysisMissingOnly()"
+                  [disabled]="batchTools.analysisRunning()"
+                  (change)="batchAnalysisMissingOnly.set($any($event.target).checked)"
+                />
+                <span>Only analyze missing or outdated fields</span>
+              </label>
+
+              <div class="batch-actions-row">
+                <button
+                  type="button"
+                  class="pill-btn"
+                  [disabled]="saving() || batchTools.analysisRunning()"
+                  (click)="runBatchAudioAnalysis(false)"
+                >
+                  <svg lucideSparkles [size]="13" aria-hidden="true"></svg>
+                  <span>{{ batchTools.analysisRunning() ? 'Analyzing…' : 'Analyze audio' }}</span>
+                </button>
+                @if (batchHasStudioSongs()) {
+                  <button
+                    type="button"
+                    class="pill-btn"
+                    [disabled]="saving()"
+                    (click)="runBatchAudioAnalysis(true)"
+                  >
+                    <svg lucideLayers [size]="13" aria-hidden="true"></svg>
+                    <span>Queue 3-stem split</span>
+                  </button>
+                }
+                <button
+                  type="button"
+                  class="pill-btn"
+                  [disabled]="saving() || batchTools.lyricsRunning()"
+                  (click)="runBatchLyricsFetch('upgrade')"
+                >
+                  <svg lucideMusic [size]="13" aria-hidden="true"></svg>
+                  <span>{{ batchTools.lyricsRunning() ? 'Fetching lyrics…' : 'Fetch lyrics' }}</span>
+                </button>
+                <button
+                  type="button"
+                  class="pill-btn"
+                  [disabled]="saving() || batchTools.metadataRunning()"
+                  (click)="runBatchCoverFetch()"
+                >
+                  <svg lucideImage [size]="13" aria-hidden="true"></svg>
+                  <span>{{ batchTools.metadataRunning() ? 'Fetching covers…' : 'Fetch covers' }}</span>
+                </button>
+              </div>
+
+              @if (batchTools.analysisRunning() && batchTools.analysisTask(); as task) {
+                <div class="batch-progress-card">
+                  <div class="batch-progress-head">
+                    <strong>Audio analysis</strong>
+                    <span>{{ task.progress }}%</span>
+                  </div>
+                  <div class="batch-progress-track">
+                    <span class="batch-progress-fill" [style.width.%]="task.progress"></span>
+                  </div>
+                  <div class="batch-progress-meta">
+                    <span class="batch-progress-current">{{ task.step }}</span>
+                    <button type="button" class="inline-action-btn" (click)="batchTools.cancel('analysis')">
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              }
+              @if (batchTools.lyricsRunning() && batchTools.lyricsTask(); as task) {
+                <div class="batch-progress-card">
+                  <div class="batch-progress-head">
+                    <strong>Lyrics fetch</strong>
+                    <span>{{ task.progress }}%</span>
+                  </div>
+                  <div class="batch-progress-track">
+                    <span class="batch-progress-fill" [style.width.%]="task.progress"></span>
+                  </div>
+                  <div class="batch-progress-meta">
+                    <span class="batch-progress-current">{{ task.step }}</span>
+                    <button type="button" class="inline-action-btn" (click)="batchTools.cancel('lyrics')">
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              }
+              @if (batchTools.metadataRunning() && batchTools.metadataTask(); as task) {
+                <div class="batch-progress-card">
+                  <div class="batch-progress-head">
+                    <strong>Cover fetch</strong>
+                    <span>{{ task.progress }}%</span>
+                  </div>
+                  <div class="batch-progress-track">
+                    <span class="batch-progress-fill" [style.width.%]="task.progress"></span>
+                  </div>
+                  <div class="batch-progress-meta">
+                    <span class="batch-progress-current">{{ task.step }}</span>
+                    <button type="button" class="inline-action-btn" (click)="batchTools.cancel('metadata')">
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              }
             </div>
           </section>
         </form>
@@ -1172,6 +1359,23 @@
               <app-info-tip
                 text="Click the key badge to pick from the Camelot wheel. Studio audio tracks also support automatic librosa key and BPM detection."
               />
+              @if (analysisAudioAvailable()) {
+                <button
+                  class="head-action-btn"
+                  type="button"
+                  appTooltip="Analyze Key, BPM, Vocal range & FX, and ReplayGain together in one pass"
+                  [disabled]="saving() || anyAnalyzing()"
+                  (click)="analyzeAllAudio()"
+                >
+                  @if (analyzingAll()) {
+                    <span class="mini-spinner" aria-hidden="true"></span>
+                    <span>Analyzing all…</span>
+                  } @else {
+                    <svg lucideSparkles [size]="13" aria-hidden="true"></svg>
+                    <span>Analyze all</span>
+                  }
+                </button>
+              }
             </header>
             <div class="group-card">
               <div class="analysis-grid">
@@ -1423,6 +1627,7 @@
             <app-replaygain-panel
               [song]="song"
               [values]="draft()"
+              [disabled]="saving() || anyAnalyzing()"
               (valueChange)="updateReplaygain($event)"
             />
           }

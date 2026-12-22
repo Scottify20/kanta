@@ -42,7 +42,10 @@
   color: rgba(255, 255, 255, 0.92);
   font: inherit;
   cursor: pointer;
-  transition: background-color 150ms ease, color 150ms ease, transform 150ms ease;
+  transition:
+    background-color 150ms ease,
+    color 150ms ease,
+    transform 150ms ease;
 
   &:hover {
     background: rgba(255, 255, 255, 0.16);
@@ -107,7 +110,10 @@
     font-size: 0.76rem;
     font-weight: 600;
     cursor: pointer;
-    transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+    transition:
+      background-color 140ms ease,
+      color 140ms ease,
+      box-shadow 140ms ease;
 
     &:hover:not(.selected) {
       color: #fff;

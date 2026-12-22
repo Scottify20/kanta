@@ -108,7 +108,7 @@ class SongMetadataRequest(BaseModel):
 
 
 class BatchSongMetadataEditRequest(BaseModel):
-    songs: list[SongTargetModel] = Field(..., min_length=1, max_length=500)
+    songs: list[SongTargetModel] = Field(..., min_length=1, max_length=5000)
     changes: SongMetadataRequest
     cover_url: Optional[str] = Field(default=None, max_length=2048)
 
@@ -133,6 +133,7 @@ class BatchLyricsRequest(BaseModel):
     scope: Literal["missing", "upgrade", "all"] = "upgrade"
     include_locked: bool = False
     songs: Optional[list[SongTargetModel]] = None
+    source_scope: Literal["all", "studio", "midi"] = "all"
 
 
 class BatchMetadataRequest(BaseModel):
@@ -140,12 +141,14 @@ class BatchMetadataRequest(BaseModel):
     conflict_policy: Literal["missing_only", "overwrite"] = "missing_only"
     dry_run: bool = True
     songs: Optional[list[SongTargetModel]] = None
+    source_scope: Literal["all", "studio", "midi"] = "all"
 
 
 class BatchCoversRequest(BaseModel):
     overwrite: bool = False
     dry_run: bool = True
     songs: Optional[list[SongTargetModel]] = None
+    source_scope: Literal["all", "studio", "midi"] = "all"
 
 
 class BatchMetadataApplyRequest(BaseModel):
@@ -422,6 +425,7 @@ async def start_batch_lyrics_endpoint(
             scope=request.scope,
             include_locked=request.include_locked,
             songs=targets,
+            source_scope=request.source_scope,
         )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -438,6 +442,7 @@ async def start_batch_metadata_endpoint(
             conflict_policy=request.conflict_policy,
             dry_run=request.dry_run,
             songs=targets,
+            source_scope=request.source_scope,
         )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -454,6 +459,7 @@ async def start_batch_covers_endpoint(
             conflict_policy="overwrite" if request.overwrite else "missing_only",
             dry_run=request.dry_run,
             songs=targets,
+            source_scope=request.source_scope,
         )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc

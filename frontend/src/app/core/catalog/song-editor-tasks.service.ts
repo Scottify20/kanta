@@ -4,6 +4,7 @@ import { firstValueFrom } from 'rxjs';
 
 import { ArtistInfoService } from '../api/artist-info.service';
 import { AudioPlayerService } from '../audio/audio-player.service';
+import { CatalogToolsService } from './catalog-tools.service';
 import { EntryActionsService } from './entry-actions.service';
 import { LayoutService } from '../shell/layout.service';
 import {
@@ -14,6 +15,7 @@ import {
 } from './catalog.service';
 import { MelodyGuideSynthService } from '../audio/melody-guide-synth.service';
 import { PitchGuideService } from '../audio/pitch-guide.service';
+import { VoiceFxEngineService } from '../audio/voice-fx-engine.service';
 import { PlaylistsService } from '../api/playlists.service';
 import {
   BatchEditProgressEvent,
@@ -35,6 +37,7 @@ export type SongEditorTabId = 'details' | 'cover' | 'lyrics' | 'audio' | 'info';
 
 export type SongTaskKind =
   | 'vocal-range'
+  | 'analyze-all'
   | 'karaoke-split'
   | 'swap-vocals'
   | 'musical-key'
@@ -105,9 +108,11 @@ export class SongEditorTasksService {
   private readonly audioPlayer = inject(AudioPlayerService);
   private readonly melodySynth = inject(MelodyGuideSynthService);
   private readonly pitchGuide = inject(PitchGuideService);
+  private readonly voiceFx = inject(VoiceFxEngineService);
   private readonly layout = inject(LayoutService);
   private readonly artistInfo = inject(ArtistInfoService);
   private readonly entryActions = inject(EntryActionsService);
+  private readonly catalogTools = inject(CatalogToolsService);
   private readonly toast = inject(ToastService);
 
   private readonly pendingInitialTabSignal = signal<SongEditorTabId | null>(null);
@@ -174,6 +179,94 @@ export class SongEditorTasksService {
   // Audio & Vocal Analysis
   // ---------------------------------------------------------------------------
 
+  clearBatchProgress(): void {
+    if (!this.batchEditState().running) {
+      this.batchEditState.set({ running: false, progress: null });
+    }
+  }
+
+  async analyzeAllAudio(song: SongManifest): Promise<SongManifest | null> {
+    const key = songKey(song);
+    if (this.isTaskRunning(song, 'analyze-all')) return null;
+
+    const slotKey = this.slotFor(key);
+    const title = songTitle(song);
+    const covers = coverThumb(song);
+    const isMidi = song.is_midi_only === true;
+
+    this.markTask(key, 'analyze-all', true);
+    this.toast.notify({
+      slotKey,
+      kind: 'info',
+      eyebrow: isMidi ? 'Vocal analysis' : 'Full audio analysis',
+      message: title,
+      detail: isMidi
+        ? 'Analyzing MIDI vocal range…'
+        : 'Analyzing key, BPM, vocal range & FX, and ReplayGain…',
+      covers,
+      icon: covers ? undefined : 'sparkles',
+      loading: true,
+      durationMs: null,
+    });
+
+    try {
+      const updated = await this.songsService.analyzeSongAudio(song, {
+        vocal_range: true,
+        musical_key: !isMidi,
+        bpm: !isMidi,
+        replaygain: !isMidi,
+      });
+      this.commitSongUpdate(
+        song,
+        updated,
+        isMidi ? [] : ['musical_key', 'bpm', ...REPLAYGAIN_SYNC_FIELDS],
+        false,
+      );
+      this.pitchGuide.invalidateSong(updated, true);
+      this.voiceFx.invalidateSongProfile(updated, true);
+
+      const summaryParts: string[] = [];
+      if (updated.musical_key) summaryParts.push(updated.musical_key);
+      if (updated.bpm) summaryParts.push(`${Math.round(updated.bpm)} BPM`);
+      if (updated.vocal_min_note && updated.vocal_max_note) {
+        summaryParts.push(`${updated.vocal_min_note}–${updated.vocal_max_note}`);
+      }
+      if (updated.replaygain_track_gain != null) {
+        const rg = Number(updated.replaygain_track_gain);
+        if (Number.isFinite(rg)) summaryParts.push(`${rg > 0 ? '+' : ''}${rg.toFixed(1)} dB`);
+      }
+
+      this.toast.notify({
+        slotKey,
+        kind: 'success',
+        eyebrow: 'Audio analysis complete',
+        message: songTitle(updated),
+        detail: summaryParts.join(' · ') || 'Audio metadata updated',
+        covers: coverThumb(updated) ?? covers,
+        icon: coverThumb(updated) || covers ? undefined : 'sparkles',
+        loading: false,
+        durationMs: 5000,
+        actions: this.viewActionIfClosed(updated, 'audio'),
+      });
+      return updated;
+    } catch (err) {
+      const msg = extractError(err, 'Full audio analysis failed.');
+      this.toast.notify({
+        slotKey,
+        kind: 'error',
+        eyebrow: 'Analysis failed',
+        message: title,
+        detail: msg,
+        covers,
+        loading: false,
+        durationMs: 6500,
+      });
+      throw err;
+    } finally {
+      this.markTask(key, 'analyze-all', false);
+    }
+  }
+
   async analyzeVocalRange(song: SongManifest): Promise<SongManifest | null> {
     const key = songKey(song);
     if (this.isTaskRunning(song, 'vocal-range')) return null;
@@ -202,6 +295,8 @@ export class SongEditorTasksService {
         return null;
       }
       this.commitSongUpdate(song, updated, [], false);
+      this.pitchGuide.invalidateSong(updated, true);
+      this.voiceFx.invalidateSongProfile(updated, true);
 
       const summaryParts: string[] = [];
       if (updated.vocal_voice_type) summaryParts.push(updated.vocal_voice_type);
@@ -259,20 +354,23 @@ export class SongEditorTasksService {
     this.markTask(key, 'karaoke-split', true);
     try {
       // Queue-only: upgrade_song_karaoke_stems already runs vocal analysis on the new lead stem.
-      const updated = await this.songsService.analyzeSongAudio(song, {
+      const res = await this.songsService.analyzeSongAudioDetailed(song, {
         vocal_range: false,
         musical_key: false,
         bpm: false,
         replaygain: false,
         save_karaoke_stems: true,
       });
+      const updated = res.song;
       this.commitSongUpdate(song, updated, [], false);
       this.toast.notify({
         slotKey,
         kind: 'info',
         eyebrow: 'Processing Queue',
         message: title,
-        detail: 'Queued Lead & Backing 3-stem split',
+        detail: res.upgrade_already_queued
+          ? 'Already queued for Lead & Backing 3-stem split'
+          : 'Queued Lead & Backing 3-stem split',
         covers: coverThumb(updated) ?? covers,
         icon: coverThumb(updated) || covers ? undefined : 'sparkles',
         durationMs: 5200,
@@ -281,7 +379,7 @@ export class SongEditorTasksService {
             label: 'Open queue',
             variant: 'primary',
             dismissOnClick: true,
-            onClick: () => this.layout.openQueue(true),
+            onClick: () => this.layout.openQueue(true, 'processing'),
           },
         ],
       });
@@ -321,6 +419,7 @@ export class SongEditorTasksService {
         ));
       this.commitSongUpdate(song, updated, [], false);
       this.pitchGuide.invalidateSong?.(updated, true);
+      this.voiceFx.invalidateSongProfile(updated, true);
       this.toast.notify({
         slotKey,
         kind: 'success',
@@ -374,6 +473,7 @@ export class SongEditorTasksService {
       const updated = await this.songsService.analyzeSongMusicalKey(song);
       clearTimeout(loadTimer);
       this.commitSongUpdate(song, updated, ['musical_key'], false);
+      this.pitchGuide.invalidateSong(updated, true);
       this.toast.notify({
         slotKey,
         kind: 'success',
@@ -1266,22 +1366,53 @@ export class SongEditorTasksService {
     this.batchEditState.set({ running: true, progress: initialProgress });
 
     try {
-      const res = await this.songsService.streamBatchUpdateSongMetadata(refs, changes, (evt) => {
-        this.batchEditState.set({ running: true, progress: evt });
-        if (this.batchToastDetached || this.entryActions.editingSongs().length <= 1) {
-          this.batchToastDetached = true;
-          this.toast.notify({
-            slotKey,
-            kind: 'info',
-            eyebrow: 'Batch metadata',
-            message: `Updating ${evt.processed}/${evt.total} songs (${evt.progress}%)`,
-            detail: evt.current_title,
-            icon: 'sliders',
-            loading: true,
-            durationMs: null,
-          });
-        }
-      });
+      const CHUNK_SIZE = 500;
+      const allSongs: SongManifest[] = [];
+      const allErrors: { title: string; error: string }[] = [];
+      let totalUpdated = 0;
+      let totalFailed = 0;
+
+      for (let offset = 0; offset < refs.length; offset += CHUNK_SIZE) {
+        const chunk = refs.slice(offset, offset + CHUNK_SIZE);
+        const chunkRes = await this.songsService.streamBatchUpdateSongMetadata(chunk, changes, (evt) => {
+          const processed = offset + evt.processed;
+          const total = refs.length;
+          const progress = total > 0 ? Math.min(100, Math.round((processed / total) * 100)) : 100;
+          const mergedEvt: BatchEditProgressEvent = {
+            ...evt,
+            processed,
+            total,
+            updated: totalUpdated + evt.updated,
+            failed: totalFailed + evt.failed,
+            progress,
+          };
+          this.batchEditState.set({ running: true, progress: mergedEvt });
+          if (this.batchToastDetached || this.entryActions.editingSongs().length <= 1) {
+            this.batchToastDetached = true;
+            this.toast.notify({
+              slotKey,
+              kind: 'info',
+              eyebrow: 'Batch metadata',
+              message: `Updating ${mergedEvt.processed}/${mergedEvt.total} songs (${mergedEvt.progress}%)`,
+              detail: mergedEvt.current_title,
+              icon: 'sliders',
+              loading: true,
+              durationMs: null,
+            });
+          }
+        });
+        totalUpdated += chunkRes.updated;
+        totalFailed += chunkRes.failed;
+        allErrors.push(...(chunkRes.errors ?? []));
+        allSongs.push(...(chunkRes.songs ?? []));
+      }
+
+      const res: BatchSongMetadataEditResult = {
+        updated: totalUpdated,
+        failed: totalFailed,
+        errors: allErrors,
+        songs: allSongs,
+      };
 
       const pairs: { previous: SongRef; updated: SongManifest }[] = [];
       const updatedByIndex = res.songs ?? [];
@@ -1325,6 +1456,7 @@ export class SongEditorTasksService {
         if (anyPlaylistImpact) {
           this.playlists.refresh();
         }
+        this.catalogTools.refreshStats();
       }
 
       this.batchEditState.set({
@@ -1419,6 +1551,7 @@ export class SongEditorTasksService {
     if (renamed || refreshPlaylists) {
       this.playlists.refresh();
     }
+    this.catalogTools.refreshStats();
 
     if (this.entryActions.editingSongs().some((s) => songKey(s) === prevKey)) {
       this.entryActions.editingSongs.update((list) =>

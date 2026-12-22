@@ -38,7 +38,9 @@
     border-radius: 0.34rem;
     background: rgba(255, 255, 255, 0.12);
     color: rgba(255, 255, 255, 0.85);
-    font: 650 0.66rem Inter, sans-serif;
+    font:
+      650 0.66rem Inter,
+      sans-serif;
   }
 }
 
@@ -70,7 +72,9 @@
   font: inherit;
   text-align: left;
   cursor: pointer;
-  transition: background-color 150ms var(--ease-out), color 150ms ease;
+  transition:
+    background-color 150ms var(--ease-out),
+    color 150ms ease;
 
   &:hover {
     background: rgba(255, 255, 255, 0.1);
@@ -143,7 +147,9 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease;
 
   &:hover {
     background: rgba(255, 255, 255, 0.16);
@@ -231,7 +237,9 @@
   background: rgba(255, 255, 255, 0.1);
   color: rgba(255, 255, 255, 0.86);
   cursor: pointer;
-  transition: background-color 140ms ease, transform 140ms ease;
+  transition:
+    background-color 140ms ease,
+    transform 140ms ease;
 
   &:hover:not(:disabled) {
     background: rgba(255, 255, 255, 0.2);
@@ -300,7 +308,9 @@
   font-size: 0.72rem;
   font-weight: 620;
   cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease;
 
   &:hover {
     color: #fff;
@@ -323,16 +333,16 @@
   cursor: pointer;
 }
 
-:host-context([data-reduced-glass='true']) {
-  .pitch-trigger {
-    background: rgba(20, 25, 34, 0.92);
+// :host-context([data-reduced-glass='true']) {
+//   .pitch-trigger {
+//     background: rgba(20, 25, 34, 0.92);
 
-    &.is-active,
-    &[aria-expanded='true'] {
-      background: rgba(44, 54, 70, 0.96);
-    }
-  }
-}
+//     &.is-active,
+//     &[aria-expanded='true'] {
+//       background: rgba(44, 54, 70, 0.96);
+//     }
+//   }
+// }
 
 @media (prefers-reduced-motion: reduce) {
   .pitch-trigger,

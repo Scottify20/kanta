@@ -38,15 +38,13 @@
   --liquid-glass-surface-hover: rgba(255, 255, 255, 0.18);
   --liquid-glass-menu: rgba(26, 31, 39, 0.68);
   --liquid-glass-sheen:
-    inset 0 1px 0 rgba(255, 255, 255, 0.26),
-    inset 0 -1px 0 rgba(255, 255, 255, 0.06);
+    inset 0 1px 0 rgba(255, 255, 255, 0.26), inset 0 -1px 0 rgba(255, 255, 255, 0.06);
   --liquid-glass-shadow: 0 22px 54px rgba(0, 0, 0, 0.46);
 
   /* Elevated frosted active state for tabs, segments, and pinned toggles */
   --liquid-glass-active: rgba(255, 255, 255, 0.22);
   --liquid-glass-active-sheen:
-    inset 0 1px 0 rgba(255, 255, 255, 0.42),
-    inset 0 -1px 0 rgba(255, 255, 255, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.42), inset 0 -1px 0 rgba(255, 255, 255, 0.08),
     0 4px 16px rgba(0, 0, 0, 0.22);
 
   /* Luminous frosted primary CTA (stands out cleanly without harsh solid #fff) */
@@ -61,8 +59,7 @@
     rgba(255, 255, 255, 0.24) 100%
   );
   --liquid-glass-cta-sheen:
-    inset 0 1px 0 rgba(255, 255, 255, 0.54),
-    inset 0 0 0 1px rgba(255, 255, 255, 0.22),
+    inset 0 1px 0 rgba(255, 255, 255, 0.54), inset 0 0 0 1px rgba(255, 255, 255, 0.22),
     0 10px 26px rgba(0, 0, 0, 0.26);
 
   --radius-md: 0.9rem;

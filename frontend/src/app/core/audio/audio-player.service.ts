@@ -1239,6 +1239,22 @@ export class AudioPlayerService {
     return this.replayGainEnabled() ? replayGainFactor(info, this.replayGainMode()) : 1;
   }
 
+  /** Smoothly applies newly analyzed ReplayGain metadata to the active audio stream. */
+  updateReplayGainInfo(info: ReplayGainInfo | null): void {
+    const normalized = info ?? undefined;
+    this.stems.setReplayGainInfo(normalized);
+    this.activeReplayGainInfo.set(info);
+    if (this.registeredStemSources) {
+      this.registeredStemSources = {
+        ...this.registeredStemSources,
+        replayGain: normalized,
+      };
+    }
+    if (this.playbackMode() === 'audio' && this.hasStems) {
+      this.applyReplayGain(false);
+    }
+  }
+
   private applyReplayGain(immediate = false): void {
     const rgFactor = this.currentReplayGainFactor();
     const boostFactor = 10 ** (this.volumeBoostDb() / 20);

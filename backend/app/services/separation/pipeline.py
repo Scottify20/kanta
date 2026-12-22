@@ -519,7 +519,6 @@ def _run_basic_pipeline(input_file_path: Path, output_root: Path, temp_dir: Path
     device = get_inference_device()
     max_quality = get_output_quality()
     separation_quality = get_separation_quality()
-    karaoke_model = resolve_karaoke_split_model(device, separation_quality)
     do_lead_split = get_analysis_karaoke_split()
     tuning = resolve_runtime_tuning(device, separation_quality)
 
@@ -596,7 +595,7 @@ def _run_basic_pipeline(input_file_path: Path, output_root: Path, temp_dir: Path
             vocal_analysis_wav, split_dir, task_id=task_id, start_pct=85, end_pct=93
         )
         if lead_raw is not None and lead_raw.is_file():
-            models_used.append(f"{karaoke_model} (analysis)")
+            models_used.append(f"{KARAOKE_MDX_MODEL} (analysis)")
             analyze_and_save_vocal_range(
                 final_song_dir,
                 lead_raw,

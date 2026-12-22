@@ -757,6 +757,25 @@ export class VoiceFxEngineService {
     writeStorage(LAYERS_KEY, JSON.stringify(defaults));
   }
 
+  /** Clears cached vocal FX profile data for a song and reloads it if currently active. */
+  invalidateSongProfile(
+    song: Pick<SongManifest, 'artist' | 'album' | 'title'>,
+    reloadIfActive = true,
+  ): void {
+    const key = songIdentityKey(song);
+    this.profileCache.delete(key);
+    if (this.loadedProfileKey === key) {
+      this.loadedProfileKey = null;
+      this.lastProfilePosMs = -1;
+      if (reloadIfActive) {
+        const current = this.songsService.currentSong();
+        if (current && songIdentityKey(current) === key) {
+          void this.loadSongProfile(current);
+        }
+      }
+    }
+  }
+
   private async loadSongProfile(song: SongManifest | null): Promise<void> {
     if (!song || !song.has_vocal_profile) {
       this.profileFetchSeq++;

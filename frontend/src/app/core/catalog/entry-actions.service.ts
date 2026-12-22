@@ -186,6 +186,8 @@ export class EntryActionsService {
   private uniqueSongTargets(songs: readonly SongManifest[]): {
     refs: SongTarget[];
     label: string;
+    covers: string[];
+    coverCount?: number;
   } {
     const seen = new Set<string>();
     const unique: SongManifest[] = [];
@@ -199,23 +201,38 @@ export class EntryActionsService {
       unique.length === 1
         ? `“${songTitle(unique[0])}”`
         : `${unique.length} songs`;
+    const covers = this.collectCovers(unique);
     return {
       refs: unique.map(({ artist, album, title }) => ({ artist, album, title })),
       label,
+      covers,
+      coverCount: unique.length > 1 ? unique.length : undefined,
     };
   }
 
+  private collectCovers(songs: readonly SongManifest[]): string[] {
+    const covers: string[] = [];
+    for (const song of songs) {
+      const url = songCover(song);
+      if (url && !covers.includes(url)) {
+        covers.push(url);
+        if (covers.length >= 3) break;
+      }
+    }
+    return covers;
+  }
+
   private startTargetedLyricsFetch(target: ActionTarget): void {
-    const { refs, label } = this.uniqueSongTargets(target.songs);
+    const { refs, label, covers, coverCount } = this.uniqueSongTargets(target.songs);
     if (!refs.length) return;
     this.libraryTools.startBatchLyrics('upgrade', false, {
       songs: refs,
-      feedback: { toast: true, label },
+      feedback: { toast: true, label, covers, coverCount },
     });
   }
 
   private startTargetedMetadataFetch(target: ActionTarget): void {
-    const { refs, label } = this.uniqueSongTargets(target.songs);
+    const { refs, label, covers, coverCount } = this.uniqueSongTargets(target.songs);
     if (!refs.length) return;
     this.libraryTools.startBatchMetadata(
       {
@@ -224,16 +241,16 @@ export class EntryActionsService {
         dry_run: false,
         songs: refs,
       },
-      { toast: true, label },
+      { toast: true, label, covers, coverCount },
     );
   }
 
   private startTargetedCoversFetch(target: ActionTarget): void {
-    const { refs, label } = this.uniqueSongTargets(target.songs);
+    const { refs, label, covers, coverCount } = this.uniqueSongTargets(target.songs);
     if (!refs.length) return;
     this.libraryTools.startBatchCovers(false, false, {
       songs: refs,
-      feedback: { toast: true, label },
+      feedback: { toast: true, label, covers, coverCount },
     });
   }
 
@@ -241,7 +258,7 @@ export class EntryActionsService {
     const seen = new Set<string>();
     const eligible: SongManifest[] = [];
     for (const song of target.songs) {
-      if (!hasVocalStem(song)) continue;
+      if (saveKaraokeStems ? !hasVocalStem(song) : !isPlayable(song)) continue;
       const key = `${song.artist}\u0000${song.album}\u0000${song.title}`;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -249,7 +266,11 @@ export class EntryActionsService {
     }
 
     if (!eligible.length) {
-      this.toast.error('None of the selected songs have a vocal stem to analyze.');
+      this.toast.error(
+        saveKaraokeStems
+          ? 'None of the selected songs have a vocal stem to split.'
+          : 'None of the selected songs can be analyzed.',
+      );
       return;
     }
 
@@ -257,19 +278,26 @@ export class EntryActionsService {
       eligible.length === 1
         ? `“${songTitle(eligible[0])}”`
         : `${eligible.length} songs`;
+    const hasStudio = eligible.some((s) => !s.is_midi_only);
+    const covers = this.collectCovers(eligible);
 
     // 3-stem queue upgrades already run post-split vocal analysis on the new (Lead Vocals) stem.
     this.libraryTools.startAnalysis(
       {
         vocal_range: !saveKaraokeStems,
-        musical_key: false,
-        bpm: false,
-        replaygain: false,
+        musical_key: !saveKaraokeStems && hasStudio,
+        bpm: !saveKaraokeStems && hasStudio,
+        replaygain: !saveKaraokeStems && hasStudio,
         missing_only: false,
         save_karaoke_stems: saveKaraokeStems,
         songs: eligible.map(({ artist, album, title }) => ({ artist, album, title })),
       },
-      { toast: true, label },
+      {
+        toast: true,
+        label,
+        covers,
+        coverCount: eligible.length > 1 ? eligible.length : undefined,
+      },
     );
   }
 
@@ -343,6 +371,7 @@ export class EntryActionsService {
     if (deleted.length) {
       this.library.removeSongs(deleted);
       this.playlists.refresh();
+      this.libraryTools.refreshStats(true);
       this.toast.notify({
         kind: 'info',
         icon: 'trash',

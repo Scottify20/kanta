@@ -416,6 +416,32 @@
   white-space: nowrap;
 }
 
+.batch-actions-card {
+  display: grid;
+  gap: 0.78rem;
+}
+
+.batch-actions-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: rgba(255, 255, 255, 0.82);
+  font-size: 0.82rem;
+  cursor: pointer;
+
+  input[type='checkbox'] {
+    accent-color: #38bdf8;
+    width: 0.95rem;
+    height: 0.95rem;
+  }
+}
+
+.batch-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
 .studio-match-banner {
   display: flex;
   align-items: center;

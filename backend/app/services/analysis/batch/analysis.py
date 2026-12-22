@@ -33,6 +33,7 @@ from app.services.separation.runtime import (
     register_batch_gpu_cleanup,
     unregister_batch_gpu_cleanup,
 )
+from app.services.config.model_registry import KARAOKE_MDX_MODEL
 from app.services.config.settings import (
     audio_extension,
     get_analysis_karaoke_split,
@@ -43,6 +44,7 @@ from app.services.config.settings import (
 )
 from app.services.media.tagging import AUDIO_SUFFIXES, audio_files, read_display_names, write_tags
 from app.services.analysis.pitch_guide import schedule_pitch_guide_refresh
+from app.services.analysis.vocal_fx import VOCAL_PROFILE_SCHEMA_VERSION
 from app.services.analysis.vocal_analysis import (
     analyze_and_save_track_metadata,
     analyze_and_save_vocal_range,
@@ -123,13 +125,40 @@ def key_analysis_audio_path(song_dir: Path) -> Optional[Path]:
     return analysis_audio_path(song_dir) or find_vocal_stems(song_dir)[0]
 
 
-def sidecar_has_analysis(song_dir: Path, field: str) -> bool:
+def norm_path_key(raw: str | Path) -> str:
+    """Fast syscall-free normalized path key for deduplication and set membership checks."""
+    return os.path.normcase(os.path.normpath(str(raw)))
+
+
+def read_sidecar_once(song_dir: Path) -> dict[str, Any]:
+    """Read a song's .kanta.json sidecar at most once, returning {} if missing or invalid."""
     sidecar = song_dir / library.SIDECAR_NAME
     try:
         value = json.loads(sidecar.read_text(encoding="utf-8"))
     except (FileNotFoundError, OSError, json.JSONDecodeError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _sidecar_profile_needs_upgrade(data: dict[str, Any]) -> bool:
+    """In-memory equivalent of vocal_analysis.profile_needs_upgrade() using a pre-read sidecar dict."""
+    if "vocal_range" not in data or "vocal_profile" not in data:
+        return True
+    vr = data.get("vocal_range")
+    if isinstance(vr, dict) and vr.get("vocal_formant_hz") is None:
+        return True
+    profile = data.get("vocal_profile")
+    if profile is None:
         return False
-    return isinstance(value, dict) and field in value
+    if not isinstance(profile, dict):
+        return True
+    version = profile.get("schema_version")
+    return not isinstance(version, int) or version < VOCAL_PROFILE_SCHEMA_VERSION
+
+
+def sidecar_has_analysis(song_dir: Path, field: str) -> bool:
+    data = read_sidecar_once(song_dir)
+    return field in data
 
 
 def _prune_stale_stem_variants(stems_dir: Path, stem_label: str, keep_path: Path) -> None:
@@ -763,10 +792,13 @@ def _filter_target_records(
     ]
 
 
-def _resolve_target_records_fast(target_songs: Optional[list[dict[str, str]]]) -> list[dict[str, Any]]:
-    """Use O(K) SQLite key lookups when targeted songs are provided instead of loading the entire catalog."""
+def _resolve_target_records_fast(
+    target_songs: Optional[list[dict[str, str]]],
+    source_scope: str = "all",
+) -> list[dict[str, Any]]:
+    """Use lightweight SQLite projections (no full JSON parsing) or O(K) targeted lookups."""
     if not target_songs:
-        return library.list_songs("")
+        return library.list_analysis_records(source_scope=source_scope)
     resolved: list[dict[str, Any]] = []
     seen_paths: set[str] = set()
     for target in target_songs:
@@ -777,9 +809,15 @@ def _resolve_target_records_fast(target_songs: Optional[list[dict[str, str]]]) -
         )
         if rec is None:
             continue
+        is_midi = bool(rec.get("is_midi_only"))
+        if source_scope == "studio" and is_midi:
+            continue
+        if source_scope == "midi" and not is_midi:
+            continue
         p = str(rec.get("path") or "")
-        if p and p not in seen_paths:
-            seen_paths.add(p)
+        p_key = norm_path_key(p) if p else ""
+        if p_key and p_key not in seen_paths:
+            seen_paths.add(p_key)
             resolved.append(rec)
     return resolved
 
@@ -795,6 +833,7 @@ def run_library_reanalysis(
     save_karaoke_stems: bool = False,
     target_songs: Optional[list[dict[str, str]]] = None,
     skip_vocal_paths: Optional[set[str]] = None,
+    source_scope: str = "all",
 ) -> None:
     """Hardware-aware parallel batch analyzer with MIDI-safe skipping, instant cancel/yield, and 3-stem upgrade."""
     task = tasks_db[task_id]
@@ -803,21 +842,29 @@ def run_library_reanalysis(
     changed_any = False
     allow_split = get_analysis_karaoke_split()
     kara_pool: Optional[_KaraokeSplitterPool] = None
-    skip_vocals = skip_vocal_paths or set()
+    skip_vocals = {norm_path_key(p) for p in (skip_vocal_paths or set())}
 
     def _is_cancelled() -> bool:
         return cancel_event.is_set() or bool(task.get("cancel_requested"))
 
     try:
-        check_cancellation_and_update(task_id, "Scanning processed songs...", 0)
-        records = _resolve_target_records_fast(target_songs)
+        check_cancellation_and_update(task_id, "Scanning catalog...", 0)
+        records = _resolve_target_records_fast(target_songs, source_scope=source_scope)
         total = len(records)
         task["total"] = total
 
         work_plans: list[dict[str, Any]] = []
-        for record in records:
+        for idx, record in enumerate(records, start=1):
+            if idx == 1 or idx % 250 == 0:
+                scan_pct = int((idx / total) * 5) if total else 0
+                check_cancellation_and_update(
+                    task_id,
+                    f"Scanning catalog ({idx}/{total})...",
+                    scan_pct,
+                )
+
             song_dir = Path(record["path"])
-            resolved_dir = str(song_dir.resolve())
+            path_key = norm_path_key(record["path"])
 
             if record.get("is_midi_only"):
                 needs_midi_range = vocal_range and (
@@ -842,10 +889,19 @@ def run_library_reanalysis(
                     processed += 1
                 continue
 
+            # Read sidecar at most once per studio song, and only when needed for missing_only checks.
+            sidecar_data: Optional[dict[str, Any]] = None
+
+            def _get_sidecar() -> dict[str, Any]:
+                nonlocal sidecar_data
+                if sidecar_data is None:
+                    sidecar_data = read_sidecar_once(song_dir)
+                return sidecar_data
+
             do_vocals = (
                 vocal_range
-                and resolved_dir not in skip_vocals
-                and not (missing_only and not profile_needs_upgrade(song_dir))
+                and path_key not in skip_vocals
+                and not (missing_only and not _sidecar_profile_needs_upgrade(_get_sidecar()))
             )
             do_save_karaoke = save_karaoke_stems and not (
                 missing_only and has_karaoke_vocal_stems(song_dir)
@@ -854,12 +910,12 @@ def run_library_reanalysis(
                 missing_only
                 and (
                     record.get("musical_key") is not None
-                    or sidecar_has_analysis(song_dir, "musical_key")
+                    or "musical_key" in _get_sidecar()
                 )
             )
             do_bpm = bpm and not (
                 missing_only
-                and (record.get("bpm") is not None or sidecar_has_analysis(song_dir, "bpm"))
+                and (record.get("bpm") is not None or "bpm" in _get_sidecar())
             )
             do_rg = replaygain and not (
                 missing_only and record.get("replaygain_track_gain") is not None
@@ -906,7 +962,12 @@ def run_library_reanalysis(
 
         active_device = get_inference_device()
         sep_quality = get_separation_quality()
-        karaoke_model = resolve_karaoke_split_model(active_device, sep_quality)
+        # Transient analysis-only splits always use fast ONNX MDX-Net; saved 3-stem upgrades keep the quality model.
+        karaoke_model = (
+            resolve_karaoke_split_model(active_device, sep_quality)
+            if save_karaoke_stems
+            else KARAOKE_MDX_MODEL
+        )
         is_kara_onnx = karaoke_model.casefold().endswith(".onnx")
 
         budget = batch_analysis_budget(active_device=active_device, is_separating=False)
@@ -960,7 +1021,9 @@ def run_library_reanalysis(
                     "step": f"Analyzed {processed}/{total} ({worker_tag}): {title}",
                 })
 
-        with ThreadPoolExecutor(max_workers=cpu_workers, thread_name_prefix="kanta-batch-dsp") as pool:
+        pool = ThreadPoolExecutor(max_workers=cpu_workers, thread_name_prefix="kanta-batch-dsp")
+        cancelled_early = False
+        try:
             while not exhausted or in_flight:
                 if _is_cancelled():
                     cancel_event.set()
@@ -1010,6 +1073,16 @@ def run_library_reanalysis(
                 done, _ = wait(in_flight.keys(), timeout=0.3, return_when=FIRST_COMPLETED)
                 if done:
                     _drain_completed(done)
+        except TaskCancelledException:
+            cancelled_early = True
+            cancel_event.set()
+            for f in list(in_flight):
+                f.cancel()
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
+        finally:
+            if not cancelled_early:
+                pool.shutdown(wait=True)
 
         summary = (
             f"Completed: {analyzed} analyzed, {skipped} skipped"

@@ -62,7 +62,11 @@
   }
 
   .key-shift-badge {
-    @include glass.liquid-glass-pill(rgba(22, 26, 33, 0.7), blur(18px) saturate(160%), 0 6px 18px rgba(0, 0, 0, 0.28));
+    @include glass.liquid-glass-pill(
+      rgba(22, 26, 33, 0.7),
+      blur(18px) saturate(160%),
+      0 6px 18px rgba(0, 0, 0, 0.28)
+    );
     padding: 0.28rem 0.72rem;
     color: rgba(255, 255, 255, 0.94);
     font-size: 0.78rem;
@@ -170,15 +174,15 @@
 :host-context([data-reduced-glass='true']) {
   .key-shift-badge,
   .lyrics-sync-pill {
-    background: rgba(20, 25, 34, 0.92);
+    // background: rgba(20, 25, 34, 0.92);
   }
 
   .no-lyrics-status {
-    background: rgba(20, 25, 34, 0.9);
+    // background: rgba(20, 25, 34, 0.9);
   }
 
   .lyrics-peek-bar {
-    background: rgba(18, 22, 30, 0.92);
+    // background: rgba(18, 22, 30, 0.92);
   }
 }
 
@@ -199,7 +203,11 @@
 }
 
 .lyrics-sync-pill {
-  @include glass.liquid-glass-pill(rgba(22, 26, 33, 0.68), blur(18px) saturate(160%), 0 6px 18px rgba(0, 0, 0, 0.24));
+  @include glass.liquid-glass-pill(
+    rgba(22, 26, 33, 0.68),
+    blur(18px) saturate(160%),
+    0 6px 18px rgba(0, 0, 0, 0.24)
+  );
   position: absolute;
   top: 0.6rem;
   right: 0.65rem;
@@ -299,7 +307,9 @@
   font: inherit;
   text-align: left;
   cursor: pointer;
-  transition: background-color 150ms var(--ease-out), color 150ms ease;
+  transition:
+    background-color 150ms var(--ease-out),
+    color 150ms ease;
 
   &:hover {
     background: rgba(255, 255, 255, 0.12);
@@ -417,7 +427,13 @@
     pointer-events: auto;
     position: relative;
     mask-image: linear-gradient(to bottom, transparent 0%, black 9%, black 88%, transparent 100%);
-    -webkit-mask-image: linear-gradient(to bottom, transparent 0%, black 9%, black 88%, transparent 100%);
+    -webkit-mask-image: linear-gradient(
+      to bottom,
+      transparent 0%,
+      black 9%,
+      black 88%,
+      transparent 100%
+    );
     --blyrics-font-size: calc(clamp(2.05rem, 2.65vw + 0.5rem, 3.95rem) * var(--lyrics-scale, 1));
     --blyrics-line-height: 1.34;
     --blyrics-font-family: Inter, sans-serif;
@@ -488,7 +504,11 @@
   }
 
   &.colored braccato-lyrics::ng-deep .blyrics--line {
-    --blyrics-lyric-inactive-color: color-mix(in srgb, var(--blyrics-lyric-active-color) 45%, transparent);
+    --blyrics-lyric-inactive-color: color-mix(
+      in srgb,
+      var(--blyrics-lyric-active-color) 45%,
+      transparent
+    );
     --blyrics-glow-color: color-mix(in srgb, var(--blyrics-lyric-active-color) 70%, transparent);
   }
 
@@ -501,11 +521,19 @@
   }
 
   &.colored:not(.automatic) braccato-lyrics::ng-deep .blyrics--line {
-    --blyrics-lyric-inactive-color: color-mix(in srgb, var(--blyrics-lyric-active-color) 30%, transparent);
+    --blyrics-lyric-inactive-color: color-mix(
+      in srgb,
+      var(--blyrics-lyric-active-color) 30%,
+      transparent
+    );
   }
 
   &.automatic braccato-lyrics::ng-deep .blyrics--line {
-    --blyrics-lyric-inactive-color: color-mix(in srgb, var(--blyrics-lyric-active-color) 30%, transparent);
+    --blyrics-lyric-inactive-color: color-mix(
+      in srgb,
+      var(--blyrics-lyric-active-color) 30%,
+      transparent
+    );
   }
 
   &.colored braccato-lyrics::ng-deep .blyrics-background-lyric {
@@ -537,34 +565,96 @@
     );
   }
 
-  &.colored braccato-lyrics::ng-deep .blyrics--line[data-agent='v1000'] .blyrics-line-main:not(:has(*)),
-  &.colored braccato-lyrics::ng-deep .blyrics--line[data-agent='v1000'] .blyrics-line-main > .blyrics-bidi-run:not(:has(*)),
-  &.colored braccato-lyrics::ng-deep .blyrics--line[data-agent='v1000'] .blyrics-background-line:not(:has(*)),
-  &.colored braccato-lyrics::ng-deep .blyrics--line[data-agent='v1000'] .blyrics-background-line > .blyrics-bidi-run:not(:has(*)),
-  &.colored braccato-lyrics::ng-deep .blyrics--line[data-agent='v1000'] .blyrics--word:not(.blyrics-word-highlight):not(:has(*)),
-  &.colored braccato-lyrics::ng-deep .blyrics--line[data-agent='v1000'] .blyrics--word:not(.blyrics-word-highlight) .blyrics--letter:not(:has(*)) {
+  &.colored
+    braccato-lyrics::ng-deep
+    .blyrics--line[data-agent='v1000']
+    .blyrics-line-main:not(:has(*)),
+  &.colored
+    braccato-lyrics::ng-deep
+    .blyrics--line[data-agent='v1000']
+    .blyrics-line-main
+    > .blyrics-bidi-run:not(:has(*)),
+  &.colored
+    braccato-lyrics::ng-deep
+    .blyrics--line[data-agent='v1000']
+    .blyrics-background-line:not(:has(*)),
+  &.colored
+    braccato-lyrics::ng-deep
+    .blyrics--line[data-agent='v1000']
+    .blyrics-background-line
+    > .blyrics-bidi-run:not(:has(*)),
+  &.colored
+    braccato-lyrics::ng-deep
+    .blyrics--line[data-agent='v1000']
+    .blyrics--word:not(.blyrics-word-highlight):not(:has(*)),
+  &.colored
+    braccato-lyrics::ng-deep
+    .blyrics--line[data-agent='v1000']
+    .blyrics--word:not(.blyrics-word-highlight)
+    .blyrics--letter:not(:has(*)) {
     background-image: var(--kanta-duet-grad-dim);
     -webkit-background-clip: text;
     background-clip: text;
     -webkit-text-fill-color: transparent;
   }
 
-  &.colored braccato-lyrics::ng-deep .blyrics--line[data-agent='v1000'] .blyrics-word-highlight--sweep .blyrics-sweep-text:not(:has(*)),
-  &.colored braccato-lyrics::ng-deep .blyrics--line[data-agent='v1000'] .blyrics-word-highlight--sweep .blyrics-sweep-text .blyrics--letter:not(:has(*)),
-  &.colored braccato-lyrics::ng-deep .blyrics--line[data-agent='v1000'] .blyrics-sweep-clone .blyrics--word.blyrics-sweep-target:not(:has(*)),
-  &.colored braccato-lyrics::ng-deep .blyrics--line[data-agent='v1000'] .blyrics-sweep-clone .blyrics--word.blyrics-sweep-target .blyrics--letter:not(:has(*)),
-  &.colored braccato-lyrics::ng-deep .blyrics--line[data-agent='v1000'].blyrics--active > .blyrics-line-main:not(:has(*)),
-  &.colored braccato-lyrics::ng-deep .blyrics--line[data-agent='v1000'].blyrics--active > .blyrics-line-main > .blyrics-bidi-run:not(:has(*)),
-  &.colored braccato-lyrics::ng-deep .blyrics--line[data-agent='v1000'].blyrics--active > .blyrics-background-line:not(:has(*)),
-  &.colored braccato-lyrics::ng-deep .blyrics--line[data-agent='v1000'].blyrics--active > .blyrics-background-line > .blyrics-bidi-run:not(:has(*)) {
+  &.colored
+    braccato-lyrics::ng-deep
+    .blyrics--line[data-agent='v1000']
+    .blyrics-word-highlight--sweep
+    .blyrics-sweep-text:not(:has(*)),
+  &.colored
+    braccato-lyrics::ng-deep
+    .blyrics--line[data-agent='v1000']
+    .blyrics-word-highlight--sweep
+    .blyrics-sweep-text
+    .blyrics--letter:not(:has(*)),
+  &.colored
+    braccato-lyrics::ng-deep
+    .blyrics--line[data-agent='v1000']
+    .blyrics-sweep-clone
+    .blyrics--word.blyrics-sweep-target:not(:has(*)),
+  &.colored
+    braccato-lyrics::ng-deep
+    .blyrics--line[data-agent='v1000']
+    .blyrics-sweep-clone
+    .blyrics--word.blyrics-sweep-target
+    .blyrics--letter:not(:has(*)),
+  &.colored
+    braccato-lyrics::ng-deep
+    .blyrics--line[data-agent='v1000'].blyrics--active
+    > .blyrics-line-main:not(:has(*)),
+  &.colored
+    braccato-lyrics::ng-deep
+    .blyrics--line[data-agent='v1000'].blyrics--active
+    > .blyrics-line-main
+    > .blyrics-bidi-run:not(:has(*)),
+  &.colored
+    braccato-lyrics::ng-deep
+    .blyrics--line[data-agent='v1000'].blyrics--active
+    > .blyrics-background-line:not(:has(*)),
+  &.colored
+    braccato-lyrics::ng-deep
+    .blyrics--line[data-agent='v1000'].blyrics--active
+    > .blyrics-background-line
+    > .blyrics-bidi-run:not(:has(*)) {
     background-image: var(--kanta-duet-grad);
     -webkit-background-clip: text;
     background-clip: text;
     -webkit-text-fill-color: transparent;
   }
 
-  &.colored braccato-lyrics::ng-deep .blyrics--line[data-agent='v1000'] .blyrics-sweep-clone .blyrics--word:not(.blyrics-sweep-target),
-  &.colored braccato-lyrics::ng-deep .blyrics--line[data-agent='v1000'] .blyrics-sweep-clone .blyrics--word:not(.blyrics-sweep-target) .blyrics--letter {
+  &.colored
+    braccato-lyrics::ng-deep
+    .blyrics--line[data-agent='v1000']
+    .blyrics-sweep-clone
+    .blyrics--word:not(.blyrics-sweep-target),
+  &.colored
+    braccato-lyrics::ng-deep
+    .blyrics--line[data-agent='v1000']
+    .blyrics-sweep-clone
+    .blyrics--word:not(.blyrics-sweep-target)
+    .blyrics--letter {
     background-image: none;
     -webkit-background-clip: border-box;
     background-clip: border-box;

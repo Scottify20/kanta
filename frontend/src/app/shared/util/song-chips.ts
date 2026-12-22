@@ -31,7 +31,8 @@ export const SONG_CHIP_CONFIG = {
     },
     hybrid: {
       label: 'Hybrid',
-      tooltip: 'Dual source — switch between separated Studio Audio and Karaoke MIDI in the player.',
+      tooltip:
+        'Dual source — switch between separated Studio Audio and Karaoke MIDI in the player.',
     },
   },
   lyrics: {
@@ -45,7 +46,7 @@ export const SONG_CHIP_CONFIG = {
     },
     none: {
       label: 'No lyrics',
-      tooltip: 'No timed lyrics saved yet. Open Edit song info to fetch or upload.',
+      tooltip: 'No timed lyrics saved yet. Open Edit song to fetch or upload.',
     },
   },
   duet: {
@@ -59,10 +60,7 @@ export const SONG_CHIP_CONFIG = {
   },
 } as const;
 
-export function sourceChipFor(
-  isMidiOnly: boolean,
-  isHybrid: boolean,
-): SongChip | null {
+export function sourceChipFor(isMidiOnly: boolean, isHybrid: boolean): SongChip | null {
   if (isMidiOnly) {
     return {
       id: 'source:midi',

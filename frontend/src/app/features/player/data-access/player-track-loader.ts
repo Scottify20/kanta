@@ -307,7 +307,7 @@ export class PlayerTrackLoader {
     return null;
   }
 
-  private buildStemSources(manifest: SongManifest): StemSources | null {
+  buildStemSources(manifest: SongManifest): StemSources | null {
     const stems = findPlaybackStems(manifest.stems);
     if (!stems) return null;
     return {
@@ -331,7 +331,7 @@ export class PlayerTrackLoader {
     };
   }
 
-  private buildMidiSource(manifest: SongManifest): MidiPlaybackSource | null {
+  buildMidiSource(manifest: SongManifest): MidiPlaybackSource | null {
     if (!manifest.has_midi_karaoke || !manifest.midi_url) return null;
     const keyComp = resolveMidiBandKeyCompensation(manifest.midi_alignment);
     const melodyChannels = resolveSongMidiMelodyChannels(manifest);

@@ -285,6 +285,41 @@
     </div>
 
     <div class="options-group">
+      @if (hasHybridLibrary()) {
+        <div class="control-row">
+          <span class="row-label">
+            <span>Target library</span>
+            <app-info-tip text="Studio only analyzes audio stems (Key, BPM, ReplayGain, Vocal FX v3). Choose All or MIDI only to analyze MIDI vocal ranges." />
+          </span>
+          <div class="segmented" role="radiogroup" aria-label="Analysis target library">
+            <button
+              type="button"
+              [class.selected]="analysisSourceScope() === 'studio'"
+              [disabled]="tools.analysisRunning()"
+              (click)="setAnalysisSourceScope('studio')"
+            >
+              Studio
+            </button>
+            <button
+              type="button"
+              [class.selected]="analysisSourceScope() === 'all'"
+              [disabled]="tools.analysisRunning()"
+              (click)="setAnalysisSourceScope('all')"
+            >
+              All
+            </button>
+            <button
+              type="button"
+              [class.selected]="analysisSourceScope() === 'midi'"
+              [disabled]="tools.analysisRunning()"
+              (click)="setAnalysisSourceScope('midi')"
+            >
+              MIDI
+            </button>
+          </div>
+        </div>
+      }
+
       <div class="switch-row">
         <span class="row-label">
           <label for="batch-analysis-save-karaoke">Save Lead &amp; Backing stems</label>
@@ -307,7 +342,7 @@
         <span class="row-label">
           <label for="batch-analysis-missing">Missing or outdated only</label>
           <app-info-tip
-            text="Skips songs already on v2 vocal range & FX analysis (and songs that already have Lead & Backing stems). Turn off to force re-running every audio track."
+            text="Skips songs already on v3 vocal range & FX analysis (and songs that already have Lead & Backing stems). Turn off to force re-running every matching track."
           />
         </span>
         <input
@@ -353,10 +388,20 @@
         <p>{{ task.step }}</p>
         @if (task.total !== undefined) {
           <small>
-            {{ task.processed ?? 0 }}/{{ task.total }} · {{ task.analyzed ?? 0 }} analyzed ·
-            {{ task.skipped ?? 0 }} skipped
-            @if (task.failed) { · {{ task.failed }} failed }
+            @if (task.queued_upgrades && !(task.analyzed ?? 0) && task.status === 'completed') {
+              {{ task.queued_upgrades }} queued in Processing Queue
+            } @else {
+              {{ task.processed ?? 0 }}/{{ task.total }} · {{ task.analyzed ?? 0 }} analyzed ·
+              {{ task.skipped ?? 0 }} skipped
+              @if (task.queued_upgrades) { · {{ task.queued_upgrades }} queued }
+              @if (task.failed) { · {{ task.failed }} failed }
+            }
           </small>
+        }
+        @if (task.queued_upgrades) {
+          <button type="button" class="link-btn" (click)="openProcessingQueue()">
+            Open Processing Queue
+          </button>
         }
       </div>
     }
@@ -370,6 +415,40 @@
 @if (activeTab() === 'lyrics') {
   <div class="tool-panel" role="tabpanel">
     <div class="options-group">
+      @if (hasHybridLibrary()) {
+        <div class="control-row">
+          <span class="row-label">
+            <span>Target library</span>
+          </span>
+          <div class="segmented" role="radiogroup" aria-label="Lyrics target library">
+            <button
+              type="button"
+              [class.selected]="lyricsSourceScope() === 'studio'"
+              [disabled]="tools.lyricsRunning()"
+              (click)="lyricsSourceScope.set('studio')"
+            >
+              Studio
+            </button>
+            <button
+              type="button"
+              [class.selected]="lyricsSourceScope() === 'all'"
+              [disabled]="tools.lyricsRunning()"
+              (click)="lyricsSourceScope.set('all')"
+            >
+              All
+            </button>
+            <button
+              type="button"
+              [class.selected]="lyricsSourceScope() === 'midi'"
+              [disabled]="tools.lyricsRunning()"
+              (click)="lyricsSourceScope.set('midi')"
+            >
+              MIDI
+            </button>
+          </div>
+        </div>
+      }
+
       <div class="control-row">
         <span class="row-label">
           <span>Fetch scope</span>
@@ -491,6 +570,40 @@
     </div>
 
     <div class="options-group">
+      @if (hasHybridLibrary()) {
+        <div class="control-row">
+          <span class="row-label">
+            <span>Target library</span>
+          </span>
+          <div class="segmented" role="radiogroup" aria-label="Metadata target library">
+            <button
+              type="button"
+              [class.selected]="metadataSourceScope() === 'studio'"
+              [disabled]="tools.metadataRunning()"
+              (click)="metadataSourceScope.set('studio')"
+            >
+              Studio
+            </button>
+            <button
+              type="button"
+              [class.selected]="metadataSourceScope() === 'all'"
+              [disabled]="tools.metadataRunning()"
+              (click)="metadataSourceScope.set('all')"
+            >
+              All
+            </button>
+            <button
+              type="button"
+              [class.selected]="metadataSourceScope() === 'midi'"
+              [disabled]="tools.metadataRunning()"
+              (click)="metadataSourceScope.set('midi')"
+            >
+              MIDI
+            </button>
+          </div>
+        </div>
+      }
+
       <div class="control-row">
         <span class="row-label">
           <span>Existing tags</span>

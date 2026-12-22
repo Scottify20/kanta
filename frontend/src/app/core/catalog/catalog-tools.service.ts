@@ -1,6 +1,10 @@
 import { HttpErrorResponse } from '@angular/common/http';
 import { Injectable, computed, inject, signal } from '@angular/core';
+import { Router } from '@angular/router';
 import { exhaustMap, firstValueFrom, Subscription, timer } from 'rxjs';
+import { PitchGuideService } from '../audio/pitch-guide.service';
+import { VoiceFxEngineService } from '../audio/voice-fx-engine.service';
+import { LayoutService } from '../shell/layout.service';
 import { CatalogService } from './catalog.service';
 import {
   AnalysisTaskStatus,
@@ -10,6 +14,7 @@ import {
   BatchMidiArchiveMode,
   BatchMidiArchiveOptions,
   BatchSongAnalysisOptions,
+  BatchSourceScope,
   CatalogCleanupResult,
   CatalogStats,
   MetadataProposal,
@@ -27,6 +32,10 @@ export interface BatchStartFeedback {
   toast?: boolean;
   /** Human-readable target description, e.g. `"“Girlfriend”"` or `"5 songs"`. */
   label?: string;
+  /** Up to 3 cover art URLs for Dynamic Island stacked art. */
+  covers?: string[];
+  /** Total song count badge displayed on multi-song cover decks. */
+  coverCount?: number;
 }
 
 export type AnalysisStartFeedback = BatchStartFeedback;
@@ -35,6 +44,8 @@ interface ToastFeedbackMeta {
   label: string;
   stemUpgrade?: boolean;
   coverOnly?: boolean;
+  covers?: string[];
+  coverCount?: number;
 }
 
 const TERMINAL_STATUSES = new Set(['completed', 'failed', 'cancelled']);
@@ -49,6 +60,10 @@ export class CatalogToolsService {
   private readonly songs = inject(SongsService);
   private readonly library = inject(CatalogService);
   private readonly toast = inject(ToastService);
+  private readonly layout = inject(LayoutService);
+  private readonly router = inject(Router);
+  private readonly pitchGuide = inject(PitchGuideService);
+  private readonly voiceFx = inject(VoiceFxEngineService);
 
   // Persisted UI selection state (survives Settings tab & route switches).
   readonly activeTab = signal<BatchToolTab>('analysis');
@@ -59,12 +74,15 @@ export class CatalogToolsService {
     replaygain: false,
     missing_only: true,
     save_karaoke_stems: false,
+    source_scope: 'studio',
   });
   readonly lyricsScope = signal<BatchLyricsScope>('upgrade');
   readonly lyricsIncludeLocked = signal(false);
+  readonly lyricsSourceScope = signal<BatchSourceScope>('studio');
   readonly metadataFields = signal<string[]>(['cover', 'genre', 'year']);
   readonly metadataConflictPolicy = signal<BatchMetadataConflictPolicy>('missing_only');
   readonly metadataDryRun = signal(true);
+  readonly metadataSourceScope = signal<BatchSourceScope>('studio');
 
   // Batch MIDI/KAR Archive Importer state
   readonly midiArchivePath = signal('');
@@ -104,9 +122,14 @@ export class CatalogToolsService {
   );
 
   private readonly pollers = new Map<BatchJobKind, Subscription>();
+  private readonly pollErrors = new Map<BatchJobKind, number>();
   private readonly toastFeedback = new Map<BatchJobKind, ToastFeedbackMeta>();
+  private statsInFlight = false;
 
-  setAnalysisOption(field: keyof BatchSongAnalysisOptions, value: boolean): void {
+  setAnalysisOption(
+    field: keyof BatchSongAnalysisOptions,
+    value: boolean | BatchSourceScope,
+  ): void {
     this.analysisOptions.update((opts) => ({ ...opts, [field]: value }));
   }
 
@@ -119,15 +142,19 @@ export class CatalogToolsService {
     });
   }
 
-  refreshStats(): void {
+  refreshStats(force = false): void {
+    if (this.statsInFlight && !force) return;
+    this.statsInFlight = true;
     this.loadingStats.set(true);
     this.songs.getLibraryStats().subscribe({
       next: (data) => {
         this.stats.set(data);
         this.loadingStats.set(false);
+        this.statsInFlight = false;
       },
       error: () => {
         this.loadingStats.set(false);
+        this.statsInFlight = false;
       },
     });
   }
@@ -226,7 +253,12 @@ export class CatalogToolsService {
       !effectiveOptions.replaygain;
 
     if (feedback?.toast && !queueOnly) {
-      this.toastFeedback.set('analysis', { label, stemUpgrade });
+      this.toastFeedback.set('analysis', {
+        label,
+        stemUpgrade,
+        covers: feedback.covers,
+        coverCount: feedback.coverCount,
+      });
     } else if (!queueOnly) {
       this.toastFeedback.delete('analysis');
     }
@@ -242,6 +274,7 @@ export class CatalogToolsService {
         // Backend handed all eligible work to the Processing Queue (no background batch job running).
         if (TERMINAL_STATUSES.has(status)) {
           this.toastFeedback.delete('analysis');
+          const queued = queued_upgrades ?? 0;
           const summary =
             step ||
             (stemUpgrade
@@ -254,13 +287,31 @@ export class CatalogToolsService {
               status,
               progress: 100,
               step: summary,
-              total: queued_upgrades ?? 0,
-              processed: queued_upgrades ?? 0,
-              analyzed: queued_upgrades ?? 0,
+              total: queued,
+              processed: queued,
+              analyzed: 0,
+              queued_upgrades: queued,
             });
           }
-          if (feedback?.toast) {
-            this.toast.show(summary, 'info');
+          if (feedback?.toast || queued > 0) {
+            this.toast.notify({
+              slotKey: 'batch:analysis',
+              kind: 'info',
+              eyebrow: 'Processing Queue',
+              message: summary,
+              covers: feedback?.covers,
+              coverCount: feedback?.coverCount,
+              icon: feedback?.covers?.length ? undefined : 'sparkles',
+              durationMs: 5200,
+              actions: [
+                {
+                  label: 'Open queue',
+                  variant: 'primary',
+                  dismissOnClick: true,
+                  onClick: () => this.layout.openQueue(true, 'processing'),
+                },
+              ],
+            });
           }
           return;
         }
@@ -271,18 +322,35 @@ export class CatalogToolsService {
           status,
           progress: 0,
           step: initialStep,
+          queued_upgrades: queued_upgrades ?? 0,
         });
         if (feedback?.toast) {
-          this.toast.show(initialStep, 'info');
+          this.notifyBatchProgress('analysis', {
+            label,
+            stemUpgrade,
+            covers: feedback.covers,
+            coverCount: feedback.coverCount,
+          }, initialStep, 0);
         }
         this.startPolling('analysis', task_id);
       },
       error: (err) => {
         if (!queueOnly) this.toastFeedback.delete('analysis');
+        if (err instanceof HttpErrorResponse && err.status === 409) {
+          this.syncActiveTasks();
+        }
         const msg = this.errorMessage(err, 'Could not start analysis.');
         this.setError('analysis', msg);
         if (feedback?.toast) {
-          this.toast.error(msg);
+          this.toast.notify({
+            slotKey: 'batch:analysis',
+            kind: 'error',
+            eyebrow: 'Audio analysis',
+            message: msg,
+            covers: feedback.covers,
+            coverCount: feedback.coverCount,
+            durationMs: 6000,
+          });
         }
       },
     });
@@ -292,7 +360,11 @@ export class CatalogToolsService {
   startBatchLyrics(
     scope: BatchLyricsScope,
     includeLocked = false,
-    options?: { songs?: SongTarget[]; feedback?: BatchStartFeedback },
+    options?: {
+      songs?: SongTarget[];
+      source_scope?: BatchSourceScope;
+      feedback?: BatchStartFeedback;
+    },
   ): boolean {
     if (this.lyricsRunning()) {
       if (options?.feedback?.toast) {
@@ -309,7 +381,11 @@ export class CatalogToolsService {
         : 'library');
 
     if (options?.feedback?.toast) {
-      this.toastFeedback.set('lyrics', { label });
+      this.toastFeedback.set('lyrics', {
+        label,
+        covers: options.feedback.covers,
+        coverCount: options.feedback.coverCount,
+      });
     } else {
       this.toastFeedback.delete('lyrics');
     }
@@ -323,6 +399,7 @@ export class CatalogToolsService {
         scope,
         include_locked: includeLocked,
         songs: targetSongs,
+        source_scope: targetSongs?.length ? undefined : (options?.source_scope ?? this.lyricsSourceScope()),
       })
       .subscribe({
         next: ({ task_id, status }) => {
@@ -334,16 +411,31 @@ export class CatalogToolsService {
             step: initialStep,
           });
           if (options?.feedback?.toast) {
-            this.toast.show(initialStep, 'info');
+            this.notifyBatchProgress('lyrics', {
+              label,
+              covers: options.feedback.covers,
+              coverCount: options.feedback.coverCount,
+            }, initialStep, 0);
           }
           this.startPolling('lyrics', task_id);
         },
         error: (err) => {
           this.toastFeedback.delete('lyrics');
+          if (err instanceof HttpErrorResponse && err.status === 409) {
+            this.syncActiveTasks();
+          }
           const msg = this.errorMessage(err, 'Could not start batch lyrics fetch.');
           this.setError('lyrics', msg);
           if (options?.feedback?.toast) {
-            this.toast.error(msg);
+            this.toast.notify({
+              slotKey: 'batch:lyrics',
+              kind: 'error',
+              eyebrow: 'Lyrics fetch',
+              message: msg,
+              covers: options.feedback.covers,
+              coverCount: options.feedback.coverCount,
+              durationMs: 6000,
+            });
           }
         },
       });
@@ -356,6 +448,7 @@ export class CatalogToolsService {
       conflict_policy: BatchMetadataConflictPolicy;
       dry_run: boolean;
       songs?: SongTarget[];
+      source_scope?: BatchSourceScope;
     },
     feedback?: BatchStartFeedback,
   ): boolean {
@@ -377,7 +470,12 @@ export class CatalogToolsService {
         : 'library');
 
     if (feedback?.toast) {
-      this.toastFeedback.set('metadata', { label, coverOnly });
+      this.toastFeedback.set('metadata', {
+        label,
+        coverOnly,
+        covers: feedback.covers,
+        coverCount: feedback.coverCount,
+      });
     } else {
       this.toastFeedback.delete('metadata');
     }
@@ -390,7 +488,12 @@ export class CatalogToolsService {
         ? 'Searching album covers…'
         : 'Scanning library for metadata matches…';
 
-    this.songs.startBatchMetadata(options).subscribe({
+    const payload = {
+      ...options,
+      source_scope: options.songs?.length ? undefined : (options.source_scope ?? this.metadataSourceScope()),
+    };
+
+    this.songs.startBatchMetadata(payload).subscribe({
       next: ({ task_id, status }) => {
         this.setTask('metadata', {
           task_id,
@@ -402,16 +505,32 @@ export class CatalogToolsService {
           step: initialStep,
         });
         if (feedback?.toast) {
-          this.toast.show(initialStep, 'info');
+          this.notifyBatchProgress('metadata', {
+            label,
+            coverOnly,
+            covers: feedback.covers,
+            coverCount: feedback.coverCount,
+          }, initialStep, 0);
         }
         this.startPolling('metadata', task_id);
       },
       error: (err) => {
         this.toastFeedback.delete('metadata');
+        if (err instanceof HttpErrorResponse && err.status === 409) {
+          this.syncActiveTasks();
+        }
         const msg = this.errorMessage(err, 'Could not start batch metadata fetch.');
         this.setError('metadata', msg);
         if (feedback?.toast) {
-          this.toast.error(msg);
+          this.toast.notify({
+            slotKey: 'batch:metadata',
+            kind: 'error',
+            eyebrow: coverOnly ? 'Album covers' : 'Tags & covers',
+            message: msg,
+            covers: feedback.covers,
+            coverCount: feedback.coverCount,
+            durationMs: 6000,
+          });
         }
       },
     });
@@ -421,7 +540,11 @@ export class CatalogToolsService {
   startBatchCovers(
     overwrite: boolean,
     dryRun: boolean,
-    options?: { songs?: SongTarget[]; feedback?: BatchStartFeedback },
+    options?: {
+      songs?: SongTarget[];
+      source_scope?: BatchSourceScope;
+      feedback?: BatchStartFeedback;
+    },
   ): boolean {
     if (this.metadataRunning()) {
       if (options?.feedback?.toast) {
@@ -441,7 +564,12 @@ export class CatalogToolsService {
         : 'library');
 
     if (options?.feedback?.toast) {
-      this.toastFeedback.set('metadata', { label, coverOnly: true });
+      this.toastFeedback.set('metadata', {
+        label,
+        coverOnly: true,
+        covers: options.feedback.covers,
+        coverCount: options.feedback.coverCount,
+      });
     } else {
       this.toastFeedback.delete('metadata');
     }
@@ -451,7 +579,12 @@ export class CatalogToolsService {
       : 'Searching album covers…';
 
     this.songs
-      .startBatchCovers({ overwrite, dry_run: dryRun, songs: targetSongs })
+      .startBatchCovers({
+        overwrite,
+        dry_run: dryRun,
+        songs: targetSongs,
+        source_scope: targetSongs?.length ? undefined : (options?.source_scope ?? this.metadataSourceScope()),
+      })
       .subscribe({
         next: ({ task_id, status }) => {
           this.setTask('metadata', {
@@ -464,16 +597,32 @@ export class CatalogToolsService {
             step: initialStep,
           });
           if (options?.feedback?.toast) {
-            this.toast.show(initialStep, 'info');
+            this.notifyBatchProgress('metadata', {
+              label,
+              coverOnly: true,
+              covers: options.feedback.covers,
+              coverCount: options.feedback.coverCount,
+            }, initialStep, 0);
           }
           this.startPolling('metadata', task_id);
         },
         error: (err) => {
           this.toastFeedback.delete('metadata');
+          if (err instanceof HttpErrorResponse && err.status === 409) {
+            this.syncActiveTasks();
+          }
           const msg = this.errorMessage(err, 'Could not start batch cover fetch.');
           this.setError('metadata', msg);
           if (options?.feedback?.toast) {
-            this.toast.error(msg);
+            this.toast.notify({
+              slotKey: 'batch:metadata',
+              kind: 'error',
+              eyebrow: 'Album covers',
+              message: msg,
+              covers: options.feedback.covers,
+              coverCount: options.feedback.coverCount,
+              durationMs: 6000,
+            });
           }
         },
       });
@@ -515,11 +664,15 @@ export class CatalogToolsService {
         });
         this.startPolling('midi_archive', task_id);
       },
-      error: (err) =>
+      error: (err) => {
+        if (err instanceof HttpErrorResponse && err.status === 409) {
+          this.syncActiveTasks();
+        }
         this.setError(
           'midi_archive',
           this.errorMessage(err, 'Could not start MIDI/KAR archive scan.'),
-        ),
+        );
+      },
     });
   }
 
@@ -614,24 +767,78 @@ export class CatalogToolsService {
     }
   }
 
-  private startPolling(kind: BatchJobKind, taskId: string): void {
+  private startPolling(kind: BatchJobKind, taskId: string, preserveRetries = false): void {
     this.stopPolling(kind);
+    if (!preserveRetries) this.pollErrors.set(kind, 0);
     const sub = timer(0, 1000)
       .pipe(exhaustMap(() => this.songs.getAnalysisTaskStatus(taskId)))
       .subscribe({
         next: (task) => {
+          this.pollErrors.set(kind, 0);
           this.setTask(kind, task);
+          const slotKey = `batch:${kind}`;
+          if (!TERMINAL_STATUSES.has(task.status)) {
+            const activeNotify = this.toastFeedback.get(kind);
+            if (activeNotify) {
+              this.notifyBatchProgress(
+                kind,
+                activeNotify,
+                task.step,
+                task.progress,
+                task.processed,
+                task.total,
+              );
+            }
+            return;
+          }
+
           if (TERMINAL_STATUSES.has(task.status)) {
             this.stopPolling(kind);
             const notify = this.toastFeedback.get(kind);
             this.toastFeedback.delete(kind);
+            const awayFromSettings = !this.router.url.startsWith('/settings');
 
             if (task.status === 'failed') {
               const msg = task.error || task.step || 'Task failed.';
               this.setError(kind, msg);
-              if (notify) this.toast.error(msg);
+              if (notify || awayFromSettings) {
+                this.toast.notify({
+                  slotKey,
+                  kind: 'error',
+                  eyebrow: this.batchEyebrow(kind, notify?.coverOnly),
+                  message: notify ? `Failed for ${notify.label}` : 'Batch task failed',
+                  detail: msg,
+                  covers: notify?.covers,
+                  coverCount: notify?.coverCount,
+                  loading: false,
+                  durationMs: 6500,
+                  actions: awayFromSettings
+                    ? [{ label: 'Settings', dismissOnClick: true, onClick: () => void this.router.navigateByUrl('/settings') }]
+                    : undefined,
+                });
+              }
             } else if (task.status === 'cancelled') {
-              if (notify) this.toast.show('Batch task cancelled.', 'info');
+              const didWork =
+                (task.analyzed ?? 0) > 0 ||
+                (task.updated ?? 0) > 0 ||
+                (task.upgraded ?? 0) > 0 ||
+                (task.applied ?? 0) > 0;
+              if (didWork) {
+                void this.refreshAfterTask(true);
+              }
+              if (notify) {
+                this.toast.notify({
+                  slotKey,
+                  kind: 'info',
+                  eyebrow: this.batchEyebrow(kind, notify.coverOnly),
+                  message: `Cancelled ${notify.label}`,
+                  detail: didWork ? 'Partial progress was saved.' : undefined,
+                  covers: notify.covers,
+                  coverCount: notify.coverCount,
+                  loading: false,
+                  durationMs: 4200,
+                });
+              }
             } else if (task.status === 'completed') {
               if (kind === 'metadata' && task.dry_run) {
                 if (task.proposals?.length) {
@@ -646,7 +853,14 @@ export class CatalogToolsService {
               } else {
                 void this.refreshAfterTask(true);
                 if (kind === 'midi_archive') {
-                  this.toast.success(task.step || 'MIDI/KAR task completed.');
+                  this.toast.notify({
+                    slotKey,
+                    kind: 'success',
+                    eyebrow: 'MIDI & KAR',
+                    message: task.step || 'MIDI/KAR task completed.',
+                    icon: 'music',
+                    durationMs: 5200,
+                  });
                 }
               }
 
@@ -654,46 +868,118 @@ export class CatalogToolsService {
                 if (kind === 'analysis') {
                   const count = task.analyzed ?? 0;
                   const failed = task.failed ?? 0;
+                  const queued = task.queued_upgrades ?? 0;
+                  const actions = queued > 0
+                    ? [{ label: 'Open queue', variant: 'primary' as const, dismissOnClick: true, onClick: () => this.layout.openQueue(true, 'processing') }]
+                    : undefined;
                   if (failed && !count) {
-                    this.toast.error(
-                      notify.stemUpgrade
-                        ? `Could not split stems for ${notify.label}.`
-                        : `Analysis failed for ${notify.label}.`,
-                    );
+                    this.toast.notify({
+                      slotKey,
+                      kind: 'error',
+                      eyebrow: 'Audio analysis',
+                      message: notify.stemUpgrade
+                        ? `Could not split stems for ${notify.label}`
+                        : `Analysis failed for ${notify.label}`,
+                      covers: notify.covers,
+                      coverCount: notify.coverCount,
+                      loading: false,
+                      durationMs: 6000,
+                      actions,
+                    });
                   } else {
                     const verb = notify.stemUpgrade ? 'Split Lead & Backing for' : 'Analyzed';
-                    const suffix = failed ? ` (${failed} failed)` : '';
-                    this.toast.success(`${verb} ${notify.label}${suffix}.`);
+                    const suffix = failed ? ` · ${failed} failed` : '';
+                    this.toast.notify({
+                      slotKey,
+                      kind: 'success',
+                      eyebrow: 'Audio analysis',
+                      message: `${verb} ${notify.label}`,
+                      detail: queued > 0 ? `${queued} queued for 3-stem${suffix}` : (suffix ? suffix.slice(3) : undefined),
+                      covers: notify.covers,
+                      coverCount: notify.coverCount,
+                      icon: notify.covers?.length ? undefined : 'sparkles',
+                      loading: false,
+                      durationMs: 5200,
+                      actions,
+                    });
                   }
                 } else if (kind === 'lyrics') {
                   const found = (task.updated ?? 0) + (task.upgraded ?? 0);
-                  if (found > 0) {
-                    this.toast.success(
-                      `Updated lyrics for ${found} ${found === 1 ? 'song' : 'songs'} (${notify.label}).`,
-                    );
-                  } else {
-                    this.toast.show(`No new lyrics found for ${notify.label}.`, 'info');
-                  }
+                  this.toast.notify({
+                    slotKey,
+                    kind: found > 0 ? 'success' : 'info',
+                    eyebrow: 'Lyrics fetch',
+                    message: found > 0
+                      ? `Updated lyrics for ${found} ${found === 1 ? 'song' : 'songs'}`
+                      : `No new lyrics found for ${notify.label}`,
+                    covers: notify.covers,
+                    coverCount: notify.coverCount,
+                    icon: notify.covers?.length ? undefined : 'music',
+                    loading: false,
+                    durationMs: 4800,
+                  });
                 } else if (kind === 'metadata') {
                   const applied = task.applied ?? 0;
                   const kindWord = notify.coverOnly ? 'covers' : 'metadata & covers';
-                  if (applied > 0) {
-                    this.toast.success(
-                      `Updated ${kindWord} for ${applied} ${applied === 1 ? 'song' : 'songs'}.`,
-                    );
-                  } else {
-                    this.toast.show(`No new ${kindWord} found for ${notify.label}.`, 'info');
-                  }
+                  this.toast.notify({
+                    slotKey,
+                    kind: applied > 0 ? 'success' : 'info',
+                    eyebrow: this.batchEyebrow(kind, notify.coverOnly),
+                    message: applied > 0
+                      ? `Updated ${kindWord} for ${applied} ${applied === 1 ? 'song' : 'songs'}`
+                      : `No new ${kindWord} found for ${notify.label}`,
+                    covers: notify.covers,
+                    coverCount: notify.coverCount,
+                    icon: notify.covers?.length ? undefined : 'sliders',
+                    loading: false,
+                    durationMs: 4800,
+                  });
                 }
+              } else if (awayFromSettings && kind !== 'midi_archive') {
+                const queued = task.queued_upgrades ?? 0;
+                this.toast.notify({
+                  slotKey,
+                  kind: 'success',
+                  eyebrow: this.batchEyebrow(kind, task.cover_only),
+                  message: task.step || 'Batch task completed.',
+                  icon: kind === 'lyrics' ? 'music' : 'sparkles',
+                  loading: false,
+                  durationMs: 5200,
+                  actions: queued > 0
+                    ? [{ label: 'Open queue', variant: 'primary', dismissOnClick: true, onClick: () => this.layout.openQueue(true, 'processing') }]
+                    : [{ label: 'View', dismissOnClick: true, onClick: () => void this.router.navigateByUrl('/settings') }],
+                });
               }
             }
           }
         },
         error: (err) => {
+          const isNotFound = err instanceof HttpErrorResponse && err.status === 404;
+          const retries = (this.pollErrors.get(kind) ?? 0) + 1;
+          if (!isNotFound && retries < 3) {
+            this.pollErrors.set(kind, retries);
+            setTimeout(() => {
+              const current = this.taskFor(kind);
+              if (current && current.task_id === taskId && !TERMINAL_STATUSES.has(current.status)) {
+                this.startPolling(kind, taskId, true);
+              }
+            }, 1500 * retries);
+            return;
+          }
           this.stopPolling(kind);
+          this.pollErrors.delete(kind);
           const notify = this.toastFeedback.get(kind);
           this.toastFeedback.delete(kind);
           const msg = this.errorMessage(err, 'Lost connection to batch task.');
+          const prev = this.taskFor(kind);
+          if (prev && prev.task_id === taskId && !TERMINAL_STATUSES.has(prev.status)) {
+            this.setTask(kind, {
+              ...prev,
+              status: 'failed',
+              step: isNotFound ? 'Task is no longer available.' : msg,
+              error: msg,
+            });
+          }
           this.setError(kind, msg);
           if (notify) this.toast.error(msg);
         },
@@ -704,6 +990,46 @@ export class CatalogToolsService {
   private hydrateProposals(list: MetadataProposal[]): void {
     this.proposals.set(list);
     this.selectedProposalKeys.set(new Set(list.map(proposalKey)));
+  }
+
+  private batchEyebrow(kind: BatchJobKind, coverOnly?: boolean): string {
+    if (kind === 'analysis') return 'Audio analysis';
+    if (kind === 'lyrics') return 'Lyrics fetch';
+    if (kind === 'metadata') return coverOnly ? 'Album covers' : 'Tags & covers';
+    return 'MIDI & KAR';
+  }
+
+  private notifyBatchProgress(
+    kind: BatchJobKind,
+    meta: ToastFeedbackMeta,
+    step: string,
+    progress: number,
+    processed?: number,
+    total?: number,
+  ): void {
+    const msg =
+      total && total > 0 && processed !== undefined
+        ? `${processed}/${total} · ${progress}%`
+        : `${meta.label}`;
+    this.toast.notify({
+      slotKey: `batch:${kind}`,
+      kind: 'info',
+      eyebrow: this.batchEyebrow(kind, meta.coverOnly),
+      message: msg,
+      detail: step,
+      covers: meta.covers,
+      coverCount: meta.coverCount,
+      icon: meta.covers?.length ? undefined : (kind === 'lyrics' ? 'music' : 'sparkles'),
+      loading: true,
+      durationMs: null,
+      actions: [
+        {
+          label: 'Cancel',
+          variant: 'danger',
+          onClick: () => this.cancel(kind),
+        },
+      ],
+    });
   }
 
   private async refreshAfterTask(refreshNowPlaying = false): Promise<void> {
@@ -727,13 +1053,15 @@ export class CatalogToolsService {
             activeNow.title === current.title
           ) {
             this.songs.setNowPlaying(fresh, this.songs.currentQueueTaskId());
+            this.pitchGuide.invalidateSong(fresh, true);
+            this.voiceFx.invalidateSongProfile(fresh, true);
           }
         } catch {
           // Best-effort live manifest sync.
         }
       }
     }
-    this.refreshStats();
+    this.refreshStats(true);
   }
 
   private stopPolling(kind: BatchJobKind): void {

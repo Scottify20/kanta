@@ -7,8 +7,8 @@ Kanta is a local-first desktop karaoke and vocal practice app built with FastAPI
 - **Local stem separation:** 2-stem (Instrumental + Vocals), 3-stem Karaoke (Lead + Backing + Instrumental), and Full multi-instrument Demucs pipelines via `audio-separator` (ONNX, Mel-Band/BS-RoFormer, Demucs) with CUDA, Metal, DirectML, Vulkan, and CPU support.
 - **Synchronized playback & pitch/tempo DSP:** Multi-stem Web Audio engine with real-time key shifting, tempo adjustment, ReplayGain leveling, dynamic vocal pocket carving, and acoustic F1–F3 vocal formant matching.
 - **MIDI / KAR karaoke:** Native SoundFont playback, archive ingestion (`.zip`, `.rar`, `.7z`, `.tar.*`), multi-layer melody/mute controls, and automatic alignment against studio audio and TTML/LRC lyrics.
-- **Lyrics & metadata:** Word-synced TTML and line-synced LRC rendering, audio-aligned lyrics auto-sync, Romanization/transliteration, multi-provider lyrics/metadata/cover search, and single or batch tag editing.
-- **Singers, voice fit & live mic:** Calibrated singer profiles with a vocal range studio, unison key recommendations, round-robin party queueing, low-latency native WASAPI mic monitoring on Windows (Rust/Tauri) with Web Audio fallback, feedback protection, and live Voice FX.
+- **Lyrics, metadata & batch tools:** Word-synced TTML and line-synced LRC rendering, audio-aligned lyrics auto-sync, Romanization/transliteration, multi-provider lyrics/metadata/cover search, single or batch tag editing (**Analyze all** + inline **Batch Actions**), and studio/MIDI-scoped batch analysis & enrichment with live Dynamic Island progress.
+- **Singers, voice fit, pitch scoring & live mic:** Calibrated singer profiles with a vocal range studio, unison key recommendations, round-robin party queueing, 4-tier pitch guide ribbon/dot with forgiving dual-reference real-song scoring and post-song recap fanfare, low-latency native WASAPI mic monitoring (shared or Exclusive capture on Windows/Tauri) with Web Audio fallback, fast 8 ms pitch tracking, feedback protection, and live Voice FX.
 - **Large-library catalog:** SQLite FTS5 search and automatic server-side windowed paging for libraries over 2,000 tracks.
 - **QR Party Remote:** On-demand LAN gateway serving a zero-install mobile web app for guest browsing, voice-fit matching, queueing, and host-gated remote playback controls.
 
@@ -59,7 +59,7 @@ Or build an individual target (`npm run release:cpu` / `npm run release:cuda`, o
 ## Checks & Tests
 
 ```bash
-cd backend && python -m compileall app run_server.py scripts && python -m unittest discover -s tests
+cd backend && python -m compileall app run_server.py scripts && pytest
 cd frontend && npm run build && npm test
 cd frontend/src-tauri && cargo check
 ```

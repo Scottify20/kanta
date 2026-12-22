@@ -57,6 +57,7 @@ class SongAnalysisOptions(BaseModel):
 class BatchSongAnalysisOptions(SongAnalysisOptions):
     missing_only: bool = True
     songs: Optional[list[SongTarget]] = None
+    source_scope: Literal["all", "studio", "midi"] = "all"
 
 
 def _validate_analysis_options(options: SongAnalysisOptions) -> None:
@@ -156,6 +157,30 @@ def _swap_lead_and_backing_files(song_dir: Path) -> tuple[str, str]:
     return new_lead_path.name, new_backing_path.name
 
 
+def _scan_karaoke_upgrade_candidates(
+    target_songs: Optional[list[dict[str, str]]],
+    missing_only: bool,
+) -> tuple[list[dict[str, Any]], int]:
+    """Off-event-loop studio-only pre-scan for 3-stem karaoke upgrade candidates."""
+    rows = batch_analysis._filter_target_records(
+        library.list_analysis_records(source_scope="studio"),
+        target_songs,
+    )
+    total_studio_targets = sum(1 for r in rows if not r.get("is_midi_only"))
+    candidates: list[dict[str, Any]] = []
+    for record in rows:
+        if record.get("is_midi_only"):
+            continue
+        song_dir = Path(record["path"])
+        if missing_only and batch_analysis.has_karaoke_vocal_stems(song_dir):
+            continue
+        primary, _, _ = batch_analysis.find_vocal_stems(song_dir)
+        if primary is None:
+            continue
+        candidates.append(record)
+    return candidates, total_studio_targets
+
+
 def _run_reanalysis_entry(
     task_id: str,
     vocal_range: bool,
@@ -165,6 +190,7 @@ def _run_reanalysis_entry(
     missing_only: bool,
     target_songs: Optional[list[dict[str, str]]],
     skip_vocal_paths: Optional[set[str]],
+    source_scope: str = "all",
 ) -> None:
     batch_analysis.run_library_reanalysis(
         task_id,
@@ -176,6 +202,7 @@ def _run_reanalysis_entry(
         save_karaoke_stems=False,
         target_songs=target_songs,
         skip_vocal_paths=skip_vocal_paths,
+        source_scope=source_scope,
     )
 
 
@@ -194,20 +221,15 @@ async def start_library_reanalysis(
     queued_upgrades = 0
     queued_upgrade_paths: set[str] = set()
     upgrade_records: list[dict[str, Any]] = []
-    if options.save_karaoke_stems:
-        upgrade_records = batch_analysis._filter_target_records(
-            await asyncio.to_thread(library.list_index_rows),
+    total_studio_targets = 0
+    if options.save_karaoke_stems and options.source_scope != "midi":
+        upgrade_records, total_studio_targets = await asyncio.to_thread(
+            _scan_karaoke_upgrade_candidates,
             target_songs,
+            options.missing_only,
         )
         for record in upgrade_records:
-            if record.get("is_midi_only"):
-                continue
             song_dir = Path(record["path"])
-            if options.missing_only and batch_analysis.has_karaoke_vocal_stems(song_dir):
-                continue
-            primary, _, _ = batch_analysis.find_vocal_stems(song_dir)
-            if primary is None:
-                continue
             raw_dur = record.get("duration_seconds")
             dur = float(raw_dur) if isinstance(raw_dur, (int, float)) and raw_dur > 0 else None
             dup = await queue_manager.add_karaoke_upgrade_item(
@@ -221,14 +243,14 @@ async def start_library_reanalysis(
                 raw_title=str(record.get("display_title") or record["title"]),
                 duration_seconds=dur,
             )
-            queued_upgrade_paths.add(str(song_dir.resolve()))
+            queued_upgrade_paths.add(batch_analysis.norm_path_key(record["path"]))
             if dup is None:
                 queued_upgrades += 1
 
     has_non_vocal_analysis = any((options.musical_key, options.bpm, options.replaygain))
-    needs_remaining_vocals = options.vocal_range and any(
-        str(Path(rec["path"]).resolve()) not in queued_upgrade_paths
-        for rec in upgrade_records
+    needs_remaining_vocals = options.vocal_range and (
+        options.source_scope != "studio"
+        or total_studio_targets > len(queued_upgrade_paths)
     )
     needs_batch_task = (
         not options.save_karaoke_stems
@@ -310,6 +332,7 @@ async def start_library_reanalysis(
         options.missing_only,
         target_songs,
         queued_upgrade_paths or None,
+        options.source_scope,
     )
     return {"task_id": task_id, "status": "pending", "queued_upgrades": queued_upgrades}
 
@@ -396,6 +419,7 @@ async def analyze_song_vocal_range(
     analysis_values = None
     karaoke_stems_saved = False
     upgrade_task_id: Optional[str] = None
+    upgrade_already_queued = False
     detected_bpm: Optional[float] = None
     changed = False
     loop = asyncio.get_running_loop()
@@ -434,7 +458,7 @@ async def analyze_song_vocal_range(
             raw_dur = indexed.get("duration_seconds")
             dur = float(raw_dur) if isinstance(raw_dur, (int, float)) and raw_dur > 0 else None
             upgrade_task_id = str(uuid.uuid4())
-            await queue_manager.add_karaoke_upgrade_item(
+            dup = await queue_manager.add_karaoke_upgrade_item(
                 task_id=upgrade_task_id,
                 song_dir=song_dir,
                 artist=artist,
@@ -445,6 +469,11 @@ async def analyze_song_vocal_range(
                 raw_title=str(indexed.get("display_title") or title),
                 duration_seconds=dur,
             )
+            if dup is not None:
+                upgrade_already_queued = True
+                dup_id = getattr(dup, "id", None) or getattr(dup, "task_id", None)
+                if dup_id:
+                    upgrade_task_id = str(dup_id)
 
         if options.vocal_range and not options.save_karaoke_stems:
             primary, _, _ = batch_analysis.find_vocal_stems(song_dir)
@@ -478,6 +507,11 @@ async def analyze_song_vocal_range(
             changed = True
     finally:
         if changed:
+            if options.vocal_range or options.musical_key:
+                try:
+                    await asyncio.to_thread(pitch_guide.invalidate_pitch_guide, song_dir)
+                except Exception:
+                    pass
             library.invalidate(song_dir)
 
     manifest = await asyncio.to_thread(library.get_song, artist, album, title, str(request.base_url))
@@ -489,6 +523,7 @@ async def analyze_song_vocal_range(
         "replaygain": replaygain_values,
         "karaoke_stems_saved": karaoke_stems_saved,
         "upgrade_queued": upgrade_task_id is not None,
+        "upgrade_already_queued": upgrade_already_queued,
         "upgrade_task_id": upgrade_task_id,
         "song": manifest,
     }

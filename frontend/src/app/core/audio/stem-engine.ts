@@ -128,6 +128,10 @@ export class StemEngine {
     return this.replayGainInfo;
   }
 
+  setReplayGainInfo(info: ReplayGainInfo | undefined): void {
+    this.replayGainInfo = info;
+  }
+
   getOutputLatencySeconds(): number {
     if (!this.hasStems || this.usingMasterBypass) return 0;
     return this.outputLatencySeconds;

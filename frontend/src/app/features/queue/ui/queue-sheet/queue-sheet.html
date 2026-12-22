@@ -15,13 +15,14 @@
     #queueEdgeTab
     type="button"
     class="queue-edge-tab"
-    [class.has-activity]="processingActiveCount() > 0"
+    [class.has-activity]="hasProcessingActivity()"
+    [class.is-paused]="processingActivityPaused()"
     aria-label="Open queue"
     (click)="openFromEdge()"
   >
     <svg lucideChevronLeft [size]="14" aria-hidden="true"></svg>
-    @if (processingActiveCount() > 0) {
-      <span class="edge-activity-dot" aria-hidden="true"></span>
+    @if (hasProcessingActivity()) {
+      <span class="edge-activity-dot" [class.is-paused]="processingActivityPaused()" aria-hidden="true"></span>
     }
   </button>
 
@@ -93,8 +94,18 @@
               (click)="setTab('processing')"
             >
               <span>Processing</span>
-              @if (processingActiveCount() > 0) {
-                <span class="tab-count is-live">{{ processingActiveCount() }}</span>
+              @if (hasProcessingActivity()) {
+                <span
+                  class="tab-live-dot"
+                  [class.is-paused]="processingActivityPaused()"
+                  aria-hidden="true"
+                ></span>
+                <span
+                  class="tab-count is-live"
+                  [class.is-paused]="processingActivityPaused()"
+                >
+                  {{ processingActiveCount() || processingQueuedCount() }}
+                </span>
               }
             </button>
           }

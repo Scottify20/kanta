@@ -63,16 +63,46 @@
       inset 1px 0 0 rgba(125, 211, 252, 0.35),
       inset 0 1px 0 rgba(186, 230, 253, 0.28),
       0 6px 20px rgba(14, 165, 233, 0.24);
+
+    &.is-paused {
+      color: rgba(253, 230, 138, 0.92);
+      background: rgba(245, 158, 11, 0.16);
+      box-shadow:
+        inset 1px 0 0 rgba(251, 191, 36, 0.35),
+        inset 0 1px 0 rgba(253, 230, 138, 0.28),
+        0 6px 20px rgba(217, 119, 6, 0.22);
+    }
   }
 
   .edge-activity-dot {
     position: absolute;
     top: 0.45rem;
-    width: 0.32rem;
-    height: 0.32rem;
+    width: 0.34rem;
+    height: 0.34rem;
     border-radius: 50%;
     background: #7dd3fc;
-    box-shadow: 0 0 8px rgba(56, 189, 248, 0.85);
+    box-shadow: 0 0 8px rgba(56, 189, 248, 0.9);
+    animation: kanta-queue-dot-pulse 1.5s ease-in-out infinite;
+
+    &::after {
+      content: '';
+      position: absolute;
+      inset: -2px;
+      border-radius: 50%;
+      border: 1.5px solid rgba(125, 211, 252, 0.72);
+      animation: kanta-queue-dot-ring 1.5s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+      pointer-events: none;
+    }
+
+    &.is-paused {
+      background: #fbbf24;
+      box-shadow: 0 0 6px rgba(251, 191, 36, 0.75);
+      animation: none;
+
+      &::after {
+        display: none;
+      }
+    }
   }
 }
 
@@ -123,14 +153,6 @@
 :host-context([data-reduced-glass='true']) {
   .queue-drawer {
     background: rgba(18, 23, 31, 0.95);
-  }
-
-  .queue-edge-tab {
-    background: rgba(24, 30, 40, 0.82);
-
-    &:hover {
-      background: rgba(34, 42, 56, 0.92);
-    }
   }
 }
 
@@ -226,6 +248,42 @@
       &.is-live {
         background: rgba(56, 189, 248, 0.26);
         color: #bae6fd;
+
+        &.is-paused {
+          background: rgba(245, 158, 11, 0.24);
+          color: #fde68a;
+        }
+      }
+    }
+  }
+
+  .tab-live-dot {
+    position: relative;
+    flex: none;
+    width: 0.4rem;
+    height: 0.4rem;
+    border-radius: 50%;
+    background: #7dd3fc;
+    box-shadow: 0 0 7px rgba(56, 189, 248, 0.9);
+    animation: kanta-queue-dot-pulse 1.5s ease-in-out infinite;
+
+    &::after {
+      content: '';
+      position: absolute;
+      inset: -2px;
+      border-radius: 50%;
+      border: 1.5px solid rgba(125, 211, 252, 0.7);
+      animation: kanta-queue-dot-ring 1.5s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+      pointer-events: none;
+    }
+
+    &.is-paused {
+      background: #fbbf24;
+      box-shadow: 0 0 6px rgba(251, 191, 36, 0.72);
+      animation: none;
+
+      &::after {
+        display: none;
       }
     }
   }
@@ -246,12 +304,50 @@
     line-height: 1;
     font-variant-numeric: tabular-nums;
     color: rgba(255, 255, 255, 0.88);
-    transition: background-color 180ms ease, color 180ms ease;
+    transition:
+      background-color 180ms ease,
+      color 180ms ease;
 
     &.is-live {
       background: rgba(56, 189, 248, 0.2);
       color: #bae6fd;
+
+      &.is-paused {
+        background: rgba(245, 158, 11, 0.2);
+        color: #fde68a;
+      }
     }
+  }
+}
+
+@keyframes kanta-queue-dot-pulse {
+  0%, 100% {
+    opacity: 0.7;
+    transform: scale(0.92);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.14);
+  }
+}
+
+@keyframes kanta-queue-dot-ring {
+  0% {
+    opacity: 0.78;
+    transform: scale(0.9);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(2.15);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .queue-edge-tab .edge-activity-dot,
+  .queue-edge-tab .edge-activity-dot::after,
+  .queue-tab-btn .tab-live-dot,
+  .queue-tab-btn .tab-live-dot::after {
+    animation: none;
   }
 }
 
@@ -351,7 +447,9 @@
   .rr-icon {
     flex: none;
     color: rgba(255, 255, 255, 0.72);
-    transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1), color 180ms ease;
+    transition:
+      transform 280ms cubic-bezier(0.22, 1, 0.36, 1),
+      color 180ms ease;
   }
 
   .rr-label {

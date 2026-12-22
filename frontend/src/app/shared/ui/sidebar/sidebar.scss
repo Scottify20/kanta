@@ -74,6 +74,17 @@
     border-radius: 50%;
     background: #71cfa9;
     box-shadow: 0 0 8px rgba(113, 207, 169, 0.9);
+    animation: kanta-sidebar-dot-pulse 1.6s ease-in-out infinite;
+  }
+
+  .edge-batch-dot::after {
+    content: '';
+    position: absolute;
+    inset: -2px;
+    border-radius: 50%;
+    border: 1.5px solid rgba(113, 207, 169, 0.72);
+    animation: kanta-sidebar-dot-ring 1.6s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+    pointer-events: none;
   }
 }
 
@@ -97,7 +108,10 @@
 
 /* Airy liquid-glass floating vertical rail (scales cleanly with root rem UI scale) */
 .nav-rail {
-  @include glass.liquid-glass-panel(var(--liquid-glass-surface, rgba(255, 255, 255, 0.11)), 1.85rem);
+  @include glass.liquid-glass-panel(
+    var(--liquid-glass-surface, rgba(255, 255, 255, 0.11)),
+    1.85rem
+  );
   position: relative;
   z-index: 2;
   display: flex;
@@ -198,6 +212,39 @@
   box-shadow:
     0 0 0 2px rgba(20, 24, 31, 0.72),
     0 0 8px rgba(113, 207, 169, 0.85);
+  animation: kanta-sidebar-dot-pulse 1.6s ease-in-out infinite;
+
+  &::after {
+    content: '';
+    position: absolute;
+    inset: -2px;
+    border-radius: 50%;
+    border: 1.5px solid rgba(113, 207, 169, 0.7);
+    animation: kanta-sidebar-dot-ring 1.6s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+    pointer-events: none;
+  }
+}
+
+@keyframes kanta-sidebar-dot-pulse {
+  0%, 100% {
+    opacity: 0.72;
+    transform: scale(0.92);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.12);
+  }
+}
+
+@keyframes kanta-sidebar-dot-ring {
+  0% {
+    opacity: 0.75;
+    transform: scale(0.9);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(2.15);
+  }
 }
 
 .nav-item:hover .nav-indicator {
@@ -212,19 +259,18 @@
   white-space: nowrap;
 }
 
-:host-context([data-reduced-glass='true']) .edge-tab {
-  background: rgba(24, 30, 40, 0.82);
-
-  &:hover {
-    background: rgba(34, 42, 56, 0.92);
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .nav-rail,
   .edge-tab,
   .nav-item,
   .nav-indicator {
     transition: none;
+  }
+
+  .edge-batch-dot,
+  .edge-batch-dot::after,
+  .nav-batch-dot,
+  .nav-batch-dot::after {
+    animation: none;
   }
 }

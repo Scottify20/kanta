@@ -337,6 +337,64 @@ def list_index_rows(available_roots: list[str]) -> list[dict[str, Any]]:
     ]
 
 
+def list_analysis_rows(available_roots: list[str], source_scope: str = "all") -> list[dict[str, Any]]:
+    """Lightweight column-only catalog projection (no JSON parsing) for batch analysis, lyrics & metadata scans."""
+    where_sql, params = root_filter_sql(available_roots)
+    if source_scope == "studio":
+        where_sql = f"({where_sql}) AND s.is_midi_only = 0"
+    elif source_scope == "midi":
+        where_sql = f"({where_sql}) AND s.is_midi_only = 1"
+    rows = get_conn().execute(
+        f"""
+        SELECT
+            s.path, s.artist, s.album, s.title,
+            s.display_artist, s.display_album, s.display_title,
+            s.lyrics_level, s.has_audio_stems, s.has_complete_stems,
+            s.has_midi_karaoke, s.is_midi_only,
+            s.has_vocal_profile, s.vocal_min_hz, s.vocal_max_hz,
+            s.musical_key, s.bpm, s.replaygain_track_gain,
+            s.cover_url, s.genre, s.year, s.track_number, s.disc_number,
+            s.album_artist, s.language,
+            s.duration_seconds
+        FROM songs s
+        WHERE {where_sql}
+        ORDER BY s.is_midi_only ASC, s.artist_ci, s.album_ci, s.title_ci
+        """,
+        params,
+    ).fetchall()
+    return [
+        {
+            "path": r["path"],
+            "artist": r["artist"],
+            "album": r["album"],
+            "title": r["title"],
+            "display_artist": r["display_artist"],
+            "display_album": r["display_album"],
+            "display_title": r["display_title"],
+            "lyrics_level": r["lyrics_level"],
+            "has_audio_stems": bool(r["has_audio_stems"]),
+            "has_complete_stems": bool(r["has_complete_stems"]),
+            "has_midi_karaoke": bool(r["has_midi_karaoke"]),
+            "is_midi_only": bool(r["is_midi_only"]),
+            "has_vocal_profile": bool(r["has_vocal_profile"]),
+            "vocal_min_hz": r["vocal_min_hz"],
+            "vocal_max_hz": r["vocal_max_hz"],
+            "musical_key": r["musical_key"],
+            "bpm": r["bpm"],
+            "replaygain_track_gain": r["replaygain_track_gain"],
+            "cover_url": r["cover_url"],
+            "genre": r["genre"],
+            "year": r["year"],
+            "track_number": r["track_number"],
+            "disc_number": r["disc_number"],
+            "album_artist": r["album_artist"],
+            "language": r["language"],
+            "duration_seconds": r["duration_seconds"],
+        }
+        for r in rows
+    ]
+
+
 def list_languages(available_roots: list[str]) -> list[dict[str, Any]]:
     where_sql, params = root_filter_sql(available_roots)
     rows = get_conn().execute(
@@ -1061,16 +1119,25 @@ def compute_stats_sql(
             COALESCE(SUM(CASE WHEN lyrics_level = 'word' THEN 1 ELSE 0 END), 0) AS lyr_word,
             COALESCE(SUM(CASE WHEN lyrics_level = 'line' THEN 1 ELSE 0 END), 0) AS lyr_line,
             COALESCE(SUM(CASE WHEN lyrics_level NOT IN ('word', 'line') THEN 1 ELSE 0 END), 0) AS lyr_none,
+            COALESCE(SUM(CASE WHEN is_midi_only = 0 AND lyrics_level = 'word' THEN 1 ELSE 0 END), 0) AS s_lyr_word,
+            COALESCE(SUM(CASE WHEN is_midi_only = 0 AND lyrics_level = 'line' THEN 1 ELSE 0 END), 0) AS s_lyr_line,
+            COALESCE(SUM(CASE WHEN is_midi_only = 0 AND lyrics_level NOT IN ('word', 'line') THEN 1 ELSE 0 END), 0) AS s_lyr_none,
             COALESCE(SUM(CASE WHEN vocal_min_hz IS NOT NULL AND vocal_max_hz IS NOT NULL THEN 1 ELSE 0 END), 0) AS a_range,
+            COALESCE(SUM(CASE WHEN is_midi_only = 0 AND vocal_min_hz IS NOT NULL AND vocal_max_hz IS NOT NULL THEN 1 ELSE 0 END), 0) AS s_range,
             COALESCE(SUM(has_vocal_profile), 0) AS a_profile,
+            COALESCE(SUM(CASE WHEN is_midi_only = 0 AND has_vocal_profile = 1 THEN 1 ELSE 0 END), 0) AS s_profile,
             COALESCE(SUM(has_melody_guide), 0) AS a_melody,
             COALESCE(SUM(has_midi_karaoke), 0) AS a_midi,
             COALESCE(SUM(is_midi_only), 0) AS a_standalone,
             COALESCE(SUM(CASE WHEN musical_key IS NOT NULL AND musical_key != '' THEN 1 ELSE 0 END), 0) AS a_key,
+            COALESCE(SUM(CASE WHEN is_midi_only = 0 AND musical_key IS NOT NULL AND musical_key != '' THEN 1 ELSE 0 END), 0) AS s_key,
             COALESCE(SUM(CASE WHEN bpm IS NOT NULL AND bpm > 0 THEN 1 ELSE 0 END), 0) AS a_bpm,
+            COALESCE(SUM(CASE WHEN is_midi_only = 0 AND bpm IS NOT NULL AND bpm > 0 THEN 1 ELSE 0 END), 0) AS s_bpm,
             COALESCE(SUM(CASE WHEN replaygain_track_gain IS NOT NULL THEN 1 ELSE 0 END), 0) AS a_rg,
+            COALESCE(SUM(CASE WHEN is_midi_only = 0 AND INSTR(LOWER(record_json), '(lead vocals).') > 0 THEN 1 ELSE 0 END), 0) AS s_kara3,
             COALESCE(SUM(CASE WHEN is_midi_only = 0 AND has_complete_stems = 0 THEN 1 ELSE 0 END), 0) AS missing_stems,
-            COALESCE(SUM(CASE WHEN cover_url IS NULL OR cover_url = '' THEN 1 ELSE 0 END), 0) AS missing_covers
+            COALESCE(SUM(CASE WHEN cover_url IS NULL OR cover_url = '' THEN 1 ELSE 0 END), 0) AS missing_covers,
+            COALESCE(SUM(CASE WHEN is_midi_only = 0 AND (cover_url IS NULL OR cover_url = '') THEN 1 ELSE 0 END), 0) AS s_missing_covers
         FROM songs s
         WHERE {w_roots}
         """,
@@ -1132,20 +1199,31 @@ def compute_stats_sql(
             "line": int(agg["lyr_line"]) if agg else 0,
             "none": int(agg["lyr_none"]) if agg else 0,
         },
+        "studio_lyrics": {
+            "word": int(agg["s_lyr_word"]) if agg else 0,
+            "line": int(agg["s_lyr_line"]) if agg else 0,
+            "none": int(agg["s_lyr_none"]) if agg else 0,
+        },
         "analysis": {
             "vocal_range": int(agg["a_range"]) if agg else 0,
+            "studio_vocal_range": int(agg["s_range"]) if agg else 0,
             "vocal_profile": int(agg["a_profile"]) if agg else 0,
+            "studio_vocal_profile": int(agg["s_profile"]) if agg else 0,
             "melody_guide": int(agg["a_melody"]) if agg else 0,
             "midi_karaoke": int(agg["a_midi"]) if agg else 0,
             "standalone_midi": int(agg["a_standalone"]) if agg else 0,
             "musical_key": int(agg["a_key"]) if agg else 0,
+            "studio_musical_key": int(agg["s_key"]) if agg else 0,
             "bpm": int(agg["a_bpm"]) if agg else 0,
+            "studio_bpm": int(agg["s_bpm"]) if agg else 0,
             "replaygain": int(agg["a_rg"]) if agg else 0,
+            "studio_karaoke_3stem": int(agg["s_kara3"]) if agg else 0,
         },
         "formats": fmt_counts,
         "health": {
             "missing_stems": int(agg["missing_stems"]) if agg else 0,
             "missing_covers": int(agg["missing_covers"]) if agg else 0,
+            "studio_missing_covers": int(agg["s_missing_covers"]) if agg else 0,
         },
         "roots": roots_summary,
         "midi_root": midi_summary,
@@ -1169,15 +1247,22 @@ def compute_catalog_etag(available_roots: list[str]) -> str:
             COALESCE(MAX(date_added), 0) AS max_added,
             COALESCE(SUM(has_midi_karaoke), 0) AS midi_cnt,
             COALESCE(SUM(has_melody_guide), 0) AS mel_cnt,
-            COALESCE(SUM(CASE WHEN lyrics_level = 'word' THEN 1 ELSE 0 END), 0) AS word_cnt
+            COALESCE(SUM(CASE WHEN lyrics_level = 'word' THEN 1 ELSE 0 END), 0) AS word_cnt,
+            COALESCE(SUM(CASE WHEN vocal_min_hz IS NOT NULL AND vocal_max_hz IS NOT NULL THEN 1 ELSE 0 END), 0) AS vr_cnt,
+            COALESCE(SUM(has_vocal_profile), 0) AS vp_cnt,
+            COALESCE(SUM(CASE WHEN musical_key IS NOT NULL AND musical_key != '' THEN 1 ELSE 0 END), 0) AS key_cnt,
+            COALESCE(SUM(CASE WHEN bpm IS NOT NULL AND bpm > 0 THEN 1 ELSE 0 END), 0) AS bpm_cnt,
+            COALESCE(SUM(CASE WHEN replaygain_track_gain IS NOT NULL THEN 1 ELSE 0 END), 0) AS rg_cnt,
+            COALESCE(SUM(CASE WHEN cover_url IS NOT NULL AND cover_url != '' THEN 1 ELSE 0 END), 0) AS cov_cnt
         FROM songs s
         WHERE {w_roots}
         """,
         params,
     ).fetchone()
     etag = (
-        f"v2-{row['cnt']}-{row['total_bytes']}-{int(float(row['max_added']) * 10)}"
+        f"v3-{row['cnt']}-{row['total_bytes']}-{int(float(row['max_added']) * 10)}"
         f"-{row['midi_cnt']}-{row['mel_cnt']}-{row['word_cnt']}"
+        f"-{row['vr_cnt']}-{row['vp_cnt']}-{row['key_cnt']}-{row['bpm_cnt']}-{row['rg_cnt']}-{row['cov_cnt']}"
         if row
         else "empty"
     )
